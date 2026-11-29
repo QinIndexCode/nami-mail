@@ -620,6 +620,26 @@ export function reportTaskProgress(
 }
 
 /**
+ * Sets the row's progress counters to one attempt's whole outcome.
+ *
+ * For a runner whose payload is replayed verbatim by every attempt (a flags
+ * slice), the finishing attempt describes the whole task, not an increment: a
+ * process that dies after reporting leaves the counters durable while the row is
+ * still `running`, and the resumed attempt would otherwise add the same entries
+ * a second time. Replacing keeps the totals equal to the persisted per-item
+ * outcome, which is the record recovery reads.
+ */
+export function replaceTaskProgress(
+  db: DatabaseHandle,
+  taskId: string,
+  progress: { updated?: number; failed?: number },
+  now: number = Date.now(),
+): void {
+  db.prepare("UPDATE tasks SET updated = min(total, ?), failed = min(total, ?), updated_at = ? WHERE id = ?")
+    .run(progress.updated ?? 0, progress.failed ?? 0, now, taskId);
+}
+
+/**
  * The accounts with at least one claimable task, for the due-time tick.
  *
  * Two cases need the tick. `due_at` arriving is one. The other is a task that

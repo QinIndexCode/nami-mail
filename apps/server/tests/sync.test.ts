@@ -207,6 +207,7 @@ describe("IMAP message flag updates", () => {
       path: "INBOX",
       destination: "[Gmail]/All Mail",
       uidMap: new Map([[42, 84]]),
+      uidValidity: 1n,
     });
     const events = eventSink();
 
@@ -296,11 +297,12 @@ describe("IMAP message flag updates", () => {
       path: "INBOX",
       destination: "[Gmail]/All Mail",
       uidMap: new Map([[42, 84]]),
+      uidValidity: 1n,
     });
 
     const result = await moveMessage(db, masterKey, "message-1", "archive");
 
-    expect(result).toEqual({ accountId: "account-1", destination: "[Gmail]/All Mail", refreshPending: false, uid: 84 });
+    expect(result).toEqual({ accountId: "account-1", destination: "[Gmail]/All Mail", refreshPending: false, uid: 84, uidValidity: "1" });
     expect(client.messageMove).toHaveBeenCalledWith(42, "[Gmail]/All Mail", { uid: true });
     const rows = db.prepare("SELECT * FROM messages WHERE account_id = ? AND mailbox = ? AND uid = ?")
       .all("account-1", "[Gmail]/All Mail", 84) as MessageStorageRow[];
@@ -317,10 +319,10 @@ describe("IMAP message flag updates", () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
     db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
       .run("account-1", "Archive", "Archive", "\\Archive");
-    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "archive"))
-      .resolves.toEqual({ accountId: "account-1", destination: "Archive", refreshPending: false, uid: 84 });
+      .resolves.toEqual({ accountId: "account-1", destination: "Archive", refreshPending: false, uid: 84, uidValidity: "1" });
 
     expect(folderBadge(db, "INBOX")).toEqual({ total: 0, unseen: 0 });
     expect(folderBadge(db, "Archive")).toEqual({ total: 1, unseen: 1 });
@@ -330,10 +332,10 @@ describe("IMAP message flag updates", () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
     db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
       .run("account-1", "Trash", "Trash", "\\Trash");
-    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Trash", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Trash", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "trash"))
-      .resolves.toEqual({ accountId: "account-1", destination: "Trash", refreshPending: false, uid: 84 });
+      .resolves.toEqual({ accountId: "account-1", destination: "Trash", refreshPending: false, uid: 84, uidValidity: "1" });
 
     expect(folderBadge(db, "INBOX")).toEqual({ total: 0, unseen: 0 });
     expect(folderBadge(db, "Trash")).toEqual({ total: 1, unseen: 1 });
@@ -343,10 +345,10 @@ describe("IMAP message flag updates", () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
     db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
       .run("account-1", "Junk", "Junk", "\\Junk");
-    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Junk", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Junk", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "junk"))
-      .resolves.toEqual({ accountId: "account-1", destination: "Junk", refreshPending: false, uid: 84 });
+      .resolves.toEqual({ accountId: "account-1", destination: "Junk", refreshPending: false, uid: 84, uidValidity: "1" });
 
     expect(folderBadge(db, "INBOX")).toEqual({ total: 0, unseen: 0 });
     expect(folderBadge(db, "Junk")).toEqual({ total: 1, unseen: 1 });
@@ -356,10 +358,10 @@ describe("IMAP message flag updates", () => {
     db.prepare("UPDATE messages SET mailbox = ?, flags_json = ? WHERE id = ?").run("Junk", "[]", "message-1");
     db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
       .run("account-1", "Junk", "Junk", "\\Junk");
-    client.messageMove.mockResolvedValueOnce({ path: "Junk", destination: "INBOX", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "Junk", destination: "INBOX", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "inbox"))
-      .resolves.toEqual({ accountId: "account-1", destination: "INBOX", refreshPending: false, uid: 84 });
+      .resolves.toEqual({ accountId: "account-1", destination: "INBOX", refreshPending: false, uid: 84, uidValidity: "1" });
 
     expect(folderBadge(db, "Junk")).toEqual({ total: 0, unseen: 0 });
     expect(folderBadge(db, "INBOX")).toEqual({ total: 1, unseen: 1 });
@@ -464,10 +466,10 @@ describe("IMAP message flag updates", () => {
         }
       }),
     });
-    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "archive"))
-      .resolves.toEqual({ accountId: "account-1", destination: "Archive", refreshPending: false, uid: 84 });
+      .resolves.toEqual({ accountId: "account-1", destination: "Archive", refreshPending: false, uid: 84, uidValidity: "1" });
 
     // The probe proved the earlier MOVE never executed: the stale intent was
     // discarded and a fresh move ran on the same connection.

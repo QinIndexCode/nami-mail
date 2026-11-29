@@ -120,6 +120,71 @@ export type GenerationGuardedEntry = {
   origin_uid_validity?: string | null;
 };
 
+/**
+ * The whole identity a write was accepted for, not just its generation.
+ *
+ * A filter rule matches a message, then acts on it after the sync pass has
+ * released its guard. The local id is derived from `(account, mailbox, uid)`, so
+ * a rebuilt mailbox can reuse both the id and the number for a different
+ * message; the generation is the only field that tells the two apart. Freezing
+ * it together with the position is what lets the write path re-check that the
+ * row it is about to address is still the one the rule matched.
+ */
+export type AcceptedMessagePosition = {
+  mailbox: string;
+  uid: number;
+  /** The generation at acceptance; `null` means none was observable. */
+  uidValidity: string | null;
+};
+
+/**
+ * Whether the row a command is about to address is still the one that was
+ * accepted.
+ *
+ * The position half is exact. The generation half is only enforced when
+ * acceptance actually observed one: a `null` there is the same "the cache never
+ * recorded a generation" case `uidGenerationAllowsWrite` treats as
+ * unprovable-rather-than-different, and the live check still refuses it when the
+ * provider does report a value.
+ */
+export function sameAcceptedPosition(
+  current: { mailbox: string; uid: number },
+  accepted: AcceptedMessagePosition,
+  currentGeneration: string | null,
+): boolean {
+  if (current.mailbox !== accepted.mailbox || current.uid !== accepted.uid) return false;
+  // Nothing to contradict: either side absent means the cache cannot testify
+  // about the epoch, and the live check still refuses what the provider reports.
+  if (accepted.uidValidity === null || currentGeneration === null) return true;
+  return sameUidGeneration(accepted.uidValidity, currentGeneration);
+}
+
+/** Refuses a write whose row no longer matches the position the caller accepted. */
+export function assertAcceptedPosition(
+  current: { mailbox: string; uid: number },
+  accepted: AcceptedMessagePosition | undefined,
+  currentGeneration: string | null,
+): void {
+  if (accepted && !sameAcceptedPosition(current, accepted, currentGeneration)) {
+    throw new Error(UID_GENERATION_CHANGED_ERROR);
+  }
+}
+
+/**
+ * UID and UIDVALIDITY from one COPYUID response are a single fact. `conflict`
+ * reports that the cache already names a different destination generation, in
+ * which case landing by that UID could bind or de-duplicate the wrong message.
+ * A missing UIDVALIDITY is not silence to work around: a bare number cannot be
+ * attributed to an epoch, so callers must treat the position as unverified.
+ */
+export function copyUidEvidence(
+  moved: { uid?: number; uidValidity?: bigint },
+  cachedGeneration: string | null,
+): { uid?: number; uidValidity?: string; conflict: boolean } {
+  const uidValidity = typeof moved.uidValidity === "bigint" ? moved.uidValidity.toString() : undefined;
+  return { uid: moved.uid, uidValidity, conflict: uidValidity !== undefined && cachedGeneration !== null && cachedGeneration !== uidValidity };
+}
+
 /** What a queued move froze about the position it accepted. */
 export type AcceptedUidGeneration = {
   /** The mailbox the id was accepted in; `null` when the row predates the column. */

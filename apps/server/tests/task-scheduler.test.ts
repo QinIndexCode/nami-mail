@@ -380,6 +380,33 @@ describe("task scheduler: abandoned attempts", () => {
     }
   });
 
+  it("leaves a task running when its runner finishes after stop", async () => {
+    const h = harness();
+    let release!: () => void;
+    const scheduler = h.start(async ({ report }) => {
+      // A runner parked in a provider round-trip that the abort signal cannot
+      // interrupt (the shape an IMAP logout takes). It resolves normally after
+      // stop() returned, exactly like a logout that completes on its own.
+      await new Promise<void>((resolve) => { release = resolve; });
+      report({ updated: 1 });
+    });
+    const id = recordTask(h.db, MASTER_KEY, { accountId: "account-1", kind: "move", payload: { tag: "logout" } });
+    scheduler.start(id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await scheduler.stop();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Shutdown owns the row from the moment stop() returns: the attempt's late
+    // report and its success settlement must both be inert, leaving the durable
+    // `running` state the next start resumes.
+    expect(taskRow(h.db, id)).toMatchObject({ status: "running", updated: 0, failed: 0, completed_at: null });
+    expect(h.settled).toEqual([]);
+    expect(h.progress).toEqual([]);
+    h.db.close();
+  });
+
   it("aborts in-flight runners on stop instead of leaving them talking to the provider", async () => {
     const h = harness();
     let signal: AbortSignal | undefined;

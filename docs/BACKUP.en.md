@@ -19,6 +19,8 @@ Backups contain sensitive credentials. Use at least 12 password characters and r
 
 Restore switches the complete application snapshot rather than merging databases. Changes made in the old database after confirmation are not carried over: back up the current state first and restart promptly. Closing a preview attempts to remove inactive staging data; activated generations are retained.
 
+After upgrading from a build that did not record per-directory activation state, restore directories this build cannot recognise are marked as protected history: whether each was ever activated stays unknown and they are not cleaned up automatically. This can leave old previews that were never activated occupying disk until reviewed manually. Previews created after the upgrade keep the normal cleanup path.
+
 ## External operations after restore
 
 Unfinished remote tasks stop. Pending or submitting sends require delivery verification in the provider Sent folder and are never automatically resent because of restore. Automatic replies and filters are disabled until reviewed and re-enabled. Previously submitted sends retain their recorded result, which describes the backup time.

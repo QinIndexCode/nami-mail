@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as mailModule from "../src/mail.js";
+import type * as syncFlagsModule from "../src/sync-flags.js";
 
-const { imapClientForAccount } = vi.hoisted(() => ({ imapClientForAccount: vi.fn() }));
+const { imapClientForAccount, updateMessageFlags } = vi.hoisted(() => ({
+  imapClientForAccount: vi.fn(),
+  updateMessageFlags: vi.fn(),
+}));
 
 vi.mock("../src/mail.js", async (importOriginal) => {
   const actual = await importOriginal<typeof mailModule>();
   return { ...actual, imapClientForAccount };
+});
+
+vi.mock("../src/sync-flags.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof syncFlagsModule>();
+  updateMessageFlags.mockImplementation(actual.updateMessageFlags);
+  return { ...actual, updateMessageFlags };
 });
 
 import type { FastifyInstance } from "fastify";
@@ -22,6 +32,7 @@ import {
 } from "../src/filter-rules.js";
 import type { MessagePayload } from "../src/message-storage.js";
 import { applyFilterRulesToNewMessages } from "../src/sync-filter-rules.js";
+import { acquireAccountWriteSlots } from "../src/sync-locks.js";
 
 function demoPayload(overrides: Partial<MessagePayload> = {}): MessagePayload {
   return {
@@ -52,7 +63,7 @@ describe("filter rules", () => {
     // not answer" rather than as a mismatch.
     mailbox: undefined as { uidValidity?: bigint } | undefined,
     connect: vi.fn(async () => undefined),
-    getMailboxLock: vi.fn(async () => lock),
+    getMailboxLock: vi.fn(async (_mailbox: string) => lock),
     messageFlagsAdd: vi.fn(async () => undefined),
     messageFlagsRemove: vi.fn(async () => undefined),
     messageMove: vi.fn(),
@@ -70,6 +81,7 @@ describe("filter rules", () => {
       hasAttachments?: number;
       flagsJson?: string;
       mailbox?: string;
+      uid?: number;
     } = {},
   ): void {
     db.prepare(`
@@ -81,7 +93,7 @@ describe("filter rules", () => {
       id,
       "account-1",
       options.mailbox ?? "INBOX",
-      42,
+      options.uid ?? 42,
       options.subject ?? "Weekly Digest",
       options.fromName ?? "Newsletter",
       options.fromAddress ?? "newsletter@example.com",
@@ -102,7 +114,7 @@ describe("filter rules", () => {
     vi.clearAllMocks();
     client.mailbox = undefined;
     client.getMailboxLock.mockImplementation(async () => lock);
-    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]) });
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]), uidValidity: 1n });
     imapClientForAccount.mockReturnValue(client);
     db.prepare(`
       INSERT INTO accounts (
@@ -288,6 +300,253 @@ describe("filter rules", () => {
     expect(row.uid).toBe(100);
   });
 
+  it("continues a rule on the position its move to a folder confirmed", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === "Archive" ? 20n : 10n };
+      return lock;
+    });
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]), uidValidity: 20n });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    // The mark-seen must address the UID the confirmed move produced, in the
+    // destination folder, not the pre-move INBOX UID.
+    expect(client.messageFlagsAdd).toHaveBeenCalledWith(100, ["\\Seen"], { uid: true });
+    const row = db.prepare("SELECT mailbox, uid, flags_json FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; flags_json: string;
+    };
+    expect(row).toMatchObject({ mailbox: "Archive", uid: 100 });
+    expect(JSON.parse(row.flags_json)).toContain("\\Seen");
+  });
+
+  it("continues a rule on the position its archive action confirmed", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === "Archive" ? 20n : 10n };
+      return lock;
+    });
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]), uidValidity: 20n });
+    createFilterRule(db, {
+      name: "Archive and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    expect(client.messageFlagsAdd).toHaveBeenCalledWith(100, ["\\Seen"], { uid: true });
+  });
+
+  it("keeps a move successful without UIDPLUS and stops later actions", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    // No UIDPLUS mapping: the provider moved the message but the cache holds only
+    // an unverified placeholder. A later action must not guess a new UID.
+    client.messageMove.mockResolvedValue({ uidMap: undefined });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    // The provider reported the move as done, so the rule is a success that
+    // stops at the pending position rather than a failure that invites a retry.
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    // The entrypoint itself must not run: a pending-move block inside it would
+    // also leave no STORE behind, hiding a later action that was attempted.
+    expect(updateMessageFlags).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    const row = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; pending_move_state: string;
+    };
+    expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+    expect(row.uid).toBeLessThan(0);
+  });
+
+  it("keeps a move-only rule successful when the position awaits verification", async () => {
+    insertMessage("message-1");
+    createFilterRule(db, {
+      name: "File newsletter",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "[Gmail]/All Mail" }],
+    });
+    // A confirmed remote move without UIDVALIDITY: the UID alone cannot be
+    // attributed to an epoch, so the row keeps the pending destination.
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]) });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    const row = db.prepare("SELECT uid, pending_move_state, pending_move_destination FROM messages WHERE id = ?").get("message-1") as {
+      uid: number; pending_move_state: string; pending_move_destination: string;
+    };
+    expect(row).toMatchObject({ pending_move_state: "confirmed", pending_move_destination: "[Gmail]/All Mail" });
+    expect(row.uid).toBeLessThan(0);
+  });
+
+  it("stops continuation when the move's COPYUID response carries no UIDVALIDITY", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]) });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    // The move itself may have landed, but without the generation the UID
+    // cannot be attributed to an epoch: the rule stops at the pending state
+    // instead of failing, and the later action must not run.
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    expect(updateMessageFlags).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+  });
+
+  it("does not continue onto the new generation when a rebuild races the reported one", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    client.messageMove.mockImplementationOnce(async () => {
+      // The provider answered with generation 20, but a rebuild lands while its
+      // response travels back: the destination is now generation 21 and UID 100
+      // belongs to whatever the server put there in the new epoch.
+      db.prepare("UPDATE folders SET uid_validity = '21' WHERE account_id = 'account-1' AND path = 'Archive'").run();
+      client.mailbox = { uidValidity: 21n };
+      return { uidMap: new Map([[42, 100]]), uidValidity: 20n };
+    });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    expect(updateMessageFlags).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    // Landing must take the reconciliation path rather than bind the row to the
+    // UID that the reported generation no longer describes.
+    const row = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; pending_move_state: string;
+    };
+    expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+    expect(row.uid).not.toBe(100);
+  });
+
+  it("keeps the destination's same-UID message when the response omits UIDVALIDITY", async () => {
+    insertMessage("message-1");
+    insertMessage("message-2", { mailbox: "Archive", uid: 100 });
+    db.prepare("UPDATE messages SET remote_id_lookup = NULL WHERE id = 'message-1'").run();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    db.prepare("UPDATE messages SET remote_id_lookup = 'other' WHERE id = 'message-2'").run();
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === "Archive" ? 20n : 10n };
+      return lock;
+    });
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]) });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    expect(updateMessageFlags).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    // The occupant of the reported UID in the new epoch is a different message
+    // and must survive; the source row is only marked as awaiting verification.
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 100").get()).toEqual({ id: "message-2" });
+    const source = db.prepare("SELECT mailbox, uid, pending_move_state, pending_move_destination FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; pending_move_state: string; pending_move_destination: string;
+    };
+    expect(source).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed", pending_move_destination: "Archive" });
+    expect(source.uid).toBeLessThan(0);
+  });
+
+  it("keeps the destination's same-UID message when the reported generation conflicts", async () => {
+    insertMessage("message-1");
+    insertMessage("message-2", { mailbox: "Archive", uid: 100 });
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    db.prepare("UPDATE messages SET remote_id_lookup = 'other' WHERE id = 'message-2'").run();
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === "Archive" ? 20n : 10n };
+      return lock;
+    });
+    // The response names an epoch the cache disagrees with: binding by 100 would
+    // claim the occupant's UID from a different generation.
+    client.messageMove.mockResolvedValue({ uidMap: new Map([[42, 100]]), uidValidity: 19n });
+    createFilterRule(db, {
+      name: "File and read",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }, { kind: "mark_seen" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    expect(updateMessageFlags).not.toHaveBeenCalled();
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 100").get()).toEqual({ id: "message-2" });
+    const source = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; pending_move_state: string;
+    };
+    expect(source).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+    expect(source.uid).not.toBe(100);
+  });
+
+  it("refuses a move when the match observed no generation, even if cache and provider later agree", async () => {
+    insertMessage("message-1");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    client.connect.mockImplementationOnce(async () => {
+      // While the rule waits, a sync records what the provider reports. The
+      // cache and the provider now agree, but neither can prove the row is the
+      // message the rule matched, because acceptance observed no generation.
+      db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+      client.mailbox = { uidValidity: 10n };
+    });
+    createFilterRule(db, {
+      name: "File newsletter",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "move_to_folder", folderPath: "Archive" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(result).toEqual({ matched: 0, failed: 1 });
+    expect(client.messageMove).not.toHaveBeenCalled();
+  });
+
   it("refuses a rule write when the cached UID belongs to a rebuilt mailbox", async () => {
     insertMessage("message-1");
     db.prepare("UPDATE folders SET uid_validity = '123' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
@@ -332,6 +591,98 @@ describe("filter rules", () => {
 
     expect(result).toEqual({ matched: 0, failed: 1 });
     expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+  });
+
+  it("does not flag a rebuilt mailbox's new message that reused the matched id and UID", async () => {
+    insertMessage("message-1");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    createFilterRule(db, {
+      name: "Flag digest",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "add_flag" }],
+    });
+    // Hold the account write slot so the rule matches the old message and then
+    // waits. While it waits, a sync finishes a rebuilt mailbox: the cached id is
+    // reused for the same (mailbox, uid) pair, now carrying a different message
+    // and a new generation. The old build takes its snapshot only after this
+    // point, so both sides read the new generation and the STORE goes out.
+    const releases = await acquireAccountWriteSlots(["account-1"]);
+    const applying = applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      db.prepare("UPDATE messages SET subject = 'Different message', flags_json = '[]' WHERE id = 'message-1'").run();
+      db.prepare("UPDATE folders SET uid_validity = '11' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+      client.mailbox = { uidValidity: 11n };
+    } finally {
+      releases[0]!();
+    }
+
+    const result = await applying;
+
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    expect(result).toEqual({ matched: 0, failed: 1 });
+    const row = db.prepare("SELECT flags_json FROM messages WHERE id = ?").get("message-1") as { flags_json: string };
+    expect(JSON.parse(row.flags_json)).not.toContain("\\Flagged");
+  });
+
+  it("refuses the matched-id replacement even when the transport reports no generation", async () => {
+    insertMessage("message-1");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    createFilterRule(db, {
+      name: "Flag digest",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "add_flag" }],
+    });
+    const releases = await acquireAccountWriteSlots(["account-1"]);
+    const applying = applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      db.prepare("UPDATE messages SET subject = 'Different message', flags_json = '[]' WHERE id = 'message-1'").run();
+      db.prepare("UPDATE folders SET uid_validity = '11' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+      // No live generation: the old build can only compare the snapshot it took
+      // after the replacement, which agrees with the cache. The accepted
+      // position/generation is the only evidence left.
+    } finally {
+      releases[0]!();
+    }
+
+    const result = await applying;
+
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled();
+    expect(result).toEqual({ matched: 0, failed: 1 });
+    const row = db.prepare("SELECT flags_json FROM messages WHERE id = ?").get("message-1") as { flags_json: string };
+    expect(JSON.parse(row.flags_json)).not.toContain("\\Flagged");
+  });
+
+  it("does not write the flag back onto a message that replaced the row during the STORE", async () => {
+    insertMessage("message-1");
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    client.mailbox = { uidValidity: 10n };
+    let replaced = false;
+    client.messageFlagsAdd.mockImplementationOnce(async () => {
+      // The provider accepted the STORE for the old message. While the response
+      // travels back, sync replaces the cached row: same id and UID, new
+      // generation, no flags. Writing the confirmed flags back by id alone would
+      // star the new message the user never matched.
+      db.prepare("UPDATE messages SET subject = 'Different message', flags_json = '[]' WHERE id = 'message-1'").run();
+      db.prepare("UPDATE folders SET uid_validity = '11' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+      replaced = true;
+      return undefined;
+    });
+    createFilterRule(db, {
+      name: "Flag digest",
+      conditions: [{ kind: "from", value: "newsletter" }],
+      actions: [{ kind: "add_flag" }],
+    });
+
+    const result = await applyFilterRulesToNewMessages(db, masterKey, "account-1", [{ id: "message-1" }], undefined, undefined);
+
+    expect(replaced).toBe(true);
+    // The remote write targeted the message the rule matched, at its old UID.
+    expect(client.messageFlagsAdd).toHaveBeenCalledWith(42, ["\\Flagged"], { uid: true });
+    expect(result).toEqual({ matched: 1, failed: 0 });
+    const row = db.prepare("SELECT flags_json FROM messages WHERE id = ?").get("message-1") as { flags_json: string };
+    expect(JSON.parse(row.flags_json)).not.toContain("\\Flagged");
   });
 
   it("reports a failed action without rejecting the batch", async () => {

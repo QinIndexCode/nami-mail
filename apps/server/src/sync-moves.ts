@@ -40,7 +40,7 @@ import {
 } from "./sync-locks.js";
 import { accountById } from "./account-store.js";
 import { isRecoverableStaleMove, recoverStaleMoveIntent } from "./move-recovery.js";
-import { UID_GENERATION_CHANGED_ERROR, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
+import { UID_GENERATION_CHANGED_ERROR, cachedUidValidity, copyUidEvidence, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
 import {
   cachedDestinationCandidateUid,
   moveStatements,
@@ -54,9 +54,8 @@ export type MessageMoveResult = {
   accountId: string;
   destination: string;
   refreshPending: boolean;
-  uid?: number;
-  uncertain?: boolean;
-  locationUnverified?: boolean;
+  uid?: number; uidValidity?: string;
+  uncertain?: boolean; locationUnverified?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -420,10 +419,11 @@ async function moveMessageCore(
         throw new Error("邮件服务器未确认移动操作，请稍后重试。");
       }
       const destinationUid = moved.uidMap?.get(message.uid);
-      if (typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0) {
+      const evidence = copyUidEvidence(moved, cachedUidValidity(db, message.account_id, destination.path));
+      if (typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0 && !evidence.conflict && evidence.uidValidity !== undefined) {
         applyMoveConfirmedUidPlus(db, messageId, message, destination, destinationUid, agentEvents, agentLease);
         moveSettled = true;
-        return { accountId: message.account_id, destination: destination.path, refreshPending: false, uid: destinationUid };
+        return { accountId: message.account_id, destination: destination.path, refreshPending: false, uid: destinationUid, ...(evidence.uidValidity ? { uidValidity: evidence.uidValidity } : {}) };
       }
     } finally {
       lock.release();

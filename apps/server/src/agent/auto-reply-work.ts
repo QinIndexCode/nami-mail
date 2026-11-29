@@ -15,7 +15,9 @@ export class AutoReplyWorkQueue {
   private readonly active = new Map<string, Promise<void>>();
   private closed = false;
   constructor(private readonly db: DatabaseHandle, private readonly enabled: (accountId: string) => boolean,
-    private readonly process: (accountId: string, messageId: string) => Promise<void>, private readonly clock: () => string) {}
+    private readonly process: (accountId: string, messageId: string) => Promise<void>, private readonly clock: () => string,
+    /** Makes one message's failure durable before its queue row is released. */
+    private readonly onFailure?: (accountId: string, messageId: string, error: unknown) => void) {}
 
   async enqueue(accountId: string, ids: readonly string[]): Promise<void> {
     if (this.closed || !this.enabled(accountId)) return;
@@ -42,7 +44,18 @@ export class AutoReplyWorkQueue {
         if (!rows.length) break;
         for (const row of rows) {
           if (this.closed || !this.enabled(accountId)) return;
-          if (!this.db.prepare("SELECT 1 FROM auto_reply_processed WHERE message_id=?").get(row.message_id)) await this.process(accountId, row.message_id);
+          try {
+            if (!this.db.prepare("SELECT 1 FROM auto_reply_processed WHERE message_id=?").get(row.message_id)) await this.process(accountId, row.message_id);
+          } catch (error) {
+            // Failure is per message, not per account: an unreadable payload
+            // used to abort the whole drain, so the row stayed at the head of
+            // the queue and every later candidate waited forever. Record why
+            // (the callback persists it) and release this row; the loop keeps
+            // going. If shutdown started meanwhile, leave the row for the next
+            // start instead of writing through a closing database.
+            if (this.closed) return;
+            this.onFailure?.(accountId, row.message_id, error);
+          }
           if (this.closed) return;
           this.db.prepare("DELETE FROM auto_reply_queue WHERE message_id=?").run(row.message_id);
         }

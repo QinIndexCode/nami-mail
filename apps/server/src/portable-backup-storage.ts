@@ -10,13 +10,59 @@ import { markSubmissionUnknownDelivery } from "./outbox.js";
 import { BackupError } from "./portable-backup-format.js";
 
 export const restoreIdSchema = z.uuid();
+/**
+ * Per-directory activation state.
+ *
+ * The startup pointer names only the generation currently in use; activating a
+ * second restore re-points it. These markers live inside each restore directory
+ * so an earlier generation stays recognisable as activated history, and so a
+ * directory left by a build without markers can be protected conservatively.
+ */
+export const RESTORE_ACTIVATED_MARKER = "restore-activated";
+export const RESTORE_LEGACY_MARKER = "restore-legacy-protected";
+/** Written when this build creates and fully verifies a preview. */
+export const RESTORE_PREVIEW_MARKER = "restore-preview";
 const pointerFile = "active-restore.enc";
 const pointerSchema = z.object({ id: restoreIdSchema, masterKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict();
+function restoreRoot(originalDatabasePath: string): string {
+  return path.resolve(path.dirname(originalDatabasePath), "restored-data");
+}
 export function restoreDirectory(originalDatabasePath: string, id: string): string {
-  const root = path.resolve(path.dirname(originalDatabasePath), "restored-data");
+  const root = restoreRoot(originalDatabasePath);
   const directory = path.resolve(root, restoreIdSchema.parse(id));
   if (path.dirname(directory) !== root) throw new BackupError("Invalid restore directory.");
   return directory;
+}
+
+/**
+ * Protects restore directories this build cannot recognise.
+ *
+ * A directory created by an older build has no marker, so whether it was ever
+ * activated is unknowable from the filesystem. Deleting an activated generation
+ * destroys data the documentation says is retained, while keeping an unused
+ * preview only costs disk; the conservative choice is to mark it as protected
+ * history. Every build-created preview carries a marker from creation, so this
+ * pass only ever touches directories that predate it; there is no one-time
+ * stamp, which keeps the judgement correct even when the active generation (and
+ * therefore the database that would hold such a stamp) changes.
+ */
+export function protectLegacyRestoreDirectories(originalDatabasePath: string): void {
+  const root = restoreRoot(originalDatabasePath);
+  if (!fs.existsSync(root)) return;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !restoreIdSchema.safeParse(entry.name).success) continue;
+    const directory = path.join(root, entry.name);
+    if (
+      fs.existsSync(path.join(directory, RESTORE_PREVIEW_MARKER))
+      || fs.existsSync(path.join(directory, RESTORE_ACTIVATED_MARKER))
+      || fs.existsSync(path.join(directory, RESTORE_LEGACY_MARKER))
+    ) continue;
+    fs.writeFileSync(
+      path.join(directory, RESTORE_LEGACY_MARKER),
+      JSON.stringify({ protectedAt: new Date().toISOString(), activation: "unknown" }),
+      { mode: 0o600 },
+    );
+  }
 }
 function withHostKey<T>(key: Buffer, action: (derived: Buffer) => T): T {
   const derived = deriveEncryptionKey(key, "portable-restore-pointer-v1");

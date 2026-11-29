@@ -217,7 +217,7 @@ const messageMove = vi.fn(async (uids: number | number[], destination: string) =
   // A UIDPLUS server answers with the destination UID of what it moved; that is what
   // makes the restore "confirmed" rather than "pending", and the rewritten `uid` on
   // the row is the evidence this went through the real confirm statement.
-  return { path: INBOX, destination, uidMap: new Map([[uid, uid + 5_000]]) };
+  return { path: INBOX, destination, uidMap: new Map([[uid, uid + 5_000]]), uidValidity: 1n };
 });
 const client = {
   usable: true,
