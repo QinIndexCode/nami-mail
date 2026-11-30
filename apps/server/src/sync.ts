@@ -716,18 +716,19 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
           }
         }
         if (currentUidValidity !== undefined) {
-          if (previousUidValidity !== undefined && previousUidValidity !== currentUidValidity) {
+          // A NULL cache is the migration state: no epoch was ever recorded, so
+          // the first observed value is a reset too, not an acceptance of old rows.
+          if (previousUidValidity === undefined || previousUidValidity !== currentUidValidity) {
             // UID reuse after a server rebuild can otherwise leave a different
-            // message paired with an old cached body or attachment list.
+            // message paired with an old cached body or attachment list. The
+            // reset commits before the FETCH below: if that fetch fails the
+            // folder stays empty until the next pass, and rows beyond
+            // `message_limit` are not backfilled until a full sync. Deliberate.
             db.transaction(() => {
-              // A reset destroys the UID epoch the intent was verified
-              // against. Under a local negative placeholder the intent can no
-              // longer re-enter the sync lifecycle (every recovery path
-              // requires uid > 0), leaving a ghost row that also permanently
-              // blocks the user's next move attempt on that message. The reset
-              // already deletes every other cache row of this folder, so drop
-              // uncertain intents with it; firmly confirmed moves reconcile by
-              // identity against the new epoch and survive.
+              // The reset drops the epoch the intent was verified against. Under
+              // a negative placeholder it could never re-enter sync and would
+              // block the user's next move; confirmed moves reconcile by identity
+              // and survive, as do queued sends (both guards in the DELETE below).
               const resetIntentRows = db.prepare(`
                 SELECT id, mailbox, uid, remote_id_lookup, flags_json, all_mail_archived
                 FROM messages

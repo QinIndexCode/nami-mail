@@ -192,8 +192,8 @@ describe("IMAP message flag updates", () => {
     // move path that swapped the two statements would still pass every
     // other test in this file.
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, remote_id_lookup, all_mail_archived, subject, from_name, from_address, to_json,
@@ -245,8 +245,8 @@ describe("IMAP message flag updates", () => {
     // where the duplicate is recognised by `remote_id_lookup` rather than by
     // the destination UID.
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
@@ -280,8 +280,8 @@ describe("IMAP message flag updates", () => {
 
   it("preserves the encrypted source cache row when UIDPLUS maps an archive move into Gmail All Mail", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, remote_id_lookup, all_mail_archived, subject, from_name, from_address, to_json,
@@ -317,8 +317,8 @@ describe("IMAP message flag updates", () => {
 
   it("moves both folders' derived badges with a confirmed unread archive move", async () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "archive"))
@@ -330,8 +330,8 @@ describe("IMAP message flag updates", () => {
 
   it("moves both folders' derived badges with a confirmed unread move to trash", async () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Trash", "Trash", "\\Trash");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Trash", "Trash", "\\Trash", "1");
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Trash", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "trash"))
@@ -343,8 +343,8 @@ describe("IMAP message flag updates", () => {
 
   it("moves a reported message into the SPECIAL-USE Junk folder", async () => {
     db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run("[]", "message-1");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Junk", "Junk", "\\Junk");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Junk", "Junk", "\\Junk", "1");
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Junk", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "junk"))
@@ -356,8 +356,9 @@ describe("IMAP message flag updates", () => {
 
   it("recovers a misclassified message from Junk back into INBOX", async () => {
     db.prepare("UPDATE messages SET mailbox = ?, flags_json = ? WHERE id = ?").run("Junk", "[]", "message-1");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Junk", "Junk", "\\Junk");
+    db.prepare("UPDATE folders SET uid_validity = ? WHERE account_id = ? AND path = ?").run("1", "account-1", "INBOX");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Junk", "Junk", "\\Junk", "1");
     client.messageMove.mockResolvedValueOnce({ path: "Junk", destination: "INBOX", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "message-1", "inbox"))
@@ -370,8 +371,8 @@ describe("IMAP message flag updates", () => {
   it("persists a source-preserving move intent before IMAP and clears it only after source membership is observed", async () => {
     const inbox = { path: "INBOX", name: "Inbox", listed: true, flags: new Set<string>(), specialUse: "\\Inbox" };
     const source = Buffer.from("Subject: Source still present\r\n\r\nBody");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     client.messageMove.mockImplementationOnce(async () => {
       expect(db.prepare(`
         SELECT mailbox, uid, pending_move_destination, pending_move_state,
@@ -451,8 +452,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("retries a stale move intent when the source UID is still present", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     // A previous MOVE response was lost and the row still carries the intent.
     db.prepare(`
       UPDATE messages
@@ -484,8 +485,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("names the dispatching move instead of the pending-move state when the account is busy", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
 
     // Only account-level state is involved: this message has no pending move,
     // so the pending-move wording would send the user (and any later
@@ -503,8 +504,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("waits out a running sync pass instead of failing the user's action", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]) });
 
     // Hold the pass open on connect so the move arrives while the account is
@@ -530,8 +531,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("reports a still-syncing account when the pass outlives the wait budget", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
 
     // A pass that does not release the account within the budget must surface
     // an accurate, retryable reason — not the pending-move message and not a
@@ -577,8 +578,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("keeps a stale move intent blocked when the source UID is absent", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     db.prepare(`
       UPDATE messages
       SET pending_move_destination = ?, pending_move_state = 'intent', pending_move_special_use = ?
@@ -602,8 +603,8 @@ describe("IMAP message flag updates", () => {
 
   it("moves a whole batch with one MOVE command and confirms each UIDPLUS result", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
@@ -614,6 +615,7 @@ describe("IMAP message flag updates", () => {
       path: "INBOX",
       destination: "Archive",
       uidMap: new Map([[42, 84], [43, 85]]),
+      uidValidity: 1n,
     });
 
     const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
@@ -634,6 +636,235 @@ describe("IMAP message flag updates", () => {
       .toEqual({ mailbox: "Archive", uid: 85, pending_move_destination: null });
   });
 
+  it("keeps the destination's same-UID message when a batch response omits UIDVALIDITY", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("message-2", "account-1", "INBOX", 43, "Second", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("archive-occupant", "account-1", "Archive", 84, "occupant", "Occupant", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    // The provider answered with destination UIDs but no generation, so neither
+    // UID can be attributed to an epoch of the destination folder.
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84], [43, 85]]),
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
+
+    // Binding by the number alone would delete the row that already owns 84 and
+    // report both moves as done; the batch must wait for reconciliation instead.
+    expect(result.updated).toBe(0);
+    expect(result.failed).toBe(2);
+    expect(result.failures.map((failure) => failure.id).sort()).toEqual(["message-1", "message-2"]);
+    expect(result.failures.every((failure) => failure.message === MOVE_LOCATION_UNVERIFIED_ERROR)).toBe(true);
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())
+      .toEqual({ id: "archive-occupant" });
+    for (const id of ["message-1", "message-2"]) {
+      const row = db.prepare("SELECT mailbox, uid, pending_move_state, pending_move_destination FROM messages WHERE id = ?").get(id) as {
+        mailbox: string; uid: number; pending_move_state: string; pending_move_destination: string;
+      };
+      expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed", pending_move_destination: "Archive" });
+      expect(row.uid).toBeLessThan(0);
+    }
+  });
+
+  it("keeps the destination's same-UID message when a batch response reports a conflicting generation", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("message-2", "account-1", "INBOX", 43, "Second", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("archive-occupant", "account-1", "Archive", 84, "occupant", "Occupant", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    // The response names a generation the cache disagrees with: 84 belongs to
+    // the epoch the cache recorded, not the one the response describes.
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84], [43, 85]]),
+      uidValidity: 19n,
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
+
+    expect(result.updated).toBe(0);
+    expect(result.failed).toBe(2);
+    expect(result.failures.map((failure) => failure.id).sort()).toEqual(["message-1", "message-2"]);
+    expect(result.failures.every((failure) => failure.message === MOVE_LOCATION_UNVERIFIED_ERROR)).toBe(true);
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())
+      .toEqual({ id: "archive-occupant" });
+    for (const id of ["message-1", "message-2"]) {
+      const row = db.prepare("SELECT mailbox, uid, pending_move_state, pending_move_destination FROM messages WHERE id = ?").get(id) as {
+        mailbox: string; uid: number; pending_move_state: string; pending_move_destination: string;
+      };
+      expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed", pending_move_destination: "Archive" });
+      expect(row.uid).toBeLessThan(0);
+    }
+  });
+
+  it("keeps the destination's same-UID message when a single move's folder has no recorded generation", async () => {
+    const now = new Date().toISOString();
+    // A migrated cache can know the folder without ever having recorded an
+    // epoch, so no destination UID can be attributed to it.
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("archive-occupant", "account-1", "Archive", 84, "occupant", "Occupant", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84]]),
+      uidValidity: 30n,
+    });
+
+    const result = await moveMessage(db, masterKey, "message-1", "archive");
+
+    // The response names an epoch, but the cache has none to match it against:
+    // binding 84 would overwrite the row that already owns it.
+    expect(result.uid).toBeUndefined();
+    expect(result).toMatchObject({ destination: "Archive", refreshPending: false, locationUnverified: true });
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())
+      .toEqual({ id: "archive-occupant" });
+    const row = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get("message-1") as {
+      mailbox: string; uid: number; pending_move_state: string;
+    };
+    expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+    expect(row.uid).toBeLessThan(0);
+  });
+
+  it("keeps the destination's same-UID message when a batch move's folder has no recorded generation", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("message-2", "account-1", "INBOX", 43, "Second", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("archive-occupant", "account-1", "Archive", 84, "occupant", "Occupant", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84], [43, 85]]),
+      uidValidity: 30n,
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
+
+    expect(result.updated).toBe(0);
+    expect(result.failed).toBe(2);
+    expect(result.failures.every((failure) => failure.message === MOVE_LOCATION_UNVERIFIED_ERROR)).toBe(true);
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())
+      .toEqual({ id: "archive-occupant" });
+    for (const id of ["message-1", "message-2"]) {
+      const row = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get(id) as {
+        mailbox: string; uid: number; pending_move_state: string;
+      };
+      expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+      expect(row.uid).toBeLessThan(0);
+    }
+  });
+
+  it("confirms mapped entries and reconciles the ones the batch response omits", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("message-2", "account-1", "INBOX", 43, "Second", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84]]),
+      uidValidity: 20n,
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
+
+    // Real servers can name only the UIDs they mapped. The mapped entry lands
+    // on its proven UID; the omitted one waits for reconciliation.
+    expect(result).toMatchObject({ updated: 2, failed: 0 });
+    expect(db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get("message-1"))
+      .toEqual({ mailbox: "Archive", uid: 84, pending_move_state: null });
+    const queued = db.prepare("SELECT mailbox, uid, pending_move_state, pending_move_destination FROM messages WHERE id = ?").get("message-2") as {
+      mailbox: string; uid: number; pending_move_state: string; pending_move_destination: string;
+    };
+    expect(queued).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed", pending_move_destination: "Archive" });
+    expect(queued.uid).toBeLessThan(0);
+  });
+
+  it("refuses only the unverified entries of a batch that also omits mappings", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "20");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("message-2", "account-1", "INBOX", 43, "Second", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("archive-occupant", "account-1", "Archive", 84, "occupant", "Occupant", "Demo", "demo@example.com", "[]", now, "", "", "", JSON.stringify([]), 0, 0, now);
+    // The response names a UID for message-1 but no generation, and omits
+    // message-2 entirely: one entry is unverified, the other simply pending.
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84]]),
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
+
+    expect(result.updated).toBe(1);
+    expect(result.failed).toBe(1);
+    expect(result.failures).toEqual([{ id: "message-1", message: MOVE_LOCATION_UNVERIFIED_ERROR }]);
+    expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())
+      .toEqual({ id: "archive-occupant" });
+    for (const id of ["message-1", "message-2"]) {
+      const row = db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get(id) as {
+        mailbox: string; uid: number; pending_move_state: string;
+      };
+      expect(row).toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+      expect(row.uid).toBeLessThan(0);
+    }
+  });
+
   it("removes All Mail / Important mirror rows after a UIDPLUS-confirmed trash move", async () => {
     const now = new Date().toISOString();
     for (const [path, name, specialUse] of [
@@ -645,8 +876,8 @@ describe("IMAP message flag updates", () => {
       ["[Gmail]/重要", "Important", null],
       ["Projects", "Projects", null],
     ] as Array<[string, string, string | null]>) {
-      db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-        .run("account-1", path, name, specialUse);
+      db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+        .run("account-1", path, name, specialUse, "1");
     }
     const insert = (id: string, mailbox: string, uid: number, lookup: string | null) => {
       db.prepare(`
@@ -664,6 +895,7 @@ describe("IMAP message flag updates", () => {
       path: "INBOX",
       destination: "Trash",
       uidMap: new Map([[42, 84]]),
+      uidValidity: 1n,
     });
 
     const result = await batchMoveMessages(db, masterKey, ["message-1"], "trash");
@@ -694,8 +926,8 @@ describe("IMAP message flag updates", () => {
 
   it("keeps system-view mirror rows when the move target is not trash", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "[Gmail]/所有邮件", "All Mail", "\\All");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "[Gmail]/所有邮件", "All Mail", "\\All", "1");
     for (const [id, mailbox, uid, lookup] of [
       ["mirror-all", "[Gmail]/所有邮件", 777, "lookup-1"],
     ] as Array<[string, string, number, string | null]>) {
@@ -711,6 +943,7 @@ describe("IMAP message flag updates", () => {
       path: "INBOX",
       destination: "[Gmail]/所有邮件",
       uidMap: new Map([[42, 84]]),
+      uidValidity: 1n,
     });
 
     const result = await batchMoveMessages(db, masterKey, ["message-1"], "archive");
@@ -727,8 +960,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("treats a move into the folder the message already lives in as an idempotent no-op", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Trash", "Trash", "\\Trash");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Trash", "Trash", "\\Trash", "1");
     db.prepare("UPDATE messages SET mailbox = ?, uid = ? WHERE id = ?").run("Trash", 84, "message-1");
 
     await expect(moveMessage(db, masterKey, "message-1", "trash"))
@@ -743,8 +976,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("counts a whole already-trashed batch as moved without touching the provider", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Trash", "Trash", "\\Trash");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Trash", "Trash", "\\Trash", "1");
     db.prepare("UPDATE messages SET mailbox = ?, uid = ? WHERE id = ?").run("Trash", 84, "message-1");
     const now = new Date().toISOString();
     db.prepare(`
@@ -764,8 +997,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("clears claimed intents when the provider refuses the whole message set", async () => {    const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
@@ -792,8 +1025,8 @@ describe("IMAP message flag updates", () => {
 
   it("keeps an entry blocked when its intent cannot be claimed and still moves the rest", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
@@ -810,7 +1043,7 @@ describe("IMAP message flag updates", () => {
       WHERE id = ?
     `).run("message-2");
     client.fetch = vi.fn(async function* () { /* no rows: source UID absent */ });
-    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]) });
+    client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map([[42, 84]]), uidValidity: 1n });
 
     const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2"], "archive");
 
@@ -827,8 +1060,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("falls back to pending reconciliation when the server lacks UIDPLUS", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive", uidMap: new Map() });
 
     const result = await batchMoveMessages(db, masterKey, ["message-1"], "archive");
@@ -957,8 +1190,8 @@ describe("IMAP message flag updates", () => {
     await expect(syncAccount(db, masterKey, "account-1", 20)).resolves.toMatchObject({ folders: 1 });
     const sourceRow = db.prepare("SELECT * FROM messages WHERE account_id = ? AND mailbox = ? AND uid = ?")
       .get("account-1", "INBOX", 42) as MessageStorageRow;
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO messages (
@@ -1029,8 +1262,8 @@ describe("IMAP message flag updates", () => {
 
   it("keeps an encrypted source row durable and blocks old-UID actions when a server omits UIDPLUS", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All", "1");
     db.prepare("UPDATE messages SET remote_id_lookup = ? WHERE id = ?").run("h1.same-message", "message-1");
     db.prepare(`
       INSERT INTO messages (
@@ -1073,8 +1306,8 @@ describe("IMAP message flag updates", () => {
   });
 
   it("settles a confirmed no-UIDPLUS move without a stable provider ID as a read-only local snapshot", async () => {
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     migrateMessageStorage(db, masterKey);
     client.messageMove.mockResolvedValueOnce({ path: "INBOX", destination: "Archive" });
 
@@ -1123,8 +1356,8 @@ describe("IMAP message flag updates", () => {
     await expect(syncAccount(db, masterKey, "account-1", 20)).resolves.toMatchObject({ folders: 1 });
     const sourceRow = db.prepare("SELECT * FROM messages WHERE account_id = ? AND mailbox = ? AND uid = ?")
       .get("account-1", "INBOX", 42) as MessageStorageRow;
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO messages (
@@ -1173,8 +1406,8 @@ describe("IMAP message flag updates", () => {
   it("confirms a move's destination position without overwriting a pending flags target", async () => {
     const archive = { path: "Archive", name: "Archive", listed: true, flags: new Set<string>(), specialUse: "\\Archive" };
     const lookup = remoteIdLookup(masterKey, "account-1", "move-and-flag-id");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     // The two local intents one message can hold at once: a move UIDPLUS already
     // confirmed (waiting for the destination copy to be observed), and a read
     // whose push has not settled. The target is `\Seen`; the provider still
@@ -1329,8 +1562,8 @@ describe("IMAP message flag updates", () => {
 
   it("allocates a collision-free pending UID after UIDVALIDITY reuse", async () => {
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
     // A stable provider identity keeps this MOVE eligible for later exact
     // reconciliation; the no-identity terminal state is covered separately.
     db.prepare("UPDATE messages SET remote_id_lookup = ? WHERE id = ?")
@@ -2042,6 +2275,124 @@ describe("IMAP message flag updates", () => {
     // UID probe + window + source re-hydration of the reused UID.
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(fetch.mock.calls.some(([, query]) => Boolean((query as { source?: unknown }).source))).toBe(true);
+  });
+
+  it("invalidates a legacy cache when a folder receives its first UIDVALIDITY", async () => {
+    const inbox = { path: "INBOX", name: "Inbox", listed: true, flags: new Set<string>(), specialUse: "\\Inbox" };
+    const source = Buffer.from([
+      "From: New Sender <new@example.com>",
+      "To: Demo <demo@example.com>",
+      "Message-ID: <first-epoch@example.com>",
+      "Subject: First epoch",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "First epoch body",
+    ].join("\r\n"));
+    const fetch = vi.fn(async function* (_range: unknown, query: { source?: boolean }) {
+      if (query.source) {
+        yield { uid: 1, flags: new Set<string>(), internalDate: new Date("2026-07-20T03:04:05.000Z"), size: source.length, source };
+        return;
+      }
+      yield { uid: 1, flags: new Set<string>() };
+    });
+    const now = new Date().toISOString();
+    // The migration leaves `uid_validity` NULL: these rows were cached before
+    // any epoch was recorded, so their UIDs prove nothing about the selected
+    // mailbox.
+    db.prepare("UPDATE folders SET uid_validity = NULL WHERE account_id = ? AND path = ?")
+      .run("account-1", "INBOX");
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("legacy-cache", "account-1", "INBOX", 1, "Legacy message", "Old", "old@example.com", "[]", now, "", "Legacy body", "", "[]", 0, 0, now);
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, pending_move_destination, pending_move_state, pending_move_special_use,
+        subject, from_name, from_address, to_json, sent_at, snippet, text_body, html_body,
+        flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "legacy-intent", "account-1", "INBOX", 2, "Archive", "intent", "\\Archive",
+      "Legacy intent", "Demo", "demo@example.com", "[]", now, "", "", "", "[]", 0, 0, now,
+    );
+    Object.assign(client, {
+      mailbox: { exists: 1, uidValidity: 200n },
+      list: vi.fn(async () => [inbox]),
+      status: vi.fn(async () => ({ messages: 1, unseen: 0 })),
+      fetch,
+    });
+    client.getMailboxLock.mockImplementation(async () => lock);
+
+    await expect(syncAccount(db, masterKey, "account-1", 20)).resolves.toMatchObject({ synced: 1, folders: 1 });
+
+    // The first recorded epoch is a reset, not a write: the legacy row and the
+    // intent it had no generation to verify against are invalidated before the
+    // new generation is accepted.
+    expect(db.prepare("SELECT id FROM messages WHERE id = ?").get("legacy-cache")).toBeUndefined();
+    expect(db.prepare("SELECT id FROM messages WHERE id = ?").get("legacy-intent")).toBeUndefined();
+    expect(db.prepare("SELECT uid_validity FROM folders WHERE account_id = ? AND path = ?").get("account-1", "INBOX"))
+      .toEqual({ uid_validity: "200" });
+  });
+
+  it("keeps confirmed move rows and pending sends when a UIDVALIDITY reset clears the folder", async () => {
+    const inbox = { path: "INBOX", name: "Inbox", listed: true, flags: new Set<string>(), specialUse: "\\Inbox" };
+    const fetch = vi.fn(async function* () {
+      yield { uid: 1, flags: new Set<string>() };
+    });
+    const now = new Date().toISOString();
+    db.prepare("UPDATE folders SET uid_validity = ? WHERE account_id = ? AND path = ?")
+      .run("100", "account-1", "INBOX");
+    // The provider-owned row the reset is entitled to drop.
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run("reset-cache", "account-1", "INBOX", 1, "Cached", "Old", "old@example.com", "[]", now, "", "", "", "[]", 0, 0, now);
+    // A confirmed move no longer belongs to this UID epoch: it is keyed by its
+    // durable destination + remote identity and must survive the reset.
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, pending_move_destination, pending_move_state, pending_move_special_use,
+        subject, from_name, from_address, to_json, sent_at, snippet, text_body, html_body,
+        flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "confirmed-move", "account-1", "INBOX", -42, "Archive", "confirmed", "\\Archive",
+      "Confirmed move", "Demo", "demo@example.com", "[]", now, "", "", "", "[]", 0, 0, now,
+    );
+    // A queued send is owned by the submission ledger, not by this folder's UID
+    // epoch; deleting it would lose an accepted send.
+    db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, pending_send, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "pending-send", "account-1", "INBOX", -77, "queued-send",
+      "Queued send", "Demo", "demo@example.com", "[]", now, "", "", "", "[]", 0, 0, now,
+    );
+    Object.assign(client, {
+      mailbox: { exists: 1, uidValidity: 200n },
+      list: vi.fn(async () => [inbox]),
+      status: vi.fn(async () => ({ messages: 1, unseen: 0 })),
+      fetch,
+    });
+    client.getMailboxLock.mockImplementation(async () => lock);
+
+    await expect(syncAccount(db, masterKey, "account-1", 20)).resolves.toMatchObject({ synced: 1, folders: 1 });
+
+    // Dropping either protection (pending_move_destination or pending_send)
+    // would delete a row whose outcome is owned outside this UID epoch.
+    expect(db.prepare("SELECT id FROM messages WHERE id = ?").get("reset-cache")).toBeUndefined();
+    expect(db.prepare("SELECT mailbox, uid, pending_move_destination, pending_move_state FROM messages WHERE id = ?").get("confirmed-move"))
+      .toEqual({ mailbox: "INBOX", uid: -42, pending_move_destination: "Archive", pending_move_state: "confirmed" });
+    expect(db.prepare("SELECT mailbox, uid, pending_send FROM messages WHERE id = ?").get("pending-send"))
+      .toEqual({ mailbox: "INBOX", uid: -77, pending_send: "queued-send" });
+    expect(db.prepare("SELECT uid_validity FROM folders WHERE account_id = ? AND path = ?").get("account-1", "INBOX"))
+      .toEqual({ uid_validity: "200" });
   });
 
   it("keeps the local cache when LIST returns no folders", async () => {

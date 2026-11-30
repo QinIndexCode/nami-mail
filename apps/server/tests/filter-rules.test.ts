@@ -125,8 +125,8 @@ describe("filter rules", () => {
     `).run("account-1", "demo@example.com", "custom", "Demo", "encrypted", "imap.example.com", 993, 1, "smtp.example.com", 465, 1, "email", "connected", now);
     db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
       .run("account-1", "INBOX", "Inbox", "\\Inbox");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "[Gmail]/All Mail", "All Mail", "\\All", "1");
   });
 
   afterEach(() => {

@@ -26,6 +26,7 @@ import { safeLogout } from "./imap-logout.js";
 import {
   MAILBOX_SYNCING_ERROR,
   MAIL_MOVE_IN_FLIGHT_ERROR,
+  MOVE_LOCATION_UNVERIFIED_ERROR,
   PENDING_MOVE_RECONCILIATION_ERROR,
   moveActionBlockedError,
 } from "./message-storage.js";
@@ -40,14 +41,14 @@ import {
 } from "./sync-locks.js";
 import { accountById } from "./account-store.js";
 import { isRecoverableStaleMove, recoverStaleMoveIntent } from "./move-recovery.js";
-import { UID_GENERATION_CHANGED_ERROR, cachedUidValidity, copyUidEvidence, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
+import { UID_GENERATION_CHANGED_ERROR, cachedUidValidity, copyUidEvidence, copyUidLanding, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
 import {
+  applyMoveConfirmedUidPlus,
+  applyMovePendingReconciliation,
   cachedDestinationCandidateUid,
   moveStatements,
-  pendingMoveUid,
-  removeTrashSystemViewMirrors,
   type MoveDestination,
-  type MoveDuplicateRow,
+  type MoveMessageFields,
 } from "./sync-move-statements.js";
 
 export type MessageMoveResult = {
@@ -163,149 +164,6 @@ async function moveEntryToDestination(
   );
 }
 
-type MoveMessageFields = {
-  account_id: string;
-  mailbox: string;
-  uid: number;
-  flags_json: string;
-  remote_id_lookup: string | null;
-  pending_move_destination: string | null;
-  pending_move_state: string | null;
-  /**
-   * The generation of `mailbox` as the cache recorded it. Read in the same
-   * statement as the row, so it is the generation this UID was last written
-   * under -- falling back to it is the best evidence an immediate move has.
-   */
-  origin_uid_validity?: string | null;
-};
-
-/**
- * Persists the UIDPLUS-confirmed outcome of a provider MOVE: the row is
- * rebound to the exact destination UID and duplicate destination rows from a
- * cached \All copy are dropped. Shared by single-message moves and aggregated
- * batch moves so both keep identical intent/UIDPLUS semantics.
- */
-function applyMoveConfirmedUidPlus(
-  db: DatabaseHandle,
-  messageId: string,
-  message: MoveMessageFields,
-  destination: MoveDestination,
-  destinationUid: number,
-  agentEvents?: AgentMailEventSink,
-  agentLease?: ReturnType<NonNullable<AgentMailEventSink["acquireLease"]>>,
-): void {
-  db.transaction(() => {
-    const statements = moveStatements(db);
-    // Gmail can already have a cached \All copy. UIDPLUS proves this is
-    // the same server message, so preserve the current UI-facing id. The read
-    // has to precede the DELETE below: it is what tells the Agent sink which
-    // row ids disappeared, and by then the DELETE would have already removed
-    // every one of them.
-    const duplicateDestinationRows = statements.uidPlusDuplicateRows.all(message.account_id, destination.path, destinationUid, messageId) as MoveDuplicateRow[];
-    statements.uidPlusRemoveDestinationRows.run(message.account_id, destination.path, destinationUid, messageId);
-    const updated = statements.uidPlusConfirm.run(destination.path, destinationUid, destination.special_use === "\\All" ? 1 : null, messageId);
-    if (updated.changes !== 1) throw new Error("Move intent was not available for UIDPLUS reconciliation.");
-    if (destination.special_use === "\\Trash") {
-      removeTrashSystemViewMirrors(statements, message, messageId, agentEvents, agentLease);
-    }
-    if (agentEvents && agentLease) {
-      for (const duplicate of duplicateDestinationRows) {
-        agentEvents.messageDeletedWithinTransaction(agentLease, duplicate.id, {
-          reason: "move-destination-duplicate",
-          mailbox: duplicate.mailbox,
-          uid: duplicate.uid,
-          remoteIdLookup: duplicate.remote_id_lookup,
-          flagsJson: duplicate.flags_json,
-          allMailArchived: duplicate.all_mail_archived,
-        });
-      }
-      agentEvents.messageUpsertedWithinTransaction(agentLease, messageId, {
-        transition: "move-confirmed",
-        mailbox: destination.path,
-        uid: destinationUid,
-        remoteIdLookup: message.remote_id_lookup,
-        flagsJson: message.flags_json,
-        allMailArchived: destination.special_use === "\\All" ? 1 : null,
-      });
-    }
-  })();
-}
-
-/**
- * Persists a provider MOVE on a server without UIDPLUS: the encrypted source
- * row is kept durable at the destination and marked 'confirmed' so a later
- * sync can reconcile the exact opaque remote identifier.
- */
-function applyMovePendingReconciliation(
-  db: DatabaseHandle,
-  messageId: string,
-  message: MoveMessageFields,
-  destination: MoveDestination,
-  agentEvents?: AgentMailEventSink,
-  agentLease?: ReturnType<NonNullable<AgentMailEventSink["acquireLease"]>>,
-): { refreshPending: boolean; locationUnverified: boolean } {
-  db.transaction(() => {
-    const statements = moveStatements(db);
-    const candidateUid = cachedDestinationCandidateUid(
-      statements,
-      message.account_id,
-      destination.path,
-      message.remote_id_lookup,
-      messageId,
-    );
-    // The read still precedes the DELETE, and both stay behind the same
-    // `remote_id_lookup` guard as before: without a stable remote identity
-    // there is no destination copy to recognise, so neither statement is
-    // compiled nor run.
-    const duplicateDestinationRows = message.remote_id_lookup
-      ? statements.reconcileDuplicateRows.all(message.account_id, destination.path, message.remote_id_lookup, messageId) as MoveDuplicateRow[]
-      : [];
-    if (message.remote_id_lookup) {
-      statements.reconcileRemoveDestinationRows.run(message.account_id, destination.path, message.remote_id_lookup, messageId);
-    }
-    const localPendingUid = pendingMoveUid(statements, message.account_id, message.mailbox, message.uid);
-    const confirmed = statements.reconcileConfirm.run(
-      localPendingUid,
-      destination.path,
-      candidateUid,
-      destination.special_use,
-      destination.special_use === "\\All" ? 1 : null,
-      messageId,
-    );
-    if (confirmed.changes !== 1) throw new Error("Move intent was not available for pending reconciliation.");
-    if (destination.special_use === "\\Trash") {
-      removeTrashSystemViewMirrors(statements, message, messageId, agentEvents, agentLease);
-    }
-    if (agentEvents && agentLease) {
-      for (const duplicate of duplicateDestinationRows) {
-        agentEvents.messageDeletedWithinTransaction(agentLease, duplicate.id, {
-          reason: "move-destination-duplicate",
-          mailbox: duplicate.mailbox,
-          uid: duplicate.uid,
-          remoteIdLookup: duplicate.remote_id_lookup,
-          flagsJson: duplicate.flags_json,
-          allMailArchived: duplicate.all_mail_archived,
-        });
-      }
-      agentEvents.messageUpsertedWithinTransaction(agentLease, messageId, {
-        transition: "move-confirmed-pending-reconciliation",
-        mailbox: message.mailbox,
-        uid: localPendingUid,
-        destination: destination.path,
-        destinationSpecialUse: destination.special_use,
-        remoteIdLookup: message.remote_id_lookup,
-        flagsJson: message.flags_json,
-        candidateUid,
-        allMailArchived: destination.special_use === "\\All" ? 1 : null,
-      });
-    }
-  })();
-  return {
-    refreshPending: message.remote_id_lookup !== null,
-    locationUnverified: message.remote_id_lookup === null,
-  };
-}
-
 /**
  * True when the row carries this move's own acceptance-time goal: a destination
  * a local-first job wrote when the user confirmed the selection, not yet
@@ -419,8 +277,11 @@ async function moveMessageCore(
         throw new Error("邮件服务器未确认移动操作，请稍后重试。");
       }
       const destinationUid = moved.uidMap?.get(message.uid);
-      const evidence = copyUidEvidence(moved, cachedUidValidity(db, message.account_id, destination.path));
-      if (typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0 && !evidence.conflict && evidence.uidValidity !== undefined) {
+      const cachedGeneration = cachedUidValidity(db, message.account_id, destination.path);
+      // Same landing decision as the batch path, including a NULL cache: a
+      // response generation with no recorded epoch cannot attribute a UID.
+      if (copyUidLanding(moved, cachedGeneration, destinationUid) === "confirmed" && typeof destinationUid === "number") {
+        const evidence = copyUidEvidence(moved, cachedGeneration);
         applyMoveConfirmedUidPlus(db, messageId, message, destination, destinationUid, agentEvents, agentLease);
         moveSettled = true;
         return { accountId: message.account_id, destination: destination.path, refreshPending: false, uid: destinationUid, ...(evidence.uidValidity ? { uidValidity: evidence.uidValidity } : {}) };
@@ -579,14 +440,29 @@ async function moveMessagesInOneCommand(
         for (const entry of claimed) outcome.failures.push({ id: entry.id, message: "邮件服务器未确认移动操作，请稍后重试。" });
         return outcome;
       }
+      // One COPYUID response describes the whole message set, so its generation
+      // is evidence for every entry. Without it a destination UID is only a
+      // number: the same value may already name another message in the cache.
+      const cachedGeneration = cachedUidValidity(db, accountId, destination.path);
       for (const entry of claimed) {
         try {
           const destinationUid = moved.uidMap?.get(entry.uid);
-          if (typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0) {
+          const landing = copyUidLanding(moved, cachedGeneration, destinationUid);
+          if (landing === "confirmed" && typeof destinationUid === "number") {
             applyMoveConfirmedUidPlus(db, entry.id, entry, destination, destinationUid, agentEvents, agentLease);
-          } else {
-            const reconciled = applyMovePendingReconciliation(db, entry.id, entry, destination, agentEvents, agentLease);
-            if (reconciled.refreshPending) outcome.pendingAccounts.add(accountId);
+            outcome.updated += 1;
+            continue;
+          }
+          const reconciled = applyMovePendingReconciliation(db, entry.id, entry, destination, agentEvents, agentLease);
+          if (reconciled.refreshPending) outcome.pendingAccounts.add(accountId);
+          // Unverified: a UID was named without a generation this cache can
+          // trust, so the entry is reconciled and not reported as moved.
+          if (landing === "unverified") {
+            outcome.failures.push({
+              id: entry.id,
+              message: reconciled.locationUnverified ? MOVE_LOCATION_UNVERIFIED_ERROR : PENDING_MOVE_RECONCILIATION_ERROR,
+            });
+            continue;
           }
           outcome.updated += 1;
         } catch (error) {

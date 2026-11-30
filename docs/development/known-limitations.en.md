@@ -24,6 +24,7 @@ Verified against commit `508727e` (2026-11-03, the baseline of that review). The
 | 12 | Items from the 2026-10-22 audit that remain unfixed | Audit / open items |
 | 13 | Capability boundaries of in-app attachment preview | Attachments / platform |
 | 14 | The Attachments view and the inbox attachment filter count different sets | Behaviour / view scope |
+| 15 | A UIDVALIDITY reset can leave a folder briefly empty, with no automatic backfill | Behaviour / sync |
 
 ## 1. Outlook / Hotmail sign-in is limited (issue #120)
 
@@ -159,6 +160,14 @@ Verified against commit `508727e` (2026-11-03, the baseline of that review). The
 **Impact.** The two numbers agree only when every attachment-carrying mail is in the inbox and loaded. A message that exists only in Trash, an archive, or a label folder makes the view larger; an inbox longer than the loaded pages makes the filter smaller. The number at the top is the current view's server total and is not filtered, so it is not the filtered count either. The two surfaces share a name but answer different questions: "which mail in this account has attachments" versus "which rows in the inbox I am looking at have attachments".
 
 **Current mitigation.** Accept the difference instead of forcing one number: agreeing exactly would mean moving the inbox filter to the server and deciding whether the view itself is inbox-scoped — a product-rule change that needs its own review.
+
+## 15. A UIDVALIDITY reset can leave a folder briefly empty, with no automatic backfill
+
+**Current state.** When a folder's SELECT reports a UIDVALIDITY that disagrees with the cache, or the cache is NULL and this is the first recorded generation, the server first invalidates that folder's old cache (the reset branch in `apps/server/src/sync.ts`), writes the new generation, and only then fetches the `message_limit` window. Rows with a non-empty `pending_move_destination` or `pending_send` survive the reset delete: their outcome belongs to the destination or the submission ledger, not to this UID epoch.
+
+**Impact.** The reset transaction commits before the fetch. If that fetch then fails, the folder stays empty until a later sync succeeds; old cache rows beyond `message_limit` are not backfilled automatically and need a full sync. Confirmed move rows and queued sends remain. This is a correctness-first trade-off: an old UID may name a different message in the new epoch, so keeping the old cache would be more dangerous than the empty window.
+
+**Current mitigation.** Accept the brief empty window and do not treat it as data loss; when troubleshooting, confirm that `folders.uid_validity` was updated and whether the following sync succeeded. Trigger a full sync when the complete view is needed immediately. The behaviour is pinned by the reset cases in `tests/sync.test.ts`: removing either protection (`pending_move_destination` / `pending_send`) makes them fail.
 
 ## Related documents
 

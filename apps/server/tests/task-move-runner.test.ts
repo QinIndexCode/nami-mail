@@ -113,8 +113,8 @@ function insertAccount(db: DatabaseHandle): void {
 }
 
 function insertFolder(db: DatabaseHandle, path: string, name: string, specialUse: string): void {
-  db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-    .run(ACCOUNT, path, name, specialUse);
+  db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+    .run(ACCOUNT, path, name, specialUse, "1");
 }
 
 function insertMessage(db: DatabaseHandle, id: string, uid: number): void {
@@ -265,7 +265,7 @@ const messageMove = vi.fn(async (uids: number | number[], destination: string) =
   if (providerAnswer === "lose") throw new Error("socket closed");
   // A UIDPLUS server answers with the destination UID of every message it moved,
   // which is what makes the move "confirmed" rather than "pending".
-  return { path: SOURCE, destination, uidMap: new Map(list.map((uid) => [uid, uid + 1000])) };
+  return { path: SOURCE, destination, uidMap: new Map(list.map((uid) => [uid, uid + 1000])), uidValidity: 1n };
 });
 const client = {
   usable: true,

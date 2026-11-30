@@ -89,8 +89,8 @@ function insertAccount(db: DatabaseHandle): void {
 }
 
 function insertFolder(db: DatabaseHandle, path: string, name: string, specialUse: string): void {
-  db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-    .run(ACCOUNT, path, name, specialUse);
+  db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+    .run(ACCOUNT, path, name, specialUse, "1");
 }
 
 /**

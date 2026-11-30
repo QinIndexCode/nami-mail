@@ -185,6 +185,33 @@ export function copyUidEvidence(
   return { uid: moved.uid, uidValidity, conflict: uidValidity !== undefined && cachedGeneration !== null && cachedGeneration !== uidValidity };
 }
 
+/**
+ * How a COPYUID response may land one moved message.
+ *
+ * `confirmed`: the response named a usable destination UID *and* a generation
+ * the cache recorded and agrees with, so the row may be rebound to it.
+ * `unverified`: a UID was named but the cache has no generation to attribute it
+ * to, or the response's generation conflicts; binding by the number could claim
+ * or delete another message's row, so the caller must reconcile and must not
+ * report the move as done.
+ * `absent`: the server named no UID at all (no UIDPLUS).
+ */
+export type CopyUidLanding = "confirmed" | "unverified" | "absent";
+
+export function copyUidLanding(
+  moved: { uidValidity?: bigint },
+  cachedGeneration: string | null,
+  destinationUid: number | undefined,
+): CopyUidLanding {
+  const namesDestinationUid =
+    typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0;
+  if (!namesDestinationUid) return "absent";
+  const evidence = copyUidEvidence(moved, cachedGeneration);
+  return cachedGeneration !== null && !evidence.conflict && evidence.uidValidity !== undefined
+    ? "confirmed"
+    : "unverified";
+}
+
 /** What a queued move froze about the position it accepted. */
 export type AcceptedUidGeneration = {
   /** The mailbox the id was accepted in; `null` when the row predates the column. */
