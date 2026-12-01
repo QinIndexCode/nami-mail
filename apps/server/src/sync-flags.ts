@@ -21,8 +21,22 @@ export type { MessageFlagsPatch };
 import { messageAccountId, type PendingPushRow } from "./message-queries.js";
 import { withAccountWriteLocks } from "./sync-locks.js";
 import { accountById } from "./account-store.js";
-import { refuseRebuiltMailbox } from "./mailbox-generation.js";
+import {
+  assertAcceptedPosition,
+  refuseRebuiltMailbox,
+  type AcceptedMessagePosition,
+} from "./mailbox-generation.js";
 
+export type FlagWriteOptions = {
+  /**
+   * The identity the caller accepted this write against. Filter rules match a
+   * message before they act on it; the row can be replaced by a rebuilt mailbox
+   * in between, reusing both the local id and the UID. Passing the position and
+   * generation from that read lets this path refuse instead of starring the
+   * message that now owns the number.
+   */
+  accepted?: AcceptedMessagePosition;
+};
 
 export async function updateMessageFlags(
   db: DatabaseHandle,
@@ -31,6 +45,7 @@ export async function updateMessageFlags(
   patch: MessageFlagsPatch,
   accessTokenProvider?: AccountAccessTokenProvider,
   agentEvents?: AgentMailEventSink,
+  options?: FlagWriteOptions,
 ): Promise<void> {
   // Only the account id is read outside the lock: it is what names the lock.
   // Everything the patch is computed from — including the existence and
@@ -51,6 +66,13 @@ export async function updateMessageFlags(
     const prepared = messages[0];
     if (!prepared) throw new Error(blocked.get(messageId) ?? "Message not found.");
     const { message, nextFlags, add, remove } = prepared;
+    const accepted = options?.accepted;
+    // Judge the row this patch was computed from against the accepted identity
+    // before touching the provider. The snapshot above is taken inside the write
+    // slot, but sync does not take that slot: a rebuild that lands before this
+    // lock (or is already reflected in the cache) would otherwise hand both
+    // sides the new generation while the rule matched the old message.
+    assertAcceptedPosition(message, accepted, message.snapshot_generation);
     // The requested state is already reflected in the last server-confirmed
     // cache. Avoid a redundant STORE command and, importantly, a second count
     // adjustment for an idempotent read/open action.
@@ -69,7 +91,7 @@ export async function updateMessageFlags(
         // mailbox select; reading the cache here would then agree with the
         // provider about the new generation while `message.uid` still came from
         // the old one.
-        refuseRebuiltMailbox(db, message.account_id, message.mailbox, client, message.snapshot_generation);
+        refuseRebuiltMailbox(db, message.account_id, message.mailbox, client, accepted ? accepted.uidValidity : message.snapshot_generation);
         if (add.length) {
           const added = await client.messageFlagsAdd(message.uid, add, { uid: true });
           if (added === false) throw new Error("邮件服务器未确认状态更新，请稍后重试。");
@@ -82,7 +104,29 @@ export async function updateMessageFlags(
         lock.release();
       }
       db.transaction(() => {
-        db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?").run(JSON.stringify([...nextFlags]), messageId);
+        // The confirmed flags belong to the message the STORE addressed. The id
+        // alone does not name it: a rebuild reuses the id, so the row can have
+        // been replaced while the response travelled back. Writing only when the
+        // folder still carries the accepted generation keeps the confirmation
+        // from starring (or un-starring) the message that took over the UID.
+        // A null generation is the transport-cannot-answer case, where the
+        // remote path is exempt at the refusal check too. The folder row's own
+        // null means the cache never recorded a generation: it has no evidence
+        // of a rebuild, and a rebuild always records the new one, so the row is
+        // still the one addressed.
+        const generation = accepted?.uidValidity ?? message.snapshot_generation;
+        const written = generation === null
+          ? db.prepare("UPDATE messages SET flags_json = ? WHERE id = ?")
+            .run(JSON.stringify([...nextFlags]), messageId)
+          : db.prepare(`
+              UPDATE messages SET flags_json = ?
+              WHERE id = ? AND EXISTS (
+                SELECT 1 FROM folders f
+                WHERE f.account_id = messages.account_id
+                  AND f.path = messages.mailbox
+                  AND (f.uid_validity IS ? OR f.uid_validity IS NULL)
+              )`).run(JSON.stringify([...nextFlags]), messageId, generation);
+        if (written.changes === 0) return;
         // Flags are now the whole truth locally: the sidebar's unread number is
         // a COUNT over this table (contract §3.6), so the successful STORE has
         // nothing left to nudge. A folder refresh mid-flight can no longer

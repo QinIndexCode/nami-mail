@@ -9,12 +9,25 @@ import { customBackgroundPattern, openCustomBackground } from "./background-imag
 import { resolveOutboundAttachments } from "./outbound-attachments.js";
 import { messagePayloadForRow, type MessageStorageRow } from "./message-storage.js";
 import { BackupError, decodeBackup, encodeBackup, MAX_BACKUP_BYTES, type BackupFrame } from "./portable-backup-format.js";
-import { activateBackupStorage, openBackupDatabase, pauseRestoredWork, resolveBackupStorage, restoreDirectory, restoreIdSchema } from "./portable-backup-storage.js";
+import { serverLog } from "./logging.js";
+import {
+  RESTORE_ACTIVATED_MARKER,
+  RESTORE_LEGACY_MARKER,
+  RESTORE_PREVIEW_MARKER,
+  activateBackupStorage,
+  openBackupDatabase,
+  pauseRestoredWork,
+  protectLegacyRestoreDirectories,
+  resolveBackupStorage,
+  restoreDirectory,
+  restoreIdSchema,
+} from "./portable-backup-storage.js";
 
 const metadataSchema = z.object({ version: z.literal(1), schemaVersion: z.literal(SCHEMA_VERSION), createdAt: z.iso.datetime(), masterKey: z.string().regex(/^[\w-]{43}$/u) }).strict();
 type Metadata = z.infer<typeof metadataSchema>;
 export type RestorePreview = { id: string; createdAt: string; schemaVersion: number; counts: Record<string, number>; bytes: number; files: number };
 const CHUNK_BYTES = 256 * 1024;
+
 function safePath(value: unknown): value is string {
   return typeof value === "string" && (value === "database.sqlite" || /^outbound-attachments\/outbound-[a-f0-9-]{36}\.bin$/u.test(value)
     || (value.startsWith("backgrounds/") && customBackgroundPattern.test(value.slice(12))));
@@ -52,7 +65,23 @@ export class PortableBackupService {
    * the next; each action's own outcome is still returned to its caller.
    */
   private restoreActions: Promise<unknown> = Promise.resolve();
-  constructor(private readonly options: { db: DatabaseHandle; masterKey: Buffer; hostKey: Buffer; originalDatabasePath: string; backgroundDirectory: string; outboundDirectory: string }) {}
+  constructor(private readonly options: { db: DatabaseHandle; masterKey: Buffer; hostKey: Buffer; originalDatabasePath: string; backgroundDirectory: string; outboundDirectory: string }) {
+    try { protectLegacyRestoreDirectories(this.options.originalDatabasePath); }
+    catch (error) { serverLog.warn({}, "Nami Mail could not protect legacy restore directories", error); }
+  }
+
+  /**
+   * Whether the startup pointer is confirmed to name a different directory.
+   * An unreadable pointer is not confirmation: callers keep protective markers
+   * in that case rather than risk exposing an activated generation.
+   */
+  private pointerNamesOtherDirectory(directory: string): boolean {
+    try {
+      return path.dirname(resolveBackupStorage(this.options.originalDatabasePath, this.options.hostKey).databasePath) !== directory;
+    } catch {
+      return false;
+    }
+  }
 
   private serializeRestoreAction<T>(action: () => T | Promise<T>): Promise<T> {
     const result = this.restoreActions.then(action);
@@ -113,6 +142,10 @@ export class PortableBackupService {
     let complete = false;
     try {
       await fsp.mkdir(directory, { recursive: true, mode: 0o700 });
+      // Mark the directory as created by this build before it can look like a
+      // leftover from an older one: `discard` only releases a known preview, and
+      // the legacy-protection pass must not claim an in-flight preview.
+      await fsp.writeFile(path.join(directory, RESTORE_PREVIEW_MARKER), JSON.stringify({ id, createdAt: new Date().toISOString() }), { mode: 0o600 });
       for await (const frame of decodeBackup(source, password)) {
         if (!metadata) {
           if (frame.type !== "metadata") throw new BackupError("Backup metadata must be first.");
@@ -164,7 +197,24 @@ export class PortableBackupService {
       const key = Buffer.from(metadata.masterKey, "base64url");
       try {
         const db = openBackupDatabase(path.join(directory, "database.sqlite"), key); db.close();
-        activateBackupStorage(this.options.originalDatabasePath, this.options.hostKey, id, key);
+        // The directory records its own activation before the pointer adopts it:
+        // a later activation moves the pointer away, and this marker is what
+        // keeps the earlier generation out of `discard`'s reach.
+        const marker = path.join(directory, RESTORE_ACTIVATED_MARKER);
+        const createdMarker = !fs.existsSync(marker);
+        if (createdMarker) {
+          fs.writeFileSync(marker, JSON.stringify({ id, activatedAt: new Date().toISOString() }), { mode: 0o600 });
+        }
+        try {
+          activateBackupStorage(this.options.originalDatabasePath, this.options.hostKey, id, key);
+        } catch (error) {
+          // Roll back only the marker this call created, and only once the
+          // pointer is confirmed not to name this directory. A marker that was
+          // already there records an earlier activation and must survive; so
+          // must a marker whose pointer state cannot be read.
+          if (createdMarker && this.pointerNamesOtherDirectory(directory)) fs.rmSync(marker, { force: true });
+          throw error;
+        }
       } finally { key.fill(0); }
     });
   }
@@ -173,7 +223,18 @@ export class PortableBackupService {
       const directory = restoreDirectory(this.options.originalDatabasePath, id);
       const active = resolveBackupStorage(this.options.originalDatabasePath, this.options.hostKey);
       try {
-        if (path.dirname(active.databasePath) === directory) throw new BackupError("An activated restore cannot be discarded.");
+        // Three ways a directory is retained: it is the one the startup pointer
+        // currently names, it was named by an earlier activation whose marker
+        // survived, or it predates this build and its activation state is
+        // unknown. Only a directory this build created as a preview is
+        // disposable, and the decision has to be made before `rm` starts: a
+        // partially failed removal has already destroyed the preview metadata.
+        if (path.dirname(active.databasePath) === directory
+          || fs.existsSync(path.join(directory, RESTORE_ACTIVATED_MARKER))
+          || fs.existsSync(path.join(directory, RESTORE_LEGACY_MARKER))
+          || !fs.existsSync(path.join(directory, RESTORE_PREVIEW_MARKER))) {
+          throw new BackupError("An activated restore cannot be discarded. A pre-upgrade restore is protected history and is retained.");
+        }
         await fsp.rm(directory, { recursive: true, force: true });
       } finally { active.masterKey.fill(0); }
     });

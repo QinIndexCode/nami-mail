@@ -44,7 +44,7 @@ import { jobSnapshot } from "../src/tasks/jobs.js";
 import { createTaskRegistry } from "../src/tasks/registry.js";
 import { TASK_RUN_TIMEOUT_MS, startTaskScheduler } from "../src/tasks/scheduler.js";
 import { createTaskHooks } from "../src/tasks/wiring.js";
-import { openTaskPayload, recordTask, reportTaskProgress, taskItems, taskRow } from "../src/tasks/store.js";
+import { openTaskPayload, recordTask, replaceTaskProgress, reportTaskProgress, taskItems, taskRow } from "../src/tasks/store.js";
 import { retryTaskItems, taskRecoveryDetails } from "../src/tasks/recovery.js";
 import { sealPayload } from "../src/tasks/envelope.js";
 import type { TaskRow, TaskSpec } from "../src/tasks/types.js";
@@ -245,9 +245,10 @@ async function attempt(db: DatabaseHandle, taskId: string, deltas: Deltas, start
     payload: openTaskPayload(MASTER_KEY, task) as FlagsTaskPayload,
     items: taskItems(db, taskId),
     signal: new AbortController().signal,
-    report: (delta) => {
+    report: (delta, _settleItems, mode) => {
       deltas.push(delta);
-      reportTaskProgress(db, taskId, delta, Date.now());
+      if (mode === "absolute") replaceTaskProgress(db, taskId, delta, Date.now());
+      else reportTaskProgress(db, taskId, delta, Date.now());
     },
   });
 }
@@ -761,6 +762,64 @@ describe("task flags runner: per-item outcomes for recovery", () => {
     );
     expect(result).toMatchObject({ retried: 1, skipped: 1 });
     expect(result.taskIds).toHaveLength(1);
+  });
+
+  it("replaces the persisted totals instead of counting the replayed slice twice", async () => {
+    const world = fixture(1);
+    db = world.db;
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run(ACCOUNT, "Archive", "Archive", "\\Archive", "123");
+    insertMessage(db, "msg-2", 5, []);
+    db.prepare("UPDATE messages SET mailbox = 'Archive', remote_id_lookup = 'stable-msg-2' WHERE id = 'msg-2'").run();
+    const taskId = recordTask(db, MASTER_KEY, {
+      accountId: ACCOUNT,
+      kind: "flags",
+      total: 2,
+      items: [
+        { messageId: "msg-1", changed: true },
+        { messageId: "msg-2", changed: true },
+      ],
+      payload: {
+        accountId: ACCOUNT,
+        entries: [
+          { id: "msg-1", mailbox: MAILBOX, uid: 1, uidValidity: "10", add: [SEEN], remove: [] },
+          { id: "msg-2", mailbox: "Archive", uid: 5, uidValidity: "123", add: [SEEN], remove: [] },
+        ],
+      } satisfies FrozenFlagsPayload,
+    });
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = ? AND path = ?").run(ACCOUNT, MAILBOX);
+    // The crash left the finished slice's counts and per-item outcomes durable
+    // while the row was still `running`: the process died between the report and
+    // the settlement.
+    db.prepare("UPDATE tasks SET status = 'running', attempt_count = 1, updated = 1, failed = 1 WHERE id = ?").run(taskId);
+    db.prepare("UPDATE task_items SET failed = 1 WHERE task_id = ? AND message_id = 'msg-2'").run(taskId);
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === MAILBOX ? 10n : 456n };
+      return lock;
+    });
+
+    // A new process resumes and replays the frozen slice: the same one delivery
+    // and one refusal. Those are the slice's totals, not an increment on top of
+    // the ones the dead attempt already wrote.
+    const registry = createTaskRegistry();
+    const delegate: { start: (id: string) => void } = { start: () => undefined };
+    registry.register("flags", createFlagsRunner({ db, masterKey: MASTER_KEY, scheduler: delegate }));
+    const scheduler = startTaskScheduler({
+      db,
+      masterKey: MASTER_KEY,
+      registry,
+      hooks: createTaskHooks({ db }),
+      dueTickMs: 60_000,
+      retryBaseMs: 1,
+      retryMaxMs: 1,
+    });
+    delegate.start = (id) => scheduler.start(id);
+    expect(await scheduler.resume()).toBe(1);
+    await scheduler.drain();
+    await scheduler.stop();
+
+    expect(taskRow(db, taskId)).toMatchObject({ status: "completed", attempt_count: 2, total: 2, updated: 1, failed: 1 });
+    expect(taskItems(db, taskId).map((item) => item.failed)).toEqual([0, 1]);
   });
 
   it("does not let a timed-out attempt overwrite the retry's per-item outcomes", async () => {

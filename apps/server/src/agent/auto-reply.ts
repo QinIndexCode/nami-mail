@@ -186,7 +186,16 @@ export class AutoReplyEngine {
     this.work = new AutoReplyWorkQueue(options.db, (accountId) => {
       const config = getAppSettings(options.db).autoReply;
       return config?.enabled === true && config.accountIds.includes(accountId);
-    }, (accountId, messageId) => this.processMessage(accountId, messageId, getAppSettings(options.db).autoReply), this.clock);
+    }, (accountId, messageId) => this.processMessage(accountId, messageId, getAppSettings(options.db).autoReply), this.clock,
+    (accountId, messageId, error) => this.recordProcessingFailure(accountId, messageId, error));
+  }
+
+  /** Records a message the queue could not process so its failure stays readable to the user. */
+  private recordProcessingFailure(accountId: string, messageId: string, error: unknown): void {
+    serverLog.warn({ accountId, messageId }, "Nami Mail could not process an auto-reply candidate", error);
+    try { this.recordLedger(messageId, accountId, "failed", "message-only"); }
+    catch (ledgerError) { serverLog.warn({ messageId }, "Auto-reply decision record failed", ledgerError); }
+    this.rememberIgnored(accountId, messageId, "跳过一封无法读取的邮件（可能已损坏或无法解密），已移出自动回复队列。");
   }
 
   start(): void {

@@ -2,10 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { PortableBackupService } from "../src/portable-backup.js";
-import { openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
+import { RESTORE_LEGACY_MARKER, openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
 import { encodeBackup, type BackupFrame } from "../src/portable-backup-format.js";
 import { seedRecoveryFixture } from "./helpers/recovery-fixture.js";
 import { createContact, listContacts } from "../src/contacts.js";
@@ -123,6 +124,88 @@ describe("portable application backup", () => {
     await expect(proceeds).resolves.toBeUndefined();
     expect(fs.existsSync(path.join(f.directory, "restored-data", spare.id))).toBe(false);
   });
+  it("retains every activated restore generation, not only the one the startup pointer names", async () => {
+    const f = fixture();
+    const archive = await collect(f.source.export(password));
+    const first = await f.target.preview(Readable.from([archive]), password);
+    await f.target.activate(first.id);
+    const second = await f.target.preview(Readable.from([archive]), password);
+    await f.target.activate(second.id);
+
+    // The pointer now names `second`. `first` is an activated generation the
+    // documentation says is retained, so it must not be discardable just because
+    // it stopped being current.
+    await expect(f.target.discard(first.id)).rejects.toThrow(/activated restore cannot be discarded/u);
+    const firstDirectory = path.join(f.directory, "restored-data", first.id);
+    expect(fs.existsSync(path.join(firstDirectory, "database.sqlite"))).toBe(true);
+    expect(fs.existsSync(path.join(firstDirectory, "preview.enc"))).toBe(true);
+
+    await expect(f.target.discard(second.id)).rejects.toThrow(/activated restore cannot be discarded/u);
+
+    // A preview that was never activated is still disposable.
+    const spare = await f.target.preview(Readable.from([archive]), password);
+    await expect(f.target.discard(spare.id)).resolves.toBeUndefined();
+    expect(fs.existsSync(path.join(f.directory, "restored-data", spare.id))).toBe(false);
+  });
+
+  it("rolls back only the activation marker a failed first activation created", async () => {
+    const f = fixture();
+    const archive = await collect(f.source.export(password));
+    const preview = await f.target.preview(Readable.from([archive]), password);
+    const rename = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => { throw new Error("pointer write failed"); });
+    try {
+      await expect(f.target.activate(preview.id)).rejects.toThrow("pointer write failed");
+    } finally { rename.mockRestore(); }
+
+    // The pointer never adopted the directory, so this call's marker is the only
+    // protection it had; leaving it behind would make an unused preview
+    // permanently undeletable.
+    expect(resolveBackupStorage(f.originalDatabasePath, f.targetKey).databasePath).toBe(f.originalDatabasePath);
+    await expect(f.target.discard(preview.id)).resolves.toBeUndefined();
+  });
+
+  it("keeps the marker of an already-activated directory when re-activation fails", async () => {
+    const f = fixture();
+    const archive = await collect(f.source.export(password));
+    const first = await f.target.preview(Readable.from([archive]), password);
+    await f.target.activate(first.id);
+    const second = await f.target.preview(Readable.from([archive]), password);
+    await f.target.activate(second.id);
+    const rename = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => { throw new Error("pointer write failed"); });
+    try {
+      await expect(f.target.activate(first.id)).rejects.toThrow("pointer write failed");
+    } finally { rename.mockRestore(); }
+
+    // The failed call did not create that marker; it records the earlier
+    // activation and must keep protecting the generation.
+    await expect(f.target.discard(first.id)).rejects.toThrow(/activated restore cannot be discarded/u);
+  });
+
+  it("protects restore directories left by builds without per-directory markers", async () => {
+    const f = fixture();
+    // An older build left an unmarked directory; this is the first start of the
+    // build that scans for them.
+    const legacyId = randomUUID();
+    const legacyDirectory = path.join(f.directory, "restored-data", legacyId);
+    fs.mkdirSync(legacyDirectory, { recursive: true });
+    fs.writeFileSync(path.join(legacyDirectory, "database.sqlite"), "legacy database");
+    fs.writeFileSync(path.join(legacyDirectory, "preview.enc"), "legacy preview");
+    const upgraded = new PortableBackupService(f.settings);
+
+    // Whether it was ever activated is unknowable, so it is kept as protected
+    // history rather than risking deletion of an activated generation.
+    const marker = path.join(legacyDirectory, RESTORE_LEGACY_MARKER);
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ activation: "unknown" });
+    await expect(upgraded.discard(legacyId)).rejects.toThrow(/protected history/u);
+    expect(fs.existsSync(path.join(legacyDirectory, "database.sqlite"))).toBe(true);
+
+    // Previews created after the one-time scan keep the normal discard path.
+    const archive = await collect(f.source.export(password));
+    const fresh = await upgraded.preview(Readable.from([archive]), password);
+    await expect(upgraded.discard(fresh.id)).resolves.toBeUndefined();
+  });
+
   it("rejects authenticated unsafe file paths and incomplete file declarations", async () => {
     const f = fixture();
     for (const entry of [{ path: "../escape", size: 0 }, { path: "database.sqlite", size: 10 }]) {
