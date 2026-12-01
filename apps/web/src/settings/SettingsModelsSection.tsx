@@ -13,6 +13,7 @@ import {
 import type { AgentProviderList, AgentProviderSummary } from "../agentTypes";
 import type { Translate } from "../i18n";
 import { ModelFeedbackLine } from "./SettingsModelDialog";
+import SettingsChatGptPlanCard from "./SettingsChatGptPlanCard";
 import SettingsModelProviderDialog from "./SettingsModelProviderDialog";
 import { providerVisualState } from "./settings-models";
 import { useModelProviders } from "./useSettingsModels";
@@ -156,6 +157,7 @@ export default function SettingsModelsSection({
 
   return (
     <>
+      {!demoMode && <SettingsChatGptPlanCard t={t} />}
       <section
         className="settings-section"
         data-settings-nav="models"

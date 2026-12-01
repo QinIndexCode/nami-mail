@@ -1,0 +1,122 @@
+import { randomBytes } from "node:crypto";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDatabase } from "../src/db.js";
+import { applyAgentStoreSchema } from "../src/agent/schema.js";
+import { ChatGptPlanCredentialStore } from "../src/agent/siwc/credential-store.js";
+import {
+  ChatGptPlanOAuthService,
+  SIWC_REQUIRED_SCOPE,
+  type SiwcOAuthTransport,
+} from "../src/agent/siwc/oauth.js";
+import { registerChatGptPlanRoutes } from "../src/routes/chatgpt-plan.js";
+import type { RuntimeContext } from "../src/types.js";
+
+const NOW = new Date("2026-12-01T10:00:00.000Z");
+
+function fakeTransport(): SiwcOAuthTransport {
+  return {
+    exchangeCode: async () => ({
+      accessToken: "access",
+      refreshToken: "refresh",
+      idToken: "id",
+      tokenType: "Bearer",
+      expiresAt: new Date(NOW.getTime() + 3_600_000).toISOString(),
+      earliestRefreshAt: null,
+      scopes: ["openid", SIWC_REQUIRED_SCOPE],
+      subject: "subject-1",
+      email: "user@example.com",
+      issuer: "https://auth.openai.com",
+    }),
+    refresh: async () => ({
+      accessToken: "access-2",
+      refreshToken: "refresh-2",
+      idToken: "id-2",
+      tokenType: "Bearer",
+      expiresAt: new Date(NOW.getTime() + 3_600_000).toISOString(),
+      earliestRefreshAt: null,
+      scopes: ["openid", SIWC_REQUIRED_SCOPE],
+    }),
+    revoke: async () => undefined,
+  };
+}
+
+function createApp() {
+  const db = openDatabase(":memory:");
+  const masterKey = randomBytes(32);
+  applyAgentStoreSchema(db, NOW.toISOString());
+  const service = new ChatGptPlanOAuthService(
+    new ChatGptPlanCredentialStore(db, masterKey, () => NOW),
+    fakeTransport(),
+    () => NOW,
+  );
+  const app = Fastify({ logger: false });
+  registerChatGptPlanRoutes(app, {
+    context: { db, masterKey } as RuntimeContext,
+    service,
+    publicBaseUrl: "http://127.0.0.1:3210",
+  });
+  return { app, service };
+}
+
+describe("ChatGPT plan routes", () => {
+  const apps: Array<ReturnType<typeof createApp>["app"]> = [];
+  afterEach(async () => {
+    await Promise.all(apps.splice(0).map((app) => app.close()));
+  });
+
+  it("starts a connection, receives the callback, toggles consent and disconnects", async () => {
+    const { app } = createApp();
+    apps.push(app);
+
+    const empty = await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual({ ok: true, items: [] });
+
+    const started = await app.inject({ method: "POST", url: "/api/agent/chatgpt-plan/connect/start", payload: {} });
+    expect(started.statusCode).toBe(200);
+    const startBody = started.json() as { ok: boolean; attemptId: string; authorizationUrl: string };
+    expect(startBody.ok).toBe(true);
+    const authorizationUrl = new URL(startBody.authorizationUrl);
+    const state = authorizationUrl.searchParams.get("state")!;
+
+    const pending = await app.inject({ method: "GET", url: `/api/agent/chatgpt-plan/attempts/${startBody.attemptId}` });
+    expect(pending.json()).toMatchObject({ ok: true, attempt: { status: "pending" } });
+
+    const callback = await app.inject({
+      method: "GET",
+      url: `/auth/callback?state=${encodeURIComponent(state)}&code=code-1&client_id=oaiapp_issued`,
+    });
+    expect(callback.statusCode).toBe(200);
+    expect(callback.body).toContain("Connected");
+
+    const listed = await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" });
+    const items = (listed.json() as { items: Array<{ id: string; email: string; backgroundAutoReplyConsentAt: string | null }> }).items;
+    expect(items).toHaveLength(1);
+    expect(items[0]!.email).toBe("user@example.com");
+    expect(items[0]!.backgroundAutoReplyConsentAt).toBeNull();
+
+    const consent = await app.inject({
+      method: "PATCH",
+      url: `/api/agent/chatgpt-plan/credentials/${items[0]!.id}/consent`,
+      payload: { enabled: true },
+    });
+    expect(consent.statusCode).toBe(200);
+    expect((consent.json() as { item: { backgroundAutoReplyConsentAt: string | null } }).item.backgroundAutoReplyConsentAt).toBe(NOW.toISOString());
+
+    const disconnect = await app.inject({
+      method: "POST",
+      url: `/api/agent/chatgpt-plan/credentials/${items[0]!.id}/disconnect`,
+    });
+    expect(disconnect.json()).toEqual({ ok: true, revokedRemote: true });
+    expect((await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json()).toEqual({ ok: true, items: [] });
+  });
+
+  it("returns a full HTML error page for an invalid callback", async () => {
+    const { app } = createApp();
+    apps.push(app);
+    const response = await app.inject({ method: "GET", url: "/auth/callback?state=unknown&code=code" });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("connection failed");
+  });
+});

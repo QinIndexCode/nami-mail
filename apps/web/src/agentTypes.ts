@@ -38,6 +38,41 @@ export type AgentProviderInput = {
   modalities?: ModelInputModalities;
 };
 
+export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required";
+
+/** Non-secret ChatGPT plan account returned by the local service. */
+export type ChatGptPlanCredentialSummary = {
+  id: string;
+  providerKind: "openai-chatgpt-plan";
+  email: string | null;
+  subject: string;
+  clientId: string;
+  scopes: string[];
+  status: ChatGptPlanCredentialStatus;
+  expiresAt: string;
+  earliestRefreshAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastRefreshedAt: string | null;
+  backgroundAutoReplyConsentAt: string | null;
+  lastError: { code: string; message: string; at: string } | null;
+};
+
+export type ChatGptPlanCredentialList = {
+  items: ChatGptPlanCredentialSummary[];
+};
+
+export type ChatGptPlanConnectStart = {
+  attemptId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+};
+
+export type ChatGptPlanAttempt =
+  | { status: "pending"; authorizationUrl: string; expiresAt: string }
+  | { status: "completed"; credentialId: string; email: string | null }
+  | { status: "failed"; code: string; message: string };
+
 export type AutoReplySimulateInput = {
   accountEmail?: string;
   fromName?: string;

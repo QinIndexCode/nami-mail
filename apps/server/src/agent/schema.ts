@@ -294,6 +294,24 @@ CREATE TABLE IF NOT EXISTS agent_provider_configurations (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_provider_credentials (
+  credential_id TEXT PRIMARY KEY,
+  provider_kind TEXT NOT NULL CHECK (provider_kind IN ('openai-chatgpt-plan')),
+  encrypted_payload TEXT NOT NULL,
+  crypto_version INTEGER NOT NULL CHECK (crypto_version >= 1),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- One row per ChatGPT agent host. The identifier is opaque and deliberately
+-- shared by every account registration on this installation; it is not a
+-- credential and never leaves the local store except in the authorization URL.
+CREATE TABLE IF NOT EXISTS agent_siwc_state (
+  state_key TEXT PRIMARY KEY,
+  state_value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_mcp_servers (
   server_id TEXT PRIMARY KEY,
   encrypted_configuration TEXT NOT NULL,
@@ -582,6 +600,27 @@ function migrateAgentStoreV5ToV6(db: DatabaseHandle): void {
   db.exec(agentStoreSchemaSql);
 }
 
+/** v7 → v8 adds ChatGPT plan credentials and the per-host SIWC state. */
+function migrateAgentStoreV7ToV8(db: DatabaseHandle): void {
+  if (tableExists(db, "agent_provider_credentials") && tableExists(db, "agent_siwc_state")) {
+    requireColumns(db, "agent_provider_credentials", [
+      "credential_id",
+      "provider_kind",
+      "encrypted_payload",
+      "crypto_version",
+      "created_at",
+      "updated_at",
+    ]);
+    requireColumns(db, "agent_siwc_state", [
+      "state_key",
+      "state_value",
+      "updated_at",
+    ]);
+    return;
+  }
+  db.exec(agentStoreSchemaSql);
+}
+
 /** v6 → v7 adds the durable remote-id repair state used to skip re-scanning a done generation. */
 function migrateAgentStoreV6ToV7(db: DatabaseHandle): void {
   if (tableExists(db, "agent_rag_repair_state")) {
@@ -636,6 +675,8 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       migrateAgentStoreV5ToV6(db);
     } else if (row.schema_version === 6) {
       migrateAgentStoreV6ToV7(db);
+    } else if (row.schema_version === 7) {
+      migrateAgentStoreV7ToV8(db);
     } else if (row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
       throw new AgentStoreVersionError("The Agent store schema is not supported by this Runtime.");
     }

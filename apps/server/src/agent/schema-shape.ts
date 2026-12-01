@@ -9,8 +9,8 @@ import { type DatabaseHandle, preparedStatement } from "../db.js";
  * checks what that version is supposed to mean.
  */
 
-export const AGENT_STORE_SCHEMA_VERSION = 7;
-export const AGENT_STORE_MINIMUM_READER_VERSION = 7;
+export const AGENT_STORE_SCHEMA_VERSION = 8;
+export const AGENT_STORE_MINIMUM_READER_VERSION = 8;
 
 /** Raised when the file's version or shape cannot be read by this Runtime. */
 export class AgentStoreVersionError extends Error {
@@ -65,6 +65,19 @@ export function assertCurrentSchemaShape(db: DatabaseHandle): void {
     "encrypted_configuration",
     "crypto_version",
     "created_at",
+    "updated_at",
+  ]);
+  requireColumns(db, "agent_provider_credentials", [
+    "credential_id",
+    "provider_kind",
+    "encrypted_payload",
+    "crypto_version",
+    "created_at",
+    "updated_at",
+  ]);
+  requireColumns(db, "agent_siwc_state", [
+    "state_key",
+    "state_value",
     "updated_at",
   ]);
   requireColumns(db, "agent_mcp_servers", [
