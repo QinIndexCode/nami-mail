@@ -200,7 +200,13 @@ describe("DatePicker (client)", () => {
   it("leaves the grid unenterable when every rendered day is out of range", () => {
     // Nothing here is a legal day, so there is deliberately no entry point;
     // what matters is that this is the only state in which that holds.
-    mount("date", "", { minDate: "2027-01-01" });
+    //
+    // The value is pinned so the rendered month does not depend on the clock.
+    // With an empty value the picker opens on "today's" month, and in December
+    // 2026 the 42-cell grid reaches into 2027-01-01..10 — all past minDate, so
+    // the grid correctly had exactly one enterable cell and this premise was
+    // simply false for that month. August 2026's grid ends well before 2027.
+    mount("date", "2026-08-14", { minDate: "2027-01-01" });
     act(() => {
       document.querySelector<HTMLButtonElement>(".date-picker-trigger")?.click();
     });
