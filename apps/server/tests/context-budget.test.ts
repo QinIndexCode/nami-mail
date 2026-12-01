@@ -287,6 +287,19 @@ describe("context-budget", () => {
     it("returns an empty string for a non-positive budget", () => {
       expect(truncateToTokens("anything", 0)).toBe("");
     });
+
+    it("keeps CJK text inside the token budget at several budgets", () => {
+      // CJK costs ~1.35 tokens per character, so the old fixed 2.8 chars/token
+      // derivation overshot by 2–3x (a 100-token request returned ~220 tokens).
+      const text = "这是一封关于项目进度的邮件，附件已经更新。".repeat(200);
+      for (const budget of [100, 500, 1_500]) {
+        const truncated = truncateToTokens(text, budget);
+        expect(truncated).toContain("已剪枝");
+        expect(truncated.startsWith("这是一封")).toBe(true);
+        expect(truncated.endsWith("。")).toBe(true);
+        expect(estimateTokens(truncated)).toBeLessThanOrEqual(budget);
+      }
+    });
   });
 
   describe("shrinkToolOutput", () => {
@@ -301,6 +314,42 @@ describe("context-budget", () => {
       expect(result.truncated).toBe(true);
       expect(result.pruned).toBe(false);
       expect(estimateTokens(result.value)).toBeLessThanOrEqual(100);
+    });
+
+    it("keeps a CJK string inside the budget at several sizes", () => {
+      const text = "这是一封关于项目进度的邮件，附件已经更新。".repeat(200);
+      for (const budget of [100, 500, 1_500]) {
+        const result = shrinkToolOutput(text, budget);
+        expect(result.truncated).toBe(true);
+        expect(result.pruned).toBe(false);
+        expect(estimateTokens(result.value)).toBeLessThanOrEqual(budget);
+      }
+    });
+
+    it("keeps a multi-field CJK tool result inside the budget", () => {
+      // The 40-token per-field floor meant every field alone reserved budget,
+      // so a Chinese result with several fields overshot 2–3x at small budgets.
+      const output = {
+        ok: true,
+        total: 10,
+        messages: Array.from({ length: 10 }, (_, index) => ({
+          id: `m-${index}`,
+          subject: `关于项目进度的第${index}封邮件`,
+          from: "张三 <zhangsan@example.com>",
+          receivedAt: "2026-11-30T10:00:00.000Z",
+          snippet: "这是一段很长的中文正文摘要，用于测试多字段对象的预算行为。".repeat(12),
+        })),
+      };
+      for (const budget of [100, 500, 1_500]) {
+        const result = shrinkToolOutput(output, budget);
+        const value = result.value as Record<string, unknown>;
+        expect(() => JSON.parse(JSON.stringify(value))).not.toThrow();
+        expect(result.pruned || result.truncated).toBe(true);
+        expect(estimateTokens(value)).toBeLessThanOrEqual(budget);
+        // Top-level metadata must survive the shrink.
+        expect(value.ok).toBe(true);
+        expect(value.total).toBe(10);
+      }
     });
 
     it("drops whole trailing array items and appends an omission marker", () => {
