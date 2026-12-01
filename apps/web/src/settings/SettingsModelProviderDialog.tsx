@@ -346,7 +346,7 @@ export default function SettingsModelProviderDialog({
                     inputMode="numeric"
                     pattern="[0-9]*"
                     value={form.contextWindowTokens}
-                    placeholder="8192"
+                    placeholder={t("agent.providers.fields.contextWindowPlaceholder")}
                     disabled={busy}
                     autoComplete="off"
                     onChange={(event) => providers.updateForm("contextWindowTokens", event.target.value)}
@@ -362,7 +362,7 @@ export default function SettingsModelProviderDialog({
                   inputMode="numeric"
                   pattern="[0-9]*"
                   value={form.maxOutputTokens}
-                  placeholder="2048"
+                  placeholder={t("agent.providers.fields.maxOutputPlaceholder")}
                   disabled={busy}
                   autoComplete="off"
                   onChange={(event) => providers.updateForm("maxOutputTokens", event.target.value)}

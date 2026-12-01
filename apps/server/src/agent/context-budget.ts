@@ -9,6 +9,59 @@ import type { AgentToolDescriptor, ProviderChatMessage } from "@nami/agent-contr
 const CJK_REGEX = /[\u4e00-\u9fa5\u3040-\u30ff\uac00-\ud7af]/g;
 
 /**
+ * Last-resort budget when neither the stored configuration nor the provider
+ * capability reports a window. These are deliberately conservative: an
+ * unconfigured OpenAI-compatible gateway still defaults to 32k, and 4k of
+ * output keeps enough room for a full tool loop without starving the prompt.
+ */
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 32_768;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4_096;
+
+export type ContextBudgetCapability = {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+};
+
+export type ContextBudgetInput = {
+  configuredContextWindow?: number;
+  configuredMaxOutputTokens?: number;
+  capability?: ContextBudgetCapability;
+};
+
+/**
+ * Resolve the request budget from configuration ∪ capability.
+ *
+ * Priority is configured → provider capability → repository fallback. Keeping
+ * the provider's own `getCapabilities()` in the chain means a model whose
+ * window was never entered in settings still gets its real window instead of
+ * the old hardcoded 8_192. A provider that cannot report a capability simply
+ * returns `undefined` and falls through to the fallback.
+ *
+ * When the output allowance is not smaller than the window (nonsensical
+ * settings such as 8_192 / 8_192), it is converged to a quarter of the window
+ * so the prompt always keeps at least three quarters of the budget.
+ */
+export function resolveContextBudget(input: ContextBudgetInput = {}): {
+  contextWindow: number;
+  maxOutputTokens: number;
+} {
+  const contextWindow = positiveOrUndefined(input.configuredContextWindow)
+    ?? positiveOrUndefined(input.capability?.contextWindow)
+    ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const requestedOutput = positiveOrUndefined(input.configuredMaxOutputTokens)
+    ?? positiveOrUndefined(input.capability?.maxOutputTokens)
+    ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const maxOutputTokens = contextWindow <= requestedOutput
+    ? Math.max(256, Math.floor(contextWindow / 4))
+    : requestedOutput;
+  return { contextWindow, maxOutputTokens };
+}
+
+function positiveOrUndefined(value: number | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
  * Fast, conservative token estimator.
  * CJK characters typically consume ~1.2 to 1.5 tokens each in modern tokenizers.
  * Latin/alphanumeric characters typically consume ~1 token per 3.5 to 4 characters.
@@ -135,6 +188,28 @@ export function isApproachingContextLimit(
   };
 }
 
+const TRUNCATION_MARKER = "\n\n... [已剪枝: 原始输出过长，已截断省略中间部分以控制上下文预算] ...\n\n";
+
+/**
+ * Truncate one text value to a token budget, keeping the head (70%) and the
+ * tail (15%) around a localized marker. The head keeps the shape of the
+ * payload readable; the tail keeps closing brackets/summary fields. The
+ * remaining 15% is absorbed by the marker and tokenizer slack.
+ */
+export function truncateToTokens(text: string, budgetTokens: number): string {
+  if (budgetTokens <= 0) return "";
+  if (estimateTokens(text) <= budgetTokens) return text;
+  // The marker itself costs tokens; subtract it first so the total stays
+  // within budget instead of overshooting by the marker on every truncation.
+  const contentBudget = Math.max(1, budgetTokens - estimateTokens(TRUNCATION_MARKER));
+  const targetChars = Math.max(24, Math.floor(contentBudget * 2.8));
+  const headChars = Math.floor(targetChars * 0.7);
+  const tailChars = Math.floor(targetChars * 0.15);
+  const head = text.slice(0, headChars);
+  const tail = tailChars > 0 ? text.slice(-tailChars) : "";
+  return `${head}${TRUNCATION_MARKER}${tail}`;
+}
+
 /**
  * Prune a single tool's output to prevent exploding the context window.
  * Retains essential structures and summaries while truncating giant payloads.
@@ -144,10 +219,7 @@ export function pruneToolOutput(output: unknown, maxTokens = 1_500): unknown {
   if (currentTokens <= maxTokens) return output;
 
   if (typeof output === "string") {
-    const targetChars = Math.max(200, Math.floor(maxTokens * 2.8));
-    const headChars = Math.floor(targetChars * 0.7);
-    const tailChars = Math.floor(targetChars * 0.15);
-    return `${output.slice(0, headChars)}\n\n... [已剪枝: 原始输出过长，已截断省略中间部分以控制上下文预算] ...\n\n${output.slice(-tailChars)}`;
+    return truncateToTokens(output, maxTokens);
   }
 
   if (Array.isArray(output)) {
@@ -207,6 +279,124 @@ export function pruneToolOutput(output: unknown, maxTokens = 1_500): unknown {
   }
 
   return output;
+}
+
+export type ShrinkToolOutputResult = {
+  /** The pruned value, still a valid JSON shape (never a sliced string). */
+  value: unknown;
+  /** True when the structure changed (items omitted or fields shrunk). */
+  pruned: boolean;
+  /** True when at least one text value was truncated. */
+  truncated: boolean;
+};
+
+/**
+ * Short strings are treated as structural scalars: booleans, numbers, null and
+ * short labels must survive pruning so callers can still read metadata such as
+ * `truncated` or `omittedBodyCount` from a heavily pruned result.
+ */
+const PRESERVED_SCALAR_TOKEN_LIMIT = 40;
+
+function isPreservedScalar(value: unknown): boolean {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return true;
+  return typeof value === "string" && estimateTokens(value) <= PRESERVED_SCALAR_TOKEN_LIMIT;
+}
+
+/**
+ * Structural tool-output pruner: prune structure first, truncate text last.
+ *
+ * Arrays keep whole items and append a `{_pruned, omittedCount}` marker for
+ * the ones they drop; objects are walked field by field (never serialized and
+ * sliced as a whole, which used to cut JSON in half and lose top-level
+ * metadata); only long text values are truncated. The result is always a
+ * valid JSON value, so `strict()` output schemas still parse it.
+ */
+export function shrinkToolOutput(output: unknown, budgetTokens = 1_500): ShrinkToolOutputResult {
+  if (estimateTokens(output) <= budgetTokens) {
+    return { value: output, pruned: false, truncated: false };
+  }
+  return shrinkValue(output, budgetTokens);
+}
+
+function shrinkValue(value: unknown, budgetTokens: number): ShrinkToolOutputResult {
+  if (typeof value === "string") {
+    if (estimateTokens(value) <= budgetTokens) return { value, pruned: false, truncated: false };
+    return { value: truncateToTokens(value, budgetTokens), pruned: false, truncated: true };
+  }
+  if (Array.isArray(value)) return shrinkArray(value, budgetTokens);
+  if (value && typeof value === "object") return shrinkObject(value as Record<string, unknown>, budgetTokens);
+  return { value, pruned: false, truncated: false };
+}
+
+function shrinkArray(items: readonly unknown[], budgetTokens: number): ShrinkToolOutputResult {
+  // Reserve room for the omission marker before deciding how many whole items
+  // fit, so the marker itself never pushes the result past the budget.
+  const reserve = estimateTokens({ _pruned: true, omittedCount: items.length }) + 8;
+  const kept: unknown[] = [];
+  let used = 8;
+  const truncated = false;
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    const itemTokens = estimateTokens(item);
+    if (used + itemTokens <= budgetTokens - reserve) {
+      kept.push(item);
+      used += itemTokens;
+      continue;
+    }
+    if (kept.length === 0) {
+      // One item alone still exceeds the budget: shrink it in place rather
+      // than dropping the whole array (the caller always gets one result).
+      const shrunk = shrinkValue(item, Math.max(32, budgetTokens - reserve));
+      kept.push(shrunk.value);
+      if (index + 1 < items.length) {
+        kept.push({ _pruned: true, omittedCount: items.length - index - 1 });
+      }
+      return { value: kept, pruned: true, truncated: truncated || shrunk.truncated };
+    }
+    kept.push({ _pruned: true, omittedCount: items.length - index });
+    return { value: kept, pruned: true, truncated };
+  }
+
+  return { value: kept, pruned: false, truncated };
+}
+
+function shrinkObject(record: Record<string, unknown>, budgetTokens: number): ShrinkToolOutputResult {
+  const entries = Object.entries(record);
+  const kept: Record<string, unknown> = {};
+  let used = 8; // braces + framing
+  let pruned = false;
+  let truncated = false;
+
+  // Pass 1: structural scalars first, so metadata cannot be squeezed out.
+  const shrinkable: Array<[string, unknown]> = [];
+  for (const [key, value] of entries) {
+    if (isPreservedScalar(value)) {
+      kept[key] = value;
+      used += estimateTokens(key) + estimateTokens(value);
+    } else {
+      shrinkable.push([key, value]);
+    }
+  }
+
+  // Pass 2: split the remaining budget evenly among the shrinkable fields; the
+  // share is recomputed after each field so an early huge field cannot starve
+  // the ones after it. Each nested value enforces its own budget.
+  for (let index = 0; index < shrinkable.length; index += 1) {
+    const [key, value] = shrinkable[index]!;
+    const remainingFields = shrinkable.length - index;
+    const allowance = Math.max(40, Math.floor((budgetTokens - used) / Math.max(1, remainingFields)));
+    const shrunk = shrinkValue(value, allowance);
+    kept[key] = shrunk.value;
+    pruned = pruned || shrunk.pruned;
+    truncated = truncated || shrunk.truncated;
+    used += estimateTokens(key) + estimateTokens(shrunk.value);
+  }
+
+  // Preserve the original key order for a stable, diff-friendly payload.
+  const ordered: Record<string, unknown> = {};
+  for (const [key] of entries) ordered[key] = kept[key];
+  return { value: ordered, pruned: pruned || used > budgetTokens, truncated };
 }
 
 /**

@@ -55,6 +55,25 @@ function completionTime(): string {
   return new Date().toISOString();
 }
 
+/**
+ * Describe schema failures without echoing user-supplied values.
+ *
+ * `issue.message` can embed the received value (an email address, a body
+ * excerpt, a token), so it is never surfaced. Only the JSON path, the issue
+ * code and — for type mismatches — the expected type are reported. The list is
+ * bounded to three issues and 300 characters so a pathological input cannot
+ * flood the transcript.
+ */
+function describeInputIssues(toolName: string, issues: readonly z.ZodIssue[]): string {
+  const parts = issues.slice(0, 3).map((issue) => {
+    const path = issue.path.length > 0 ? issue.path.join(".") : "<root>";
+    const expected = issue.code === "invalid_type" ? ` [expected ${issue.expected}]` : "";
+    return `at ${path}: ${issue.code}${expected}`;
+  });
+  const message = `The ${toolName} input did not match its declared schema; ${parts.join("; ")}.`;
+  return message.length > 300 ? `${message.slice(0, 297)}...` : message;
+}
+
 export class ToolRegistry {
   private readonly tools = new Map<string, AgentTool>();
 
@@ -125,7 +144,7 @@ export class ToolRegistry {
       return failure(
         call,
         "TOOL_INPUT_INVALID",
-        `The ${call.toolName} input did not match its declared schema.`,
+        describeInputIssues(call.toolName, input.error.issues),
         "Check the tool parameters and try again.",
       );
     }

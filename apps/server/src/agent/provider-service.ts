@@ -10,6 +10,7 @@ import {
   type AgentProviderSummary,
   type LlmProvider,
   type ModelInputModalities,
+  type ProviderCapabilities,
   type ProviderHealth,
 } from "@nami/agent-contracts";
 import type { DatabaseHandle } from "../db.js";
@@ -20,6 +21,7 @@ import { OpenAiCompatibleProvider } from "./openai-compatible-provider.js";
 import { OpenAiResponsesProvider } from "./openai-responses-provider.js";
 import { SystemOneProvider } from "./system-one-provider.js";
 import { AgentServiceError, now, requiredText } from "./agent-shared.js";
+import { resolveContextBudget } from "./context-budget.js";
 
 export const providerConfigurationVersion = 1;
 const defaultProviderRecordId = "agent-provider-default";
@@ -169,8 +171,12 @@ export function providerSummary(configuration: ProviderConfiguration): AgentProv
     streaming: configuration.streaming,
     vision: Boolean(modalities.image),
     modalities,
-    contextWindowTokens: configuration.contextWindowTokens ?? 8_192,
-    maxOutputTokens: configuration.maxOutputTokens ?? 2_048,
+    // Only echo what was actually configured. The real window lives behind
+    // the provider's capabilities; filling in 8_192 / 2_048 here made the web
+    // form display a value the user never chose and quietly wrote it back on
+    // save, which is exactly the hardcoding the budget resolver removes.
+    ...(configuration.contextWindowTokens !== undefined ? { contextWindowTokens: configuration.contextWindowTokens } : {}),
+    ...(configuration.maxOutputTokens !== undefined ? { maxOutputTokens: configuration.maxOutputTokens } : {}),
     ...(configuration.health ? { health: configuration.health } : {}),
   };
 }
@@ -488,12 +494,56 @@ export class AgentProviderService {
    * rows to the OpenAI-compatible client, which turned an unsupported provider
    * into a stream of failed chat requests against the wrong endpoint.
    */
+  /**
+   * The transport's declared capability, used by `resolveContextBudget` when
+   * the user did not configure a window. A capability probe is a pure getter
+   * on every adapter, but a malformed/unsupported row must never take a run
+   * down: any failure resolves to `undefined` and the resolver falls back.
+   */
+  async capabilitiesFor(configuration: ProviderConfiguration): Promise<ProviderCapabilities | undefined> {
+    const adapter = this.adapterFor(configuration);
+    if (!adapter) return undefined;
+    try {
+      return await adapter.getCapabilities();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Configured → provider capability → repository fallback. The probe is
+   * skipped when the user configured a window: a configured value wins, and
+   * skipping keeps a malformed row from being constructed just to read it.
+   */
+  async contextBudgetFor(configuration: ProviderConfiguration): Promise<{
+    contextWindow: number;
+    maxOutputTokens: number;
+  }> {
+    const capability = configuration.contextWindowTokens === undefined || configuration.maxOutputTokens === undefined
+      ? await this.capabilitiesFor(configuration)
+      : undefined;
+    return resolveContextBudget({
+      configuredContextWindow: configuration.contextWindowTokens,
+      configuredMaxOutputTokens: configuration.maxOutputTokens,
+      capability,
+    });
+  }
+
   adapterFor(configuration: ProviderConfiguration): LlmProvider | undefined {
     const options = {
       id: configuration.id,
       endpoint: configuration.endpoint,
       ...(configuration.apiKey ? { apiKey: configuration.apiKey } : {}),
       timeoutMs: configuration.timeoutMs,
+      // Only forward an explicitly configured window. Passing a repository
+      // default here would shadow the transport's own kind default and make
+      // the "capability" branch of resolveContextBudget unreachable.
+      ...(configuration.contextWindowTokens !== undefined
+        ? { contextWindow: configuration.contextWindowTokens }
+        : {}),
+      ...(configuration.maxOutputTokens !== undefined
+        ? { maxOutputTokens: configuration.maxOutputTokens }
+        : {}),
     };
     if (configuration.kind === "anthropic") return new AnthropicMessagesProvider(options);
     if (configuration.kind === "gemini") return new GeminiProvider(options);
