@@ -384,7 +384,7 @@ const MIN_FIELD_ALLOWANCE = 4;
 
 function shrinkArray(items: readonly unknown[], budgetTokens: number): ShrinkToolOutputResult {
   const kept: unknown[] = [];
-  let truncated = false;
+  const truncated = false;
 
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
