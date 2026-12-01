@@ -59,6 +59,19 @@ type PendingFunctionCall = {
  * `input_text`/`input_image`/`input_file`, so nesting them would make the
  * request after the first tool call invalid.
  */
+/**
+ * All system messages are joined into the Responses `instructions` field, so a
+ * second system message (for example RAG context) keeps its system semantics
+ * instead of being downgraded to user input.
+ */
+export function responsesInstructions(request: ProviderChatRequest): string {
+  return request.messages
+    .filter((message) => message.role === "system")
+    .map((message) => (typeof message.content === "string" ? message.content : ""))
+    .filter((content) => content.trim())
+    .join("\n");
+}
+
 function responsesInput(request: ProviderChatRequest, names: ProviderToolNames): unknown[] {
   const items: unknown[] = [];
   for (const message of request.messages) {
@@ -214,11 +227,7 @@ export class OpenAiResponsesProvider implements LlmProvider {
     let terminalOutput: unknown[] | undefined;
     let lease: ProviderResponseLease | undefined;
     try {
-      const instructions = request.messages
-        .filter((message) => message.role === "system")
-        .map((message) => (typeof message.content === "string" ? message.content : ""))
-        .filter((content) => content.trim())
-        .join("\n");
+      const instructions = responsesInstructions(request);
       const body: Record<string, unknown> = {
         model: request.model,
         input: responsesInput(request, names),

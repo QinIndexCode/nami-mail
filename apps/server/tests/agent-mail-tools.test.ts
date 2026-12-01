@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { externalReadMailContracts, type CallerContext } from "@nami/agent-contracts";
+import { externalMessagesBatchGetOutputSchema, externalReadMailContracts, type CallerContext, type ExternalMessagesBatchGetOutput } from "@nami/agent-contracts";
 import { createToolRegistry, type AgentToolExecutionContext } from "@nami/agent-core";
 import type { MailApplicationService, MailMessageView } from "../src/agent/mail-application-service.js";
 import { createMailTools } from "../src/agent/mail-tools.js";
+import { estimateTokens, shrinkToolOutput } from "../src/agent/context-budget.js";
 
 const timestamp = "2026-07-27T12:00:00.000Z";
 
@@ -546,6 +547,87 @@ describe("Agent mail tools", () => {
       expect.objectContaining({ accountIds: ["account-1"], allowedMessageIds: ["message-1", "message-2"] }),
       "message-2",
     );
+  });
+
+  it("caps a batch read at the aggregate budget and keeps the strict detail shape", async () => {
+    const fake = fakeMailApplication();
+    fake.getMessage.mockImplementation(async (_context: unknown, messageId: string) => ({
+      ...mailDetail(messageId),
+      // Ten full bodies would otherwise be tens of thousands of tokens.
+      textBody: "B".repeat(6_000),
+    }));
+    const registry = createToolRegistry(createMailTools(fake.service));
+    const batchTool = registry.get("messages.batch_get");
+
+    const ids = Array.from({ length: 10 }, (_, index) => `message-${index + 1}`);
+    const outcome = await batchTool!.execute(context(["account-1"], ids), { messageIds: ids });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const value = outcome.value as ExternalMessagesBatchGetOutput;
+    // The whole result parses against the strict external contract.
+    const parsed = externalMessagesBatchGetOutputSchema.safeParse(value);
+    expect(parsed.success, parsed.success ? "" : JSON.stringify(parsed.error.issues)).toBe(true);
+    expect(value.truncated).toBe(true);
+    expect(value.omittedBodyCount).toBeGreaterThan(0);
+    expect(estimateTokens(value)).toBeLessThanOrEqual(1_500);
+    // Bodies that did not fit are metadata-only, never a half object.
+    const omitted = value.messages.filter((message) => message.bodyTruncated && message.text === "");
+    expect(omitted.length).toBe(value.omittedBodyCount);
+    for (const message of value.messages) {
+      expect(typeof message.id).toBe("string");
+      expect(typeof message.accountId).toBe("string");
+      expect(Array.isArray(message.flags)).toBe(true);
+    }
+  });
+
+  it("omits a whole message when even its metadata exceeds the batch budget", async () => {
+    const fake = fakeMailApplication();
+    fake.getMessage.mockImplementation(async (_context: unknown, messageId: string) => ({
+      ...mailDetail(messageId),
+      // 64 flags x 128 characters is metadata alone, well past 1_500 tokens.
+      flags: Array.from({ length: 64 }, () => "F".repeat(128)),
+    }));
+    const registry = createToolRegistry(createMailTools(fake.service));
+    const batchTool = registry.get("messages.batch_get");
+
+    const outcome = await batchTool!.execute(context(["account-1"], ["message-1"]), {
+      messageIds: ["message-1"],
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const value = outcome.value as ExternalMessagesBatchGetOutput;
+    expect(value.messages).toEqual([]);
+    expect(value.omittedMessageCount).toBe(1);
+    expect(value.truncated).toBe(true);
+    const parsed = externalMessagesBatchGetOutputSchema.safeParse(value);
+    expect(parsed.success, parsed.success ? "" : JSON.stringify(parsed.error.issues)).toBe(true);
+  });
+
+  it("survives the run engine's outer shrink with its truncation counters intact", async () => {
+    // The tool's 1_500-token cap is not assumed to be smaller than the outer
+    // per-result budget: a smaller outer budget must still leave the top-level
+    // `omittedBodyCount` / `omittedMessageCount` readable.
+    const fake = fakeMailApplication();
+    fake.getMessage.mockImplementation(async (_context: unknown, messageId: string) => ({
+      ...mailDetail(messageId),
+      textBody: "C".repeat(6_000),
+    }));
+    const registry = createToolRegistry(createMailTools(fake.service));
+    const batchTool = registry.get("messages.batch_get");
+    const ids = Array.from({ length: 10 }, (_, index) => `message-${index + 1}`);
+    const outcome = await batchTool!.execute(context(["account-1"], ids), { messageIds: ids });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+
+    const outerBudget = 400;
+    const shrunk = shrinkToolOutput(outcome.value, outerBudget);
+    const value = shrunk.value as Record<string, unknown>;
+    expect(estimateTokens(value)).toBeLessThanOrEqual(outerBudget);
+    expect(value.truncated).toBe(true);
+    expect(value.omittedBodyCount).toBeGreaterThan(0);
+    expect(value.omittedMessageCount).toBeUndefined();
   });
 
   it("rejects a batch read when any requested message is outside the exact scope before calling the facade", async () => {

@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import type { CallerContext, ConfirmationDecision, ConfirmationRequest, ToolCall } from "@nami/agent-contracts";
-import type { ToolRegistry } from "@nami/agent-core";
+import { mayRequireConfirmation, type ToolRegistry } from "@nami/agent-core";
 import { now } from "./agent-shared.js";
 import type { ImmutableGuiConfirmationStore } from "./confirmations.js";
 import { canonicalAgentJson } from "./store-crypto.js";
@@ -130,7 +130,7 @@ export class AgentConfirmationLifecycle {
     const resolution = this.deps.tools.resolve(call, executionAccountIds);
     if (!resolution.ok) return;
     const descriptor = resolution.tool.descriptor;
-    if (descriptor.confirmationPolicy !== "required" && descriptor.executionMode !== "high-risk") return;
+    if (!mayRequireConfirmation(descriptor)) return;
     this.confirmationPayloadScopes.set(call, {
       requestId,
       accountIds: [...resolution.accountIds],

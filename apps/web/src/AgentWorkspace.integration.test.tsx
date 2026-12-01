@@ -715,6 +715,13 @@ describe("AgentWorkspace conversation switching", () => {
     expect(options.map((option) => option.textContent)).toContain("work@example.com");
     expect(options[0]?.getAttribute("aria-checked")).toBe("true");
 
+    // Every row keeps the check slot, checked or not: the popover is
+    // width:max-content, so an in-flow check only on the active row would resize
+    // the menu and squeeze the label column whenever the selection moves.
+    const checkSlots = options.map((option) => option.querySelector<HTMLElement>(".agent-popover-option-check"));
+    expect(checkSlots.every(Boolean)).toBe(true);
+    expect(checkSlots.map((slot) => slot?.style.visibility)).toEqual(["visible", "hidden", "hidden"]);
+
     act(() => {
       options[1]!.click();
     });

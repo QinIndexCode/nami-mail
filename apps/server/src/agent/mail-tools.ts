@@ -1,14 +1,7 @@
 import { mailRecipientFields } from "./mail-write-recipients.js";
+import { capBatchMessages } from "./message-batch-cap.js";
 import { z } from "zod";
-import type {
-  externalMailAccountOutputSchema,
-  externalMailAttachmentOutputSchema,
-  externalMailContactOutputSchema,
-  externalMailDraftOutputSchema,
-  externalMailFolderOutputSchema,
-  externalMailMessageDetailOutputSchema,
-  externalMailMessageMetadataOutputSchema,
-} from "@nami/agent-contracts";
+import type { externalMailMessageDetailOutputSchema } from "@nami/agent-contracts";
 import {
   createAgentError,
   externalAccountsListInputSchema,
@@ -58,32 +51,24 @@ import {
   setFlagConfirmationPreview,
 } from "./confirmation-preview.js";
 import type {
-  DraftView,
   MailAccountView,
   MailApplicationContext,
   MailApplicationService,
-  MailAttachmentView,
   MailFolderView,
   MailListQuery,
   MailMessageDestination,
-  MailMessageDetail,
   MailMessageView,
   MailSearchQuery,
 } from "./mail-application-service.js";
 import { clipped } from "./agent-shared.js";
+import { account, attachment, draft, folder, messageDetail, messageMetadata } from "./mail-view-mappers.js";
 
 const MAX_ACCOUNT_RESULTS = externalMailReadBounds.accountResults;
 const MAX_FOLDER_RESULTS = externalMailReadBounds.folderResults;
 const MAX_MESSAGE_RESULTS = externalMailReadBounds.messageResults;
 const MAX_ATTACHMENT_RESULTS = externalMailReadBounds.attachmentResults;
 const MAX_THREAD_MESSAGES = externalMailReadBounds.threadMessages;
-const MAX_BODY_CHARACTERS = externalMailReadBounds.bodyCharacters;
-const MAX_SNIPPET_CHARACTERS = externalMailReadBounds.snippetCharacters;
 const MAX_CURSOR_CHARACTERS = externalMailReadBounds.cursorCharacters;
-const MAX_MAILBOX_CHARACTERS = externalMailReadBounds.mailboxCharacters;
-const MAX_SUBJECT_CHARACTERS = externalMailReadBounds.subjectCharacters;
-const MAX_RECIPIENTS = externalMailReadBounds.recipientResults;
-const MAX_TOTAL_RECIPIENTS = externalMailReadBounds.totalRecipients;
 
 const emptyInputSchema = externalAccountsListInputSchema;
 const listMessagesInputSchema = externalMessagesListInputSchema;
@@ -243,79 +228,6 @@ async function fromMailApplication<T>(
   } catch (error) {
     return { ok: false, error: mailFailure(error, context.signal) };
   }
-}
-
-function contact(value: { name: string; address: string }): z.infer<typeof externalMailContactOutputSchema> {
-  return { name: clipped(value.name, 256), address: clipped(value.address, 320).trim() };
-}
-
-function account(value: MailAccountView): z.infer<typeof externalMailAccountOutputSchema> {
-  return {
-    id: value.id,
-    email: clipped(value.email, 320).trim(),
-    provider: clipped(value.provider, 128).trim(),
-    displayName: clipped(value.displayName, 256),
-    status: clipped(value.status, 128).trim(),
-    lastSyncedAt: value.lastSyncedAt === null ? null : clipped(value.lastSyncedAt, 64),
-  };
-}
-
-function folder(value: MailFolderView): z.infer<typeof externalMailFolderOutputSchema> {
-  return {
-    accountId: value.accountId,
-    path: clipped(value.path, MAX_MAILBOX_CHARACTERS).trim(),
-    name: clipped(value.name, 256).trim(),
-    specialUse: value.specialUse === null ? null : clipped(value.specialUse, 128),
-    total: Math.max(0, Math.floor(value.total)),
-    unseen: Math.max(0, Math.floor(value.unseen)),
-  };
-}
-
-function messageMetadata(value: MailMessageView): z.infer<typeof externalMailMessageMetadataOutputSchema> {
-  return {
-    id: value.id,
-    accountId: value.accountId,
-    mailbox: clipped(value.mailbox, MAX_MAILBOX_CHARACTERS).trim(),
-    threadId: value.threadId === null ? null : clipped(value.threadId, 1_024).trim(),
-    subject: clipped(value.subject, MAX_SUBJECT_CHARACTERS),
-    from: contact(value.from),
-    sentAt: value.sentAt === null ? null : clipped(value.sentAt, 64),
-    snippet: clipped(value.snippet, MAX_SNIPPET_CHARACTERS),
-    flags: value.flags.slice(0, 64).map((flag) => clipped(flag, 128)),
-    hasAttachments: value.hasAttachments,
-  };
-}
-
-function messageDetail(value: MailMessageDetail): z.infer<typeof externalMailMessageDetailOutputSchema> {
-  const to = value.to.slice(0, MAX_RECIPIENTS).map(contact);
-  const cc = value.cc.slice(0, Math.min(MAX_RECIPIENTS, MAX_TOTAL_RECIPIENTS - to.length)).map(contact);
-  return {
-    ...messageMetadata(value),
-    to,
-    cc,
-    text: clipped(value.textBody, MAX_BODY_CHARACTERS),
-    bodyTruncated: value.textBody.length > MAX_BODY_CHARACTERS,
-  };
-}
-
-function attachment(value: MailAttachmentView): z.infer<typeof externalMailAttachmentOutputSchema> {
-  return {
-    partId: clipped(value.partId, 256).trim(),
-    filename: clipped(value.filename, 512),
-    contentType: clipped(value.contentType, 256).trim(),
-    size: Math.max(0, Math.floor(value.size)),
-    disposition: value.disposition,
-  };
-}
-
-function draft(value: DraftView): z.infer<typeof externalMailDraftOutputSchema> {
-  return {
-    id: value.id,
-    accountId: value.accountId,
-    subject: clipped(value.subject, MAX_SUBJECT_CHARACTERS),
-    recipients: value.recipients.slice(0, MAX_TOTAL_RECIPIENTS).map(contact),
-    updatedAt: clipped(value.updatedAt, 64),
-  };
 }
 
 function accountsListTool(mailApplication: MailApplicationService): AgentTool<z.infer<typeof emptyInputSchema>, AccountsOutput> {
@@ -527,7 +439,7 @@ function messagesBatchGetTool(mailApplication: MailApplicationService): AgentToo
       // De-duplicate requested ids up front (order preserved): reading the same
       // message twice wastes a DB hit and would leak duplicates into the result.
       const messageIds = [...new Set(input.messageIds)];
-      const results: z.infer<typeof externalMailMessageDetailOutputSchema>[] = [];
+      const details: z.infer<typeof externalMailMessageDetailOutputSchema>[] = [];
       const notFound: string[] = [];
       for (const messageId of messageIds) {
         const messageDenied = requireMessage<BatchMessagesOutput>(context, messageId);
@@ -541,9 +453,20 @@ function messagesBatchGetTool(mailApplication: MailApplicationService): AgentToo
         if (!messageWithinScope(context, result.value)) {
           return scopeDenied("The mail data source returned data outside the current Agent conversation scope.");
         }
-        results.push(messageDetail(result.value));
+        details.push(messageDetail(result.value));
       }
-      return { ok: true, value: { messages: results, notFound } };
+      const { messages, omittedBodyCount, omittedMessageCount } = capBatchMessages(details);
+      const truncated = omittedBodyCount > 0 || omittedMessageCount > 0;
+      return {
+        ok: true,
+        value: {
+          messages,
+          notFound,
+          ...(truncated ? { truncated: true } : {}),
+          ...(omittedBodyCount > 0 ? { omittedBodyCount } : {}),
+          ...(omittedMessageCount > 0 ? { omittedMessageCount } : {}),
+        },
+      };
     },
   };
 }

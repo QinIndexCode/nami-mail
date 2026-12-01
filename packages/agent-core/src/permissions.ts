@@ -23,6 +23,30 @@ const accessLevelRank: Record<AgentAccessLevel, number> = {
   "full-access": 2,
 };
 
+type ConfirmationShape = Pick<AgentToolDescriptor, "confirmationPolicy" | "executionMode" | "irreversible">;
+
+/**
+ * The single source of truth for "does this call need a visible confirmation".
+ * Full access intentionally skips per-tool prompts, but irreversible operations
+ * still confirm. Every other level confirms when the policy asks for it or the
+ * execution mode is high-risk.
+ */
+export function requiresUserConfirmation(tool: ConfirmationShape, accessLevel: AgentAccessLevel): boolean {
+  if (accessLevel === "full-access") return tool.irreversible === true;
+  return tool.confirmationPolicy === "required" || tool.executionMode === "high-risk";
+}
+
+/**
+ * Whether the tool could need a confirmation under ANY access level. The
+ * confirmation payload must be prepared before the caller's level is known, so
+ * this is the union of the triggers that are independent of the caller level.
+ * `irreversible` is not part of it: the descriptor schema already requires
+ * irreversible tools to be high-risk, which is covered here.
+ */
+export function mayRequireConfirmation(tool: ConfirmationShape): boolean {
+  return tool.confirmationPolicy === "required" || tool.executionMode === "high-risk";
+}
+
 function requiredAccessLevel(mode: AgentToolDescriptor["executionMode"]): AgentAccessLevel {
   switch (mode) {
     case "read": return "read-only";
@@ -71,10 +95,7 @@ export class PermissionEngine {
     // any operation marked confirmationPolicy "required" or high-risk.
     // Irreversible operations (tool.irreversible) are the sole exception:
     // they always ask for a visible confirmation, even under full-access.
-    const requiresConfirmation =
-      (caller.accessLevel !== "full-access"
-        && (tool.confirmationPolicy === "required" || tool.executionMode === "high-risk"))
-      || (caller.accessLevel === "full-access" && tool.irreversible === true);
+    const requiresConfirmation = requiresUserConfirmation(tool, caller.accessLevel);
     if (!requiresConfirmation) return { status: "allowed" };
     if (!caller.interactive || !caller.canRequestConfirmation) {
       return deny(

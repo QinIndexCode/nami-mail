@@ -55,7 +55,7 @@ type PendingFunctionCall = {
  * `functionCall` parts inside model turns. Adjacent same-role turns are merged
  * because the Gemini API requires strictly alternating user/model roles.
  */
-function geminiContents(request: ProviderChatRequest, names: ProviderToolNames): { system?: string; contents: unknown[] } {
+export function geminiContents(request: ProviderChatRequest, names: ProviderToolNames): { system?: string; contents: unknown[] } {
   const systemParts: string[] = [];
   const rest: ProviderChatMessage[] = [];
   for (const message of request.messages) {

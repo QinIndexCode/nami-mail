@@ -426,6 +426,15 @@ export const externalMessageGetOutputSchema = z.object({
 export const externalMessagesBatchGetOutputSchema = z.object({
   messages: z.array(externalMailMessageDetailOutputSchema).max(externalMailReadBounds.batchMessages),
   notFound: z.array(messageIdSchema).max(externalMailReadBounds.batchMessages).default([]),
+  /**
+   * Aggregate-size signal. `truncated` is true when at least one requested
+   * message did not come back in full; `omittedBodyCount` counts messages
+   * returned as metadata only, `omittedMessageCount` counts messages dropped
+   * entirely because even their metadata did not fit the batch budget.
+   */
+  truncated: z.boolean().optional(),
+  omittedBodyCount: z.number().int().nonnegative().optional(),
+  omittedMessageCount: z.number().int().nonnegative().optional(),
 }).strict();
 
 export const externalThreadGetOutputSchema = z.object({

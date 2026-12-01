@@ -114,8 +114,11 @@ export function providerFormFor(provider: AgentProviderSummary | null, defaultPr
       timeoutMs: "45000",
       allowCloudMailContent: false,
       makeDefault: defaultProviderId === null,
-      contextWindowTokens: "8192",
-      maxOutputTokens: "2048",
+      // Empty means "leave it to the model capability". Pre-filling 8192/2048
+      // wrote a hardcoded window back into the saved configuration on every
+      // create, which bypassed the configured ∪ capability budget resolver.
+      contextWindowTokens: "",
+      maxOutputTokens: "",
       modalities: { ...defaultModalities },
     };
   }
@@ -132,8 +135,10 @@ export function providerFormFor(provider: AgentProviderSummary | null, defaultPr
     timeoutMs: String(provider.timeoutMs),
     allowCloudMailContent: provider.cloudContentConsent,
     makeDefault: provider.id === defaultProviderId,
-    contextWindowTokens: String(provider.contextWindowTokens ?? 8192),
-    maxOutputTokens: String(provider.maxOutputTokens ?? 2048),
+    // Show only what is stored; a blank field stays blank and must not be
+    // materialized into 8192/2048 when the user saves an unrelated edit.
+    contextWindowTokens: provider.contextWindowTokens !== undefined ? String(provider.contextWindowTokens) : "",
+    maxOutputTokens: provider.maxOutputTokens !== undefined ? String(provider.maxOutputTokens) : "",
     modalities: {
       image: provider.modalities?.image ?? false,
       video: provider.modalities?.video ?? false,

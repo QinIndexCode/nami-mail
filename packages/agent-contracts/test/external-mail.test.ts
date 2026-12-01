@@ -190,6 +190,20 @@ test("external Mail read result schemas are strict, bounded, and text-only", () 
     messages: [{ ...detail, htmlBody: "<p>must not be exposed</p>" }],
     notFound: [],
   }).success, false);
+  // Aggregate-cap signals are optional, but strict and non-negative when sent.
+  assert.equal(batch.outputSchema.safeParse({
+    messages: [detail],
+    notFound: [],
+    truncated: true,
+    omittedBodyCount: 1,
+    omittedMessageCount: 0,
+  }).success, true);
+  assert.equal(batch.outputSchema.safeParse({
+    messages: [],
+    notFound: [],
+    truncated: true,
+    omittedMessageCount: -1,
+  }).success, false);
 
   assert.equal(attachments.outputSchema.safeParse({
     messageId: "message_1",

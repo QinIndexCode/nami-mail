@@ -20,6 +20,8 @@ Permission decisions live in the host, never in a model, prompt, CLI frontend, o
 
 Confirmation policy depends on the access level: `read-only` never confirms (writes are rejected); `send-confirmed` requests a visible one-time immutable confirmation in the in-app UI for any write operation declaring `confirmationPolicy: "required"` and all high-risk operations (safe local writes declaring `never`, such as saving memory `memory.save`, run directly without prompt); `full-access` requires the user to read an explicit warning and confirm before enabling, after which most operations run automatically without per-action confirmation, but irreversible operations with `irreversible: true` (such as deleting an account) still strictly require a visible desktop confirmation. A confirmation record is an immutable event, not an editable boolean.
 
+The decision has a single implementation (`requiresUserConfirmation`), and confirmation-payload pre-seeding reuses `mayRequireConfirmation`. So a tool whose `confirmationPolicy` is `never` still confirms whenever its `executionMode` is `high-risk`; the permission decision and the payload registration cannot drift apart.
+
 The request snapshot contains an action title, human-readable summary, key fields, accounts, tool, `requestId`, immutable payload hash, and expiry. Approval must match:
 
 1. The same confirmation ID and request ID.

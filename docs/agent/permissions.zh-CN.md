@@ -20,6 +20,8 @@
 
 确认策略按档位决定：`read-only` 档不做任何确认（写操作被拒绝）；`send-confirmed` 档对声明了 `confirmationPolicy: "required"` 的写操作及所有高风险操作在可见的应用内 UI 弹出一次性不可变确认（无须确认的本地安全写操作如保存记忆 `memory.save` 等直接放行）；`full-access` 档在开启前由用户阅读明确警告并确认，之后自动执行绝大多数操作，但具有 `irreversible: true` 的不可逆操作（如删除账户）仍强制要求在界面进行可见确认。确认记录是不可变事件，而不是可编辑的布尔值。
 
+判定只有一处实现（`requiresUserConfirmation`），确认 payload 的预先登记复用 `mayRequireConfirmation`。因此即使 `confirmationPolicy` 为 `never`，只要 `executionMode` 是 `high-risk` 仍会要求确认，权限判定与 payload 登记不会漂移。
+
 请求快照包含操作标题、用户可读摘要、关键字段、账号、工具、`requestId`、不可变 payload hash 和到期时间。批准时必须同时匹配：
 
 1. 同一个确认 ID 和请求 ID；

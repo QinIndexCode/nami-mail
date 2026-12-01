@@ -65,6 +65,13 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 5. GUI renders the confirmation snapshot. Approval consumes a token exactly once only when caller, account generation, and content digest still match. Changes, expiry, rejection, or account deletion invalidate it.
 6. Every entry point maps the same event sequence: status, text, tools, citations, confirmations, usage, errors, and completion. UI, CLI, and MCP do not orchestrate model output separately.
 
+## Prompt construction
+
+- Tool-selection knowledge lives in exactly one place, `## Tool strategy`, and is emitted only for the **final** tool set: a read-only turn never mentions `memory.save/update/delete`, and a tool removed by budget degradation is not described.
+- Stable instructions come first; volatile content (user attachments, long-term memory, command constraints, the available-tool list, current time) trails so the provider's prefix cache survives.
+- RAG results are injected as a **separate system message**, keeping the `[UNTRUSTED MAIL]` label and the "not user input" semantics: never the user role, and never mixed into the stable system prefix.
+- Tool output is pruned structurally before truncation, preserving scalars and top-level counters; `batch_get` also has an aggregate cap. Across turns only metadata evidence (tool name, outcome, count) is kept.
+
 ## Providers and translation
 
 Providers are authorized by capability, not vendor name. The current source ships four native provider adapters: OpenAI-compatible (also covers local Ollama), Anthropic Claude, Google Gemini, and OpenAI Responses. All fully support streaming, tool calling, health checks, and multimodal vision capabilities. Other raw kinds (such as custom) remain reserved in the underlying contracts.

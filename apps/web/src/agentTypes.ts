@@ -176,6 +176,10 @@ export type AgentMessage = {
   attachments?: AgentMessageAttachment[];
   references?: AgentMessageReference[];
   quote?: string;
+  /** Metadata-only summary of the previous turn's tools (never mail content). */
+  toolEvidence?: {
+    entries: Array<{ tool: string; state: "completed" | "failed" | "awaiting_confirmation"; count: number }>;
+  };
   /** Locally revoked by the user (hidden behind a placeholder, never sent back to the agent). */
   revoked?: boolean;
   /** Set when the user interrupts a still-streaming assistant reply to send a

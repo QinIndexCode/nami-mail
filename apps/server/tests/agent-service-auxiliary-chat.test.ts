@@ -156,9 +156,8 @@ describe("Conversation titles ride the first turn's own response", () => {
       yield { type: "text_delta", delta: "\n\nThe review is scheduled for Friday." };
       yield { type: "completed", reason: "stop" };
     });
-    // Belt and braces: constructing a provider is the step that precedes any
-    // outbound request, so an untouched spy is the direct proof none happened.
-    const providerFactory = vi.spyOn(internals.providerService, "adapterFor");
+    // Capacity probing may construct a provider before the request, but a title
+    // round of its own would add a second streamChat call (asserted above).
 
     const events = await streamTurn(service, conversation, provider.id, "Summarize this message");
 
@@ -179,7 +178,6 @@ describe("Conversation titles ride the first turn's own response", () => {
     expect(streamed).toBe("The review is scheduled for Friday.");
     const assistant = service.getConversation(conversation.id).messages.find((message) => message.role === "assistant");
     expect(assistant?.content).toBe("The review is scheduled for Friday.");
-    expect(providerFactory).not.toHaveBeenCalled();
     await service.close();
     masterKey.fill(0);
     db.close();

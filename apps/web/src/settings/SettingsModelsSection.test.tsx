@@ -215,8 +215,9 @@ describe("settings models panel", () => {
       timeoutMs: 30_000,
       allowCloudMailContent: false,
       apiKey: "write-only-secret",
-      contextWindowTokens: 8192,
-      maxOutputTokens: 2048,
+      // Empty window/output fields mean "use the model capability": nothing is
+      // written back, so the server resolver can fall through to
+      // configured ∪ capability instead of a hardcoded 8192/2048.
       modalities: {
         image: false,
         video: false,
@@ -298,6 +299,25 @@ describe("settings models panel", () => {
     const payload = mockApi.updateAgentProvider.mock.calls[0]![1] as Record<string, unknown>;
     expect(payload.apiKey).toBeUndefined();
     expect(payload.clearApiKey).toBeUndefined();
+  });
+
+  it("does not materialize a window on save when the stored provider has none", async () => {
+    // h.cloud carries no contextWindowTokens/maxOutputTokens (they are
+    // optional). Opening the edit form must leave both inputs blank and a save
+    // must not write 8192/2048 back into the configuration.
+    await render();
+
+    click(byText('[data-provider-id="provider-cloud"] .secondary-button', "编辑")!);
+    await flush();
+    expect(query<HTMLInputElement>("#agent-provider-context-window").value).toBe("");
+    expect(query<HTMLInputElement>("#agent-provider-max-output").value).toBe("");
+
+    await submit('[data-models-form="provider"]');
+
+    expect(mockApi.updateAgentProvider).toHaveBeenCalledTimes(1);
+    const payload = mockApi.updateAgentProvider.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.contextWindowTokens).toBeUndefined();
+    expect(payload.maxOutputTokens).toBeUndefined();
   });
 
   it("deletes a provider only after the confirm step", async () => {

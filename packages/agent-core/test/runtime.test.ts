@@ -19,6 +19,48 @@ function call(toolName: string, input: unknown) {
   return { id: "call_1", toolName, input, requestedAt: timestamp };
 }
 
+test("input errors name the failing path but never echo the received value", () => {
+  const secret = "TOP-SECRET-BODY";
+  const tool: AgentTool<{ accountId: string; mode: string; limit: number }, Record<string, never>> = {
+    descriptor: {
+      name: "mail.messages.search",
+      title: "Search messages",
+      description: "Searches cached mail metadata.",
+      category: "messages",
+      executionMode: "read",
+      requiredScopes: ["read:messages"],
+      accountAccess: "none",
+      confirmationPolicy: "never",
+      availableToExternal: true,
+    },
+    inputSchema: z.object({
+      accountId: z.string(),
+      mode: z.enum(["all", "unread"]),
+      limit: z.number(),
+    }).strict(),
+    outputSchema: z.object({}).strict(),
+    execute: async () => ({ ok: true, value: {} }),
+  };
+  const registry = createToolRegistry([tool]);
+  const resolution = registry.resolve(call("mail.messages.search", {
+    accountId: 42,
+    mode: secret,
+    limit: "not-a-number",
+    extra: true,
+  }));
+
+  assert.equal(resolution.ok, false);
+  if (resolution.ok) return;
+  assert.equal(resolution.error.code, "TOOL_INPUT_INVALID");
+  assert.match(resolution.error.message, /at accountId: invalid_type \[expected string\]/);
+  assert.match(resolution.error.message, /at mode: invalid_value/);
+  assert.match(resolution.error.message, /at limit: invalid_type \[expected number\]/);
+  // At most three issues, and no received value leaks into the message.
+  assert.equal((resolution.error.message.match(/at /g) ?? []).length, 3);
+  assert.ok(!resolution.error.message.includes(secret));
+});
+
+
 test("registry validates tool input before invoking an implementation", () => {
   let executions = 0;
   const tool: AgentTool<{ accountId: string; query: string }, { count: number }> = {

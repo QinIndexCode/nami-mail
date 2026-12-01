@@ -36,7 +36,7 @@ import {
 } from "./provider-common.js";
 import { InlineToolCallExtractor } from "./openai-compatible-inline-extractor.js";
 import { formatOpenAiContent } from "./openai-compatible-content.js";
-import { detectVendorAdapter } from "./vendor-adapters.js";
+import { extractReasoningDelta, vendorCapabilityFor } from "./vendor-adapters.js";
 
 export type OpenAiCompatibleProviderOptions = {
   id: string;
@@ -69,9 +69,10 @@ function toolDefinitions(tools: readonly AgentToolDescriptor[], names: ProviderT
   }));
 }
 
-function providerMessages(request: ProviderChatRequest, names: ProviderToolNames): unknown[] {
+export function providerMessages(request: ProviderChatRequest, names: ProviderToolNames, replayReasoning: boolean): unknown[] {
   return request.messages.map((message) => {
     const content = formatOpenAiContent(message.content);
+    const reasoning = replayReasoning && message.reasoningContent ? { reasoning_content: message.reasoningContent } : {};
     if (message.role === "tool") {
       return {
         role: "tool",
@@ -83,9 +84,10 @@ function providerMessages(request: ProviderChatRequest, names: ProviderToolNames
       return {
         role: "assistant",
         content,
-        // MiMo thinking mode: reasoning_content must be retained across turns
-        // for accurate multi-turn tool calling (per model documentation).
-        ...(message.reasoningContent ? { reasoning_content: message.reasoningContent } : {}),
+        // Replaying native reasoning is driven by the vendor capability table,
+        // not by the model name: only a model that produced the reasoning
+        // should receive it back.
+        ...reasoning,
         tool_calls: message.toolCalls.map((call) => ({
           id: call.id,
           type: "function",
@@ -100,7 +102,7 @@ function providerMessages(request: ProviderChatRequest, names: ProviderToolNames
       return {
         role: "assistant",
         content,
-        ...(message.reasoningContent ? { reasoning_content: message.reasoningContent } : {}),
+        ...reasoning,
       };
     }
     return {
@@ -323,18 +325,19 @@ export class OpenAiCompatibleProvider implements LlmProvider, EmbeddingProvider 
     let sawCompleted = false;
     let sawDone = false;
     let responseLease: ProviderResponseLease | undefined;
-    // Auto-detect vendor from endpoint and model to adapt extension field differences.
-    const adapter = detectVendorAdapter(this.endpointString, request.model);
+    // Vendor behavior comes from the capability declaration table, keyed by the
+    // endpoint hostname. Model names are never consulted.
+    const capability = vendorCapabilityFor(this.endpointString);
     try {
-      const requestBody = adapter.transformRequestBody({
+      const requestBody = {
         model: request.model,
-        messages: providerMessages(request, names),
+        messages: providerMessages(request, names, capability.replayReasoning),
         stream: true,
         stream_options: { include_usage: true },
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
         ...(request.allowToolCalls && request.tools.length ? { tools: toolDefinitions(request.tools, names), tool_choice: "auto" } : {}),
-      });
+      };
       responseLease = await this.request("chat/completions", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -401,12 +404,12 @@ export class OpenAiCompatibleProvider implements LlmProvider, EmbeddingProvider 
               const safeText = inlineExtractor ? inlineExtractor.push(delta.content) : delta.content;
               if (safeText) yield { type: "text_delta", delta: safeText };
             }
-            // Vendor adapter extracts reasoning content — MiMo/DeepSeek/Qwen/GLM/Kimi
-            // all use the `reasoning_content` field. The adapter handles field name
-            // differences across vendors. Guard against undefined delta (e.g. usage-only
-            // chunks where choices is empty).
+            // Reasoning extraction is driven by the vendor capability table so
+            // that a declaration, not a field-name guess, decides what is read.
+            // Guard against undefined delta (e.g. usage-only chunks where
+            // choices is empty).
             if (delta) {
-              const reasoning = adapter.extractReasoning(delta);
+              const reasoning = extractReasoningDelta(capability, delta);
               if (reasoning) {
                 yield { type: "reasoning_delta", delta: reasoning };
               }
