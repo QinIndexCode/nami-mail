@@ -657,8 +657,7 @@ display:inline-flex
 {
 border:1px solid var(--line);
 background:color-mix(in srgb, var(--panel-muted) 85%, transparent);
-min-width:0;
-max-width:220px;
+width:min(220px,52vw);
 min-height:28px;
 color:var(--text-soft);
 border-radius:var(--radius-pill);
@@ -680,6 +679,7 @@ flex:none
 }
 .agent-scope-picker span
 {
+flex:1;
 min-width:0;
 overflow:hidden;
 text-overflow:ellipsis;

@@ -1884,7 +1884,10 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                       <button key={account.id} type="button" role="menuitemradio" aria-checked={isCurrent} className={`agent-popover-option agent-scope-option${isCurrent ? " active" : ""}`} onClick={() => { setScopePickerOpen(false); if (!isCurrent) setScopeTarget(account.id); }}>
                         <span className="agent-popover-option-icon" aria-hidden="true"><Mail size={12} /></span>
                         <span className="agent-popover-option-main"><strong>{account.email}</strong></span>
-                        {isCurrent && <Check size={13} className="agent-popover-option-check" />}
+                        {/* Keep the check slot on every row: the menu is width:max-content, so an
+                            in-flow check only on the active row resizes the whole popover and
+                            squeezes the label column whenever the selection moves. */}
+                        <Check size={13} className="agent-popover-option-check" aria-hidden="true" style={{ visibility: isCurrent ? "visible" : "hidden" }} />
                       </button>
                     );
                   })}
@@ -1892,7 +1895,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                   <button type="button" role="menuitemradio" aria-checked={scopeTarget === "all"} className={`agent-popover-option agent-scope-option${scopeTarget === "all" ? " active" : ""}`} onClick={() => { setScopePickerOpen(false); setScopeTarget("all"); }}>
                     <span className="agent-popover-option-icon" aria-hidden="true"><UsersRound size={12} /></span>
                     <span className="agent-popover-option-main"><strong>{t("agent.scope.all")}</strong><small>{t("agent.scope.all.tooltip")}</small></span>
-                    {scopeTarget === "all" && <Check size={13} className="agent-popover-option-check" />}
+                    <Check size={13} className="agent-popover-option-check" aria-hidden="true" style={{ visibility: scopeTarget === "all" ? "visible" : "hidden" }} />
                   </button>
                 </AgentPickerPopover>
               )}
