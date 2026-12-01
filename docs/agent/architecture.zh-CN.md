@@ -65,6 +65,13 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 5. GUI 展示确认快照。批准只能消费与 caller、账户代际和内容摘要完全一致的 token 一次；修改、超时、拒绝或账号删除均使其失效。
 6. 所有入口映射同一事件序列：状态、文本、工具、来源、确认、用量、错误和完成，避免 UI、CLI、MCP 各自编排模型结果。
 
+## 提示词构建
+
+- 工具选择知识只出现在 `## Tool strategy` 一处，并且只为**最终可用**的工具生成指导：read-only 轮次不会提到 `memory.save/update/delete`，预算降级掉的工具也不会出现在指导里。
+- 稳定指令在前，易变内容（用户附件、长期记忆、命令约束、可用工具清单、当前时间）后置，以减少 Provider 前缀缓存的失效。
+- RAG 检索结果作为**独立 system 消息**注入，保留 `[UNTRUSTED MAIL]` 标注与“非用户输入”语义，不放入 user 角色，也不混入稳定 system 前缀。
+- 工具结果先按 JSON 结构剪枝再截断，标量与顶层计数字段保留；`batch_get` 另有聚合上限。跨轮只保留工具名/状态/次数的元数据证据。
+
 ## Provider 与翻译
 
 Provider 使用能力模型，而非以厂商名称授权。当前代码内置完整实现了四套原生适配器：OpenAI-compatible（同时覆盖本地 Ollama）、Anthropic Claude、Google Gemini 与 OpenAI Responses，均完整支持流式生成、工具调用、健康检查及多模态 Vision 图像理解能力。其他底层字面（如 custom）保留于契约中。

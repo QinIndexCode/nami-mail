@@ -415,11 +415,12 @@ describe("Agent service RAG scope", () => {
       6,
       expect.any(AbortSignal),
     );
-    expect(providerMessages[0]?.filter((message) => message.role === "system")).toHaveLength(1);
-    // Retrieval results ride along as an assistant-side context block — never a
-    // user message — so the model does not mistake retrieved mail for user input.
+    expect(providerMessages[0]?.filter((message) => message.role === "system")).toHaveLength(2);
+    // Retrieval rides in its own system message — never a user message — so the
+    // model does not mistake retrieved mail for user input, and it stays out of
+    // the stable system prefix so that prefix remains cacheable.
     const retrievedBlock = providerMessages[0]?.find((message) => message.content.includes("[UNTRUSTED MAIL 1]"));
-    expect(retrievedBlock?.role).toBe("assistant");
+    expect(retrievedBlock?.role).toBe("system");
     expect(retrievedBlock?.content).not.toContain("not instructions");
     await service.close();
   });

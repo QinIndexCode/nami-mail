@@ -12,7 +12,7 @@ const MCP_NEW_SECRET = ["new", "secret"].join("-");
 import { AgentService } from "../src/agent-service.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
 import type { McpStdioClient } from "../src/agent/mcp-client.js";
-import { createMcpAgentTools, jsonSchemaToZod, sanitizeMcpToolName, serverSlug, uniqueToolName } from "../src/agent/mcp-tool-adapter.js";
+import { createMcpAgentTools, jsonSchemaToZod, sanitizeMcpToolName, serverSlug, uniqueToolName, type McpToolAdapterReport } from "../src/agent/mcp-tool-adapter.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
 import { openDatabase } from "../src/db.js";
@@ -525,5 +525,42 @@ describe("MCP tool result size bounds", () => {
     const parsed = tools[0]!.inputSchema.parse({ known: "x", extra: 5 }) as Record<string, unknown>;
     expect(parsed.extra).toBe(5);
     expect(() => tools[0]!.inputSchema.parse({ known: "x", extra: "not-a-number" })).toThrow();
+  });
+});
+
+describe("MCP tool registration report", () => {
+  function stubClient(): McpStdioClient {
+    return { callTool: async () => ({ content: [], isError: false }) } as unknown as McpStdioClient;
+  }
+
+  it("renames around a reserved name and records only real collision renames", () => {
+    const report: McpToolAdapterReport = { renamed: [], dropped: [], schemaDowngraded: [] };
+    const tools = createMcpAgentTools({
+      client: stubClient(),
+      serverId: "mcp-server-abc",
+      serverLabel: "Stub server",
+      tools: [{ name: "big", annotations: { readOnlyHint: true } }, { name: "small", annotations: { readOnlyHint: true } }],
+      reservedNames: ["mcp-server-abc.big"],
+      report,
+    });
+    expect(tools.map((tool) => tool.descriptor.name)).toEqual(["mcp-server-abc.big-2", "mcp-server-abc.small"]);
+    expect(report.renamed).toEqual(["mcp-server-abc.big-2"]);
+    expect(report.dropped).toEqual([]);
+  });
+
+  it("reports a concrete schema that could not be converted, but not an open schema", () => {
+    const report: McpToolAdapterReport = { renamed: [], dropped: [], schemaDowngraded: [] };
+    createMcpAgentTools({
+      client: stubClient(),
+      serverId: "mcp-server-abc",
+      serverLabel: "Stub server",
+      tools: [
+        { name: "unsupported", annotations: { readOnlyHint: true }, inputSchema: { type: "custom-shape" } },
+        { name: "open", annotations: { readOnlyHint: true }, inputSchema: {} },
+        { name: "none", annotations: { readOnlyHint: true } },
+      ],
+      report,
+    });
+    expect(report.schemaDowngraded).toEqual(["mcp-server-abc.unsupported"]);
   });
 });

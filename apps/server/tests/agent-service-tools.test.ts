@@ -1376,7 +1376,7 @@ describe("AgentService chat mode", () => {
       const systemMessage = providerRequests[0]!.messages.find((message) => message.role === "system");
       expect(systemMessage?.content).toContain("Chat mode");
       expect(systemMessage?.content).toContain("No tools are available in this mode");
-      expect(systemMessage?.content).not.toContain("Tool usage guidelines");
+      expect(systemMessage?.content).not.toContain("Tool strategy");
       // Chat mode must not emit tool activities or citations.
       expect(events).not.toContainEqual(expect.objectContaining({ type: "tool" }));
       expect(events).not.toContainEqual(expect.objectContaining({ type: "citation" }));
@@ -1410,7 +1410,7 @@ describe("AgentService chat mode", () => {
       })) { void _event; }
 
       const systemMessage = providerRequests[0]!.messages.find((message) => message.role === "system");
-      expect(systemMessage?.content).toContain("Tool usage guidelines");
+      expect(systemMessage?.content).toContain("Tool strategy");
       expect(systemMessage?.content).not.toContain("You are currently in Chat mode");
     } finally {
       await closeFixture(value);
