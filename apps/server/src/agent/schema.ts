@@ -5,6 +5,7 @@ import {
   AGENT_STORE_SCHEMA_VERSION,
   AgentStoreVersionError,
   agentStoreVersionTableSql,
+  assertAgentStoreVersionSupported,
   assertCurrentSchemaShape,
   forgetVerifiedAgentStoreShape,
   requireColumns,
@@ -611,11 +612,10 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       assertCurrentSchemaShape(db);
       return;
     }
-    if (row.minimum_reader_version > AGENT_STORE_SCHEMA_VERSION || row.schema_version > AGENT_STORE_SCHEMA_VERSION) {
-      throw new AgentStoreVersionError("The Agent store requires a newer Nami Mail Runtime.");
-    }
-    if (row.schema_version < 1) {
-      throw new AgentStoreVersionError("The Agent store has an invalid schema version.");
+    assertAgentStoreVersionSupported(row);
+    if (row.schema_version > AGENT_STORE_SCHEMA_VERSION) {
+      assertCurrentSchemaShape(db);
+      return;
     }
     if (row.schema_version === 1) {
       migrateAgentStoreV1ToV2(db, now);
@@ -629,8 +629,8 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       migrateAgentStoreV5ToV6(db);
     } else if (row.schema_version === 6) {
       migrateAgentStoreV6ToV7(db);
-    } else if (row.schema_version === 7) {
-      migrateChatGptPlanSchema(db);
+    } else if (row.schema_version === 7 || row.schema_version === 8) {
+      migrateChatGptPlanSchema(db, row.schema_version);
     } else if (row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
       throw new AgentStoreVersionError("The Agent store schema is not supported by this Runtime.");
     }

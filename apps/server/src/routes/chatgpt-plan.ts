@@ -118,6 +118,7 @@ export function registerChatGptPlanRoutes(app: FastifyInstance, deps: ChatGptPla
   app.get("/api/agent/chatgpt-plan/credentials", async () => ({
     ok: true,
     items: service.list(),
+    quarantined: service.listQuarantined(),
   }));
 
   app.post("/api/agent/chatgpt-plan/connect/start", async (request, reply) => {

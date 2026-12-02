@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as oauth from "oauth4webapi";
 import {
+  type ChatGptPlanCredentialQuarantine,
   type ChatGptPlanCredentialStore,
   type ChatGptPlanCredentialSecret,
   type ChatGptPlanCredentialSummary,
@@ -220,6 +221,11 @@ export class ChatGptPlanOAuthService {
 
   list(): ChatGptPlanCredentialSummary[] {
     return this.store.list();
+  }
+
+  /** Rows stored by another build that this one can see but not use. */
+  listQuarantined(): ChatGptPlanCredentialQuarantine[] {
+    return this.store.listQuarantined();
   }
 
   setBackgroundConsent(credentialId: string, enabled: boolean): ChatGptPlanCredentialSummary {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseHandle } from "../../db.js";
 import {
+  AGENT_STORE_CRYPTO_VERSION,
   canonicalAgentJson,
   decryptRootAgentRecord,
   encryptRootAgentRecord,
@@ -13,6 +14,22 @@ export const SIWC_HOST_ID_STATE_KEY = "ext_agent_host_id";
 const CREDENTIAL_RECORD_TYPE = "agent-chatgpt-credential";
 
 export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required";
+
+/**
+ * Why a stored row cannot be used by this build. The id is still reported so
+ * the user can delete it; the encrypted content is never exposed.
+ */
+export type ChatGptPlanCredentialQuarantineReason =
+  | "unsupported_version"
+  | "unsupported_crypto_version"
+  | "unreadable";
+
+export type ChatGptPlanCredentialQuarantine = {
+  id: string;
+  reason: ChatGptPlanCredentialQuarantineReason;
+  /** The payload version when it decrypted but this build does not know it. */
+  version: number | null;
+};
 
 export type ChatGptPlanCredentialSummary = {
   id: string;
@@ -133,6 +150,39 @@ function summaryOf(payload: ChatGptPlanCredentialPayload, now: number): ChatGptP
   };
 }
 
+type CredentialRow = {
+  credential_id: string;
+  provider_kind: string;
+  encrypted_payload: string;
+  crypto_version: number;
+};
+
+/**
+ * One parser per payload version. A version this map does not contain is
+ * quarantined instead of being guessed at or failing the whole listing.
+ */
+const credentialPayloadParsers: Record<number, (value: Record<string, unknown>, id: string) => ChatGptPlanCredentialPayload> = {
+  1: parseCredentialPayloadV1,
+};
+
+function parseCredentialPayloadV1(value: Record<string, unknown>, id: string): ChatGptPlanCredentialPayload {
+  const payload = value as Partial<ChatGptPlanCredentialPayload>;
+  if (
+    payload.version !== CHATGPT_PLAN_CREDENTIAL_VERSION
+    || payload.id !== id
+    || payload.providerKind !== CHATGPT_PLAN_PROVIDER_KIND
+    || typeof payload.subject !== "string"
+    || typeof payload.clientId !== "string"
+    || typeof payload.hostId !== "string"
+    || typeof payload.accessToken !== "string"
+    || typeof payload.expiresAt !== "string"
+    || !Array.isArray(payload.scopes)
+  ) {
+    throw new ChatGptPlanCredentialError("credential_corrupt", "ChatGPT credential has an invalid payload.");
+  }
+  return payload as ChatGptPlanCredentialPayload;
+}
+
 /**
  * Encrypted storage for ChatGPT plan credentials.
  *
@@ -148,41 +198,43 @@ export class ChatGptPlanCredentialStore {
   ) {}
 
   list(): ChatGptPlanCredentialSummary[] {
+    return this.scan().items;
+  }
+
+  /** Rows this build can see but not use, so the UI can offer deletion. */
+  listQuarantined(): ChatGptPlanCredentialQuarantine[] {
+    return this.scan().quarantined;
+  }
+
+  private scan(): { items: ChatGptPlanCredentialSummary[]; quarantined: ChatGptPlanCredentialQuarantine[] } {
     const rows = this.db.prepare(`
-      SELECT credential_id, provider_kind, encrypted_payload
+      SELECT credential_id, provider_kind, encrypted_payload, crypto_version
       FROM agent_provider_credentials
       WHERE provider_kind = ?
       ORDER BY updated_at DESC, credential_id ASC
-    `).all(CHATGPT_PLAN_PROVIDER_KIND) as Array<{
-      credential_id: string;
-      provider_kind: string;
-      encrypted_payload: string;
-    }>;
+    `).all(CHATGPT_PLAN_PROVIDER_KIND) as CredentialRow[];
     const now = this.now().getTime();
     const items: ChatGptPlanCredentialSummary[] = [];
+    const quarantined: ChatGptPlanCredentialQuarantine[] = [];
     for (const row of rows) {
-      try {
-        items.push(summaryOf(this.decryptRow(row.credential_id, row.provider_kind, row.encrypted_payload), now));
-      } catch {
-        // A row that cannot be authenticated is unusable. Listing must still
-        // return the remaining accounts, but never expose the failure detail.
+      const inspected = this.inspectRow(row);
+      if (inspected.status === "ready") {
+        items.push(summaryOf(inspected.payload, now));
+      } else {
+        quarantined.push({ id: row.credential_id, reason: inspected.reason, version: inspected.version });
       }
     }
-    return items;
+    return { items, quarantined };
   }
 
   get(id: string): ChatGptPlanCredentialSecret | undefined {
     const row = this.db.prepare(`
-      SELECT credential_id, provider_kind, encrypted_payload
+      SELECT credential_id, provider_kind, encrypted_payload, crypto_version
       FROM agent_provider_credentials
       WHERE credential_id = ? AND provider_kind = ?
-    `).get(id, CHATGPT_PLAN_PROVIDER_KIND) as {
-      credential_id: string;
-      provider_kind: string;
-      encrypted_payload: string;
-    } | undefined;
+    `).get(id, CHATGPT_PLAN_PROVIDER_KIND) as CredentialRow | undefined;
     if (!row) return undefined;
-    const payload = this.decryptRow(row.credential_id, row.provider_kind, row.encrypted_payload);
+    const payload = this.requirePayloadFromRow(row);
     return {
       ...summaryOf(payload, this.now().getTime()),
       issuer: payload.issuer,
@@ -292,19 +344,54 @@ export class ChatGptPlanCredentialStore {
 
   private requirePayload(id: string): ChatGptPlanCredentialPayload {
     const row = this.db.prepare(`
-      SELECT credential_id, provider_kind, encrypted_payload
+      SELECT credential_id, provider_kind, encrypted_payload, crypto_version
       FROM agent_provider_credentials
       WHERE credential_id = ? AND provider_kind = ?
-    `).get(id, CHATGPT_PLAN_PROVIDER_KIND) as {
-      credential_id: string;
-      provider_kind: string;
-      encrypted_payload: string;
-    } | undefined;
+    `).get(id, CHATGPT_PLAN_PROVIDER_KIND) as CredentialRow | undefined;
     if (!row) throw new ChatGptPlanCredentialError("credential_not_found", "ChatGPT credential was not found.");
-    return this.decryptRow(row.credential_id, row.provider_kind, row.encrypted_payload);
+    return this.requirePayloadFromRow(row);
+  }
+
+  private requirePayloadFromRow(row: CredentialRow): ChatGptPlanCredentialPayload {
+    const inspected = this.inspectRow(row);
+    if (inspected.status === "ready") return inspected.payload;
+    throw new ChatGptPlanCredentialError(
+      inspected.reason === "unreadable" ? "credential_corrupt" : "credential_invalid",
+      "ChatGPT credential cannot be read by this build.",
+    );
+  }
+
+  private inspectRow(
+    row: CredentialRow,
+  ): { status: "ready"; payload: ChatGptPlanCredentialPayload }
+    | { status: "quarantined"; reason: ChatGptPlanCredentialQuarantineReason; version: number | null } {
+    if (row.crypto_version !== AGENT_STORE_CRYPTO_VERSION) {
+      return { status: "quarantined", reason: "unsupported_crypto_version", version: null };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(decryptRootAgentRecord(this.masterKey, CREDENTIAL_RECORD_TYPE, row.credential_id, row.encrypted_payload)) as unknown;
+    } catch {
+      return { status: "quarantined", reason: "unreadable", version: null };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: "quarantined", reason: "unreadable", version: null };
+    }
+    const value = parsed as Record<string, unknown>;
+    const version = typeof value.version === "number" ? value.version : null;
+    const parser = version === null ? undefined : credentialPayloadParsers[version];
+    if (!parser) return { status: "quarantined", reason: "unsupported_version", version };
+    try {
+      return { status: "ready", payload: parser(value, row.credential_id) };
+    } catch {
+      return { status: "quarantined", reason: "unreadable", version };
+    }
   }
 
   private write(payload: ChatGptPlanCredentialPayload): void {
+    if (payload.providerKind !== CHATGPT_PLAN_PROVIDER_KIND) {
+      throw new ChatGptPlanCredentialError("credential_invalid", "ChatGPT credential has an unsupported provider kind.");
+    }
     const encrypted = encryptRootAgentRecord(
       this.masterKey,
       CREDENTIAL_RECORD_TYPE,
@@ -314,7 +401,7 @@ export class ChatGptPlanCredentialStore {
     this.db.prepare(`
       INSERT INTO agent_provider_credentials (
         credential_id, provider_kind, encrypted_payload, crypto_version, created_at, updated_at
-      ) VALUES (?, ?, ?, 1, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(credential_id) DO UPDATE SET
         provider_kind = excluded.provider_kind,
         encrypted_payload = excluded.encrypted_payload,
@@ -324,38 +411,9 @@ export class ChatGptPlanCredentialStore {
       payload.id,
       payload.providerKind,
       encrypted,
+      AGENT_STORE_CRYPTO_VERSION,
       payload.createdAt,
       payload.updatedAt,
     );
-  }
-
-  private decryptRow(id: string, providerKind: string, encrypted: string): ChatGptPlanCredentialPayload {
-    if (providerKind !== CHATGPT_PLAN_PROVIDER_KIND) {
-      throw new ChatGptPlanCredentialError("credential_invalid", "ChatGPT credential has an unsupported provider kind.");
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(decryptRootAgentRecord(this.masterKey, CREDENTIAL_RECORD_TYPE, id, encrypted)) as unknown;
-    } catch {
-      throw new ChatGptPlanCredentialError("credential_corrupt", "ChatGPT credential could not be decrypted.");
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new ChatGptPlanCredentialError("credential_corrupt", "ChatGPT credential has an invalid payload.");
-    }
-    const payload = parsed as Partial<ChatGptPlanCredentialPayload>;
-    if (
-      payload.version !== CHATGPT_PLAN_CREDENTIAL_VERSION
-      || payload.id !== id
-      || payload.providerKind !== CHATGPT_PLAN_PROVIDER_KIND
-      || typeof payload.subject !== "string"
-      || typeof payload.clientId !== "string"
-      || typeof payload.hostId !== "string"
-      || typeof payload.accessToken !== "string"
-      || typeof payload.expiresAt !== "string"
-      || !Array.isArray(payload.scopes)
-    ) {
-      throw new ChatGptPlanCredentialError("credential_corrupt", "ChatGPT credential has an invalid payload.");
-    }
-    return payload as ChatGptPlanCredentialPayload;
   }
 }

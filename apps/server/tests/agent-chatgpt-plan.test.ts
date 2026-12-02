@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
+import { encryptRootAgentRecord } from "../src/agent/store-crypto.js";
 import {
   CHATGPT_PLAN_PROVIDER_KIND,
   ChatGptPlanCredentialError,
@@ -142,7 +143,51 @@ describe("ChatGptPlanCredentialStore", () => {
     });
     const other = new ChatGptPlanCredentialStore(db, randomBytes(32), () => NOW);
     expect(other.list()).toEqual([]);
+    expect(other.listQuarantined()).toEqual([{ id: created.id, reason: "unreadable", version: null }]);
     expect(() => other.get(created.id)).toThrow(ChatGptPlanCredentialError);
+  });
+
+  it("quarantines unknown payload and crypto versions instead of hiding them", () => {
+    const { db, masterKey, store } = createStore();
+    const healthy = store.create({
+      email: "user@example.com",
+      subject: "user-subject",
+      issuer: "https://auth.openai.com",
+      clientId: "oaiapp_test",
+      hostId: "urn:uuid:host",
+      scopes: [SIWC_REQUIRED_SCOPE],
+      accessToken: "access",
+      refreshToken: "refresh",
+      idToken: null,
+      tokenType: "Bearer",
+      expiresAt: new Date(NOW.getTime() + 3_600_000).toISOString(),
+      earliestRefreshAt: null,
+    });
+    const insert = (id: string, payload: unknown, cryptoVersion: number): void => {
+      db.prepare(`
+        INSERT INTO agent_provider_credentials (
+          credential_id, provider_kind, encrypted_payload, crypto_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        CHATGPT_PLAN_PROVIDER_KIND,
+        encryptRootAgentRecord(masterKey, "agent-chatgpt-credential", id, JSON.stringify(payload)),
+        cryptoVersion,
+        NOW_ISO,
+        NOW_ISO,
+      );
+    };
+    insert("future-version", { version: 2, id: "future-version" }, 1);
+    insert("future-crypto", { version: 1, id: "future-crypto" }, 2);
+
+    expect(store.list().map((item) => item.id)).toEqual([healthy.id]);
+    expect(store.listQuarantined()).toEqual([
+      { id: "future-crypto", reason: "unsupported_crypto_version", version: null },
+      { id: "future-version", reason: "unsupported_version", version: 2 },
+    ]);
+    expect(() => store.get("future-version")).toThrow(ChatGptPlanCredentialError);
+    expect(store.delete("future-version")).toBe(true);
+    expect(store.listQuarantined().map((item) => item.id)).toEqual(["future-crypto"]);
   });
 });
 

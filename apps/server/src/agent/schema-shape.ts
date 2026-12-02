@@ -9,7 +9,14 @@ import { type DatabaseHandle, preparedStatement } from "../db.js";
  * checks what that version is supposed to mean.
  */
 
-export const AGENT_STORE_SCHEMA_VERSION = 8;
+export const AGENT_STORE_SCHEMA_VERSION = 9;
+/**
+ * The oldest Runtime that may open a file written by this version. v9 only
+ * removes a CHECK constraint from `agent_provider_credentials`, so a v8
+ * Runtime reads and writes the same columns; the two versions share a reader
+ * contract. Raising this number is how a future shape change tells older
+ * runtimes to stop instead of guessing.
+ */
 export const AGENT_STORE_MINIMUM_READER_VERSION = 8;
 
 /**
@@ -207,6 +214,29 @@ export function forgetVerifiedAgentStoreShape(db: DatabaseHandle): void {
   verifiedSchemaShapes.delete(db);
 }
 
+/**
+ * Whether this Runtime may read the file at all.
+ *
+ * A file declares the oldest reader it accepts. A newer file is readable when
+ * it opted into this runtime by setting `minimum_reader_version` at or below
+ * it; in that case only the tables and columns this build knows are verified
+ * (extra ones are ignored). An older file is readable only after migration,
+ * because the current runtime queries columns the old file does not have.
+ */
+export function assertAgentStoreVersionSupported(row: AgentStoreVersionRow): void {
+  if (
+    !Number.isInteger(row.schema_version)
+    || row.schema_version < 1
+    || !Number.isInteger(row.minimum_reader_version)
+    || row.minimum_reader_version < 1
+  ) {
+    throw new AgentStoreVersionError("The Agent store has an invalid schema version.");
+  }
+  if (row.minimum_reader_version > AGENT_STORE_SCHEMA_VERSION) {
+    throw new AgentStoreVersionError("The Agent store requires a newer Nami Mail Runtime.");
+  }
+}
+
 /** Fails closed when schema installation or a compatible reader is unavailable. */
 export function assertAgentStoreReadable(db: DatabaseHandle): void {
   let row: AgentStoreVersionRow | undefined;
@@ -216,11 +246,9 @@ export function assertAgentStoreReadable(db: DatabaseHandle): void {
     throw new AgentStoreVersionError("The Agent store has not been initialized by this Runtime.");
   }
   if (!row) throw new AgentStoreVersionError("The Agent store has not been initialized by this Runtime.");
-  if (
-    row.schema_version !== AGENT_STORE_SCHEMA_VERSION
-    || row.minimum_reader_version > AGENT_STORE_SCHEMA_VERSION
-  ) {
-    throw new AgentStoreVersionError("The Agent store requires a schema migration or a newer Nami Mail Runtime.");
+  assertAgentStoreVersionSupported(row);
+  if (row.schema_version < AGENT_STORE_SCHEMA_VERSION) {
+    throw new AgentStoreVersionError("The Agent store requires a schema migration.");
   }
   const verified = verifiedSchemaShapes.get(db);
   if (verified && verified.schemaVersion === row.schema_version && verified.minimumReaderVersion === row.minimum_reader_version) {

@@ -71,7 +71,7 @@ describe("ChatGPT plan routes", () => {
 
     const empty = await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" });
     expect(empty.statusCode).toBe(200);
-    expect(empty.json()).toEqual({ ok: true, items: [] });
+    expect(empty.json()).toEqual({ ok: true, items: [], quarantined: [] });
 
     const started = await app.inject({ method: "POST", url: "/api/agent/chatgpt-plan/connect/start", payload: {} });
     expect(started.statusCode).toBe(200);
@@ -109,7 +109,7 @@ describe("ChatGPT plan routes", () => {
       url: `/api/agent/chatgpt-plan/credentials/${items[0]!.id}/disconnect`,
     });
     expect(disconnect.json()).toEqual({ ok: true, revokedRemote: true });
-    expect((await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json()).toEqual({ ok: true, items: [] });
+    expect((await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json()).toEqual({ ok: true, items: [], quarantined: [] });
   });
 
   it("returns a full HTML error page for an invalid callback", async () => {

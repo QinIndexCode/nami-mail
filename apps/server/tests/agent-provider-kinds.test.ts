@@ -126,6 +126,38 @@ describe("agent provider kinds: read-lenient, write-strict", () => {
     }
   });
 
+  it("quarantines a provider payload version this build does not know", async () => {
+    const { db, masterKey, service } = createTestService();
+    try {
+      const known = service.createProvider({
+        label: "Local Ollama",
+        kind: "ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        model: "llama3.2",
+        timeoutMs: 30_000,
+        allowCloudMailContent: false,
+      });
+      insertRawConfiguration(
+        db,
+        masterKey,
+        { ...rawConfiguration("provider-future-version", "openai-compatible"), version: 2 },
+        "provider-future-version",
+      );
+
+      const list = service.providerList();
+      expect(list.items.map((item) => item.id)).toEqual([known.id]);
+      expect(list.quarantined).toEqual([
+        { id: "provider-future-version", reason: "unsupported_version", version: 2 },
+      ]);
+
+      service.deleteProvider("provider-future-version");
+      expect(service.providerList().quarantined).toEqual([]);
+    } finally {
+      await service.close();
+      db.close();
+    }
+  });
+
   it("never reports a decision-only row as the default model", async () => {
     const { db, masterKey, service } = createTestService();
     try {
