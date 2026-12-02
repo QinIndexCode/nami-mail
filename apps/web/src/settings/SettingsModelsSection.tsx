@@ -18,6 +18,13 @@ import SettingsModelProviderDialog from "./SettingsModelProviderDialog";
 import { providerVisualState } from "./settings-models";
 import { useModelProviders } from "./useSettingsModels";
 
+/**
+ * The ChatGPT plan credential surface is an internal foundation: credentials are
+ * stored, but no provider or auto-reply path consumes them yet. Keep it out of
+ * user builds until consent is enforced at request time.
+ */
+const CHATGPT_PLAN_SETTINGS_ENABLED = false;
+
 export type SettingsModelsSectionProps = {
   t: Translate;
   /** Demo sessions never reach the local Agent service, so the panel shows the
@@ -157,7 +164,7 @@ export default function SettingsModelsSection({
 
   return (
     <>
-      {!demoMode && <SettingsChatGptPlanCard t={t} />}
+      {CHATGPT_PLAN_SETTINGS_ENABLED && !demoMode && <SettingsChatGptPlanCard t={t} />}
       <section
         className="settings-section"
         data-settings-nav="models"

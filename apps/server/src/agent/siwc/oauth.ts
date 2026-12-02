@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as oauth from "oauth4webapi";
 import {
-  ChatGptPlanCredentialStore,
+  type ChatGptPlanCredentialStore,
   type ChatGptPlanCredentialSecret,
   type ChatGptPlanCredentialSummary,
 } from "./credential-store.js";

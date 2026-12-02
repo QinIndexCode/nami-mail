@@ -12,6 +12,19 @@ import { type DatabaseHandle, preparedStatement } from "../db.js";
 export const AGENT_STORE_SCHEMA_VERSION = 8;
 export const AGENT_STORE_MINIMUM_READER_VERSION = 8;
 
+/**
+ * Bootstrap DDL for the row that records this contract. It lives here with the
+ * version constants so a migration cannot invent a different version table.
+ */
+export const agentStoreVersionTableSql = `
+CREATE TABLE IF NOT EXISTS agent_store_schema (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+  minimum_reader_version INTEGER NOT NULL CHECK (minimum_reader_version >= 1),
+  updated_at TEXT NOT NULL
+);
+`;
+
 /** Raised when the file's version or shape cannot be read by this Runtime. */
 export class AgentStoreVersionError extends Error {
   constructor(message: string) {

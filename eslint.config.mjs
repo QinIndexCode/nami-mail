@@ -1,53 +1,14 @@
 import eslint from "@eslint/js";
 import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
+import { monolithRatchets } from "./scripts/file-size-ratchet.mjs";
 
 // ---------------------------------------------------------------------------
-// 巨型文件冻结（第二批）：覆盖 ≥700 行的存量文件。阈值 = **实测行数**（第 6 批·棘轮收口
-// 时逐条量取）。
-//
-// **取数的尺子**：ESLint 的 max-lines 数的是物理行——按换行分行，**末行没有换行也算一行**。
-// 所以它与 `wc -l` 只在文件以换行结尾时相等；本仓有四个文件末尾无换行（auto-reply.ts /
-// useAgentSession.ts / CalendarDialog.tsx / ComposeModal.tsx），ESLint 比 `wc -l` 各多 1。
-// 这不是理论推演：第一次收口就是拿 `wc -l` 当尺子写的，`npm run lint` 立刻红四条，报的
-// 正是 851/1040/971/764——**eslint 自己报的才是准数**，别再用 `wc -l` 量这四个。
-//
-// 与下方四个手写棘轮同口径（skipBlankLines/skipComments=false，计入空行与注释），
-// 堵住"把代码搬进未冻结文件即可绕过棘轮"的反弹路径；新抽取模块放新文件不受限。
-//
-// 为什么是实测值而不是"实测 + 余量"：本重构之后没有一条计划中的改动会再让这些文件
-// 增长（第 6 批只剩删死代码与文档），所以余量只会变成**允许静默回涨的许可**，而回涨
-// 正是棘轮要防的事。需要 +1 行时答案是先删一行或拆文件，不是抬上限——本文件开头那句
-// "只降不升"就是这个意思。
-//
-// 对照：`apps/web/src/styles-size.test.ts` 的 CSS 聚合棘轮用的是"实测 + 12"，因为
-// 样式模块是**living** 文件、日常合法增长只能靠一次**显式记录的上调**吸收；两者对象
-// 不同所以政策不同，**不要为了"统一"去改任何一边**（CSS 那 12 行余量另有测试守着）。
+// 巨型文件冻结（第二批）：阈值 = 实测行数。清单与取数口径统一放在
+// `scripts/file-size-ratchet.mjs`，由本文件和
+// `scripts/tests/file-size-ratchet.test.mjs` 共用同一份记录：lint 守住上限，
+// 测试守住 actual === budget，任何增长必须在同 PR 拆分，收缩则同 PR 下调。
 // ---------------------------------------------------------------------------
-const monolithRatchets = [
-  ["apps/server/src/agent/run-engine.ts", 1927],
-  ["apps/server/src/agent-rag-worker.ts", 1486],
-  ["apps/server/src/sync.ts", 1196],
-  ["apps/server/src/agent/mail-tools.ts", 1093],
-  ["apps/server/src/sync-moves.ts", 789],
-  ["apps/server/src/routes/messages.ts", 929],
-  ["apps/server/src/agent/auto-reply.ts", 851],
-  ["apps/server/src/db.ts", 188],
-  ["apps/server/src/agent/schema.ts", 649],
-  ["apps/server/src/agent/sqlite-mail-application-service.ts", 762],
-  ["apps/server/src/outbox.ts", 830],
-  ["apps/server/src/agent/openai-compatible-provider.ts", 476],
-  ["apps/web/src/AddAccountModal.tsx", 1868],
-  ["apps/web/src/SettingsModal.tsx", 1329],
-  ["apps/web/src/demoProviderCatalog.ts", 1103],
-  ["apps/web/src/agent/useAgentSession.ts", 1040],
-  ["apps/web/src/CalendarDialog.tsx", 971],
-  ["apps/web/src/api.ts", 843],
-  ["apps/web/src/ComposeModal.tsx", 764],
-  ["apps/desktop/src/desktop-smoke.mts", 1325],
-  ["apps/desktop/src/agent/cli.mts", 901],
-  ["apps/desktop/src/agent/desktop-broker.mts", 910],
-];
 const monolithRatchetConfigs = monolithRatchets.map(([file, max]) => ({
   files: [file],
   rules: { "max-lines": ["error", { max, skipBlankLines: false, skipComments: false }] },

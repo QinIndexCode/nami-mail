@@ -1,8 +1,10 @@
 import type { DatabaseHandle } from "../db.js";
+import { chatGptPlanSchemaSql, migrateChatGptPlanSchema } from "./siwc/schema.js";
 import {
   AGENT_STORE_MINIMUM_READER_VERSION,
   AGENT_STORE_SCHEMA_VERSION,
   AgentStoreVersionError,
+  agentStoreVersionTableSql,
   assertCurrentSchemaShape,
   forgetVerifiedAgentStoreShape,
   requireColumns,
@@ -19,15 +21,6 @@ export {
   AgentStoreVersionError,
   assertAgentStoreReadable,
 } from "./schema-shape.js";
-
-const agentStoreVersionSql = `
-CREATE TABLE IF NOT EXISTS agent_store_schema (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
-  minimum_reader_version INTEGER NOT NULL CHECK (minimum_reader_version >= 1),
-  updated_at TEXT NOT NULL
-);
-`;
 
 const agentSourceEventsTableSql = `
 CREATE TABLE IF NOT EXISTS agent_source_events (
@@ -104,7 +97,7 @@ CREATE TABLE IF NOT EXISTS agent_rag_pages (
 
 /** The complete current Agent-owned schema for a new database. */
 export const agentStoreSchemaSql = `
-${agentStoreVersionSql}
+${agentStoreVersionTableSql}
 
 CREATE TABLE IF NOT EXISTS agent_account_lifecycle (
   account_id TEXT PRIMARY KEY,
@@ -294,25 +287,7 @@ CREATE TABLE IF NOT EXISTS agent_provider_configurations (
   updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS agent_provider_credentials (
-  credential_id TEXT PRIMARY KEY,
-  provider_kind TEXT NOT NULL CHECK (provider_kind IN ('openai-chatgpt-plan')),
-  encrypted_payload TEXT NOT NULL,
-  crypto_version INTEGER NOT NULL CHECK (crypto_version >= 1),
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
--- One row per ChatGPT agent host. The identifier is opaque and deliberately
--- shared by every account registration on this installation; it is not a
--- credential and never leaves the local store except in the authorization URL.
-CREATE TABLE IF NOT EXISTS agent_siwc_state (
-  state_key TEXT PRIMARY KEY,
-  state_value TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS agent_mcp_servers (
+${chatGptPlanSchemaSql}CREATE TABLE IF NOT EXISTS agent_mcp_servers (
   server_id TEXT PRIMARY KEY,
   encrypted_configuration TEXT NOT NULL,
   crypto_version INTEGER NOT NULL CHECK (crypto_version >= 1),
@@ -600,27 +575,6 @@ function migrateAgentStoreV5ToV6(db: DatabaseHandle): void {
   db.exec(agentStoreSchemaSql);
 }
 
-/** v7 → v8 adds ChatGPT plan credentials and the per-host SIWC state. */
-function migrateAgentStoreV7ToV8(db: DatabaseHandle): void {
-  if (tableExists(db, "agent_provider_credentials") && tableExists(db, "agent_siwc_state")) {
-    requireColumns(db, "agent_provider_credentials", [
-      "credential_id",
-      "provider_kind",
-      "encrypted_payload",
-      "crypto_version",
-      "created_at",
-      "updated_at",
-    ]);
-    requireColumns(db, "agent_siwc_state", [
-      "state_key",
-      "state_value",
-      "updated_at",
-    ]);
-    return;
-  }
-  db.exec(agentStoreSchemaSql);
-}
-
 /** v6 → v7 adds the durable remote-id repair state used to skip re-scanning a done generation. */
 function migrateAgentStoreV6ToV7(db: DatabaseHandle): void {
   if (tableExists(db, "agent_rag_repair_state")) {
@@ -642,7 +596,7 @@ function migrateAgentStoreV6ToV7(db: DatabaseHandle): void {
 export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISOString()): void {
   forgetVerifiedAgentStoreShape(db);
   db.transaction(() => {
-    db.exec(agentStoreVersionSql);
+    db.exec(agentStoreVersionTableSql);
     const row = versionRow(db);
     if (!row) {
       const tables = existingAgentTables(db);
@@ -676,7 +630,7 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
     } else if (row.schema_version === 6) {
       migrateAgentStoreV6ToV7(db);
     } else if (row.schema_version === 7) {
-      migrateAgentStoreV7ToV8(db);
+      migrateChatGptPlanSchema(db);
     } else if (row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
       throw new AgentStoreVersionError("The Agent store schema is not supported by this Runtime.");
     }

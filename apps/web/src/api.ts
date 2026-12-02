@@ -11,6 +11,7 @@ import {
   type BinaryRequestOptions,
 } from "./apiTransport";
 import { recordApiTiming } from "./perfTelemetry";
+import { createChatGptPlanApi } from "./chatGptPlanApi";
 import { autoReplyConfigFromWire } from "./types";
 import type {
   AgentBootstrap,
@@ -27,10 +28,6 @@ import type {
   AgentProviderSummary,
   AgentStreamEvent,
   AutoReplyPendingSummary,
-  ChatGptPlanAttempt,
-  ChatGptPlanConnectStart,
-  ChatGptPlanCredentialList,
-  ChatGptPlanCredentialSummary,
   AutoReplySimulateInput,
   AutoReplySimulateResult,
   ExternalPairingSummary,
@@ -391,6 +388,7 @@ function autoReplyConfigFromSettings(settings: AppSettings): AppSettings {
 }
 
 export const api = {
+  ...createChatGptPlanApi(request),
   accounts: () => request<Account[]>("/api/accounts"),
   providers: () => request<ProviderInfo[]>("/api/providers"),
   // Scoped like the list query; omitting it keeps the whole-mailbox reading.
@@ -710,23 +708,6 @@ export const api = {
     request<{ ok: boolean; destination: string; messageId: string; serverConfirmed: true; replaceWarning?: string; attachmentWarning?: string }>("/api/messages/drafts", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
-  chatGptPlanCredentials: () => request<ChatGptPlanCredentialList>("/api/agent/chatgpt-plan/credentials"),
-  startChatGptPlanConnect: (credentialId?: string) =>
-    request<ChatGptPlanConnectStart>("/api/agent/chatgpt-plan/connect/start", {
-      method: "POST",
-      body: JSON.stringify(credentialId ? { credentialId } : {}),
-    }),
-  chatGptPlanAttempt: (attemptId: string) =>
-    request<{ ok: true; attempt: ChatGptPlanAttempt }>(`/api/agent/chatgpt-plan/attempts/${encodeURIComponent(attemptId)}`),
-  setChatGptPlanConsent: (credentialId: string, enabled: boolean) =>
-    request<{ ok: true; item: ChatGptPlanCredentialSummary }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}/consent`, {
-      method: "PATCH",
-      body: JSON.stringify({ enabled }),
-    }),
-  disconnectChatGptPlan: (credentialId: string) =>
-    request<{ ok: true; revokedRemote: boolean }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}/disconnect`, {
-      method: "POST",
     }),
   agentProviders: () => request<AgentProviderList>("/api/agent/providers"),
   createAgentProvider: (input: AgentProviderInput) =>
