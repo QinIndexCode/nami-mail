@@ -14,7 +14,7 @@ import {
   type ProviderHealth,
 } from "@nami/agent-contracts";
 import type { DatabaseHandle } from "../db.js";
-import { canonicalAgentJson, decryptRootAgentRecord, encryptRootAgentRecord } from "./store-crypto.js";
+import { canonicalAgentJson, AGENT_STORE_CRYPTO_VERSION, decryptRootAgentRecord, encryptRootAgentRecord } from "./store-crypto.js";
 import { AnthropicMessagesProvider } from "./anthropic-provider.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { OpenAiCompatibleProvider } from "./openai-compatible-provider.js";
@@ -72,6 +72,15 @@ export type AgentProviderInput = {
 export type AgentProviderList = {
   items: AgentProviderSummary[];
   defaultProviderId: string | null;
+  /** Rows this build can see but cannot interpret; listed so they stay deletable. */
+  quarantined: QuarantinedProviderRecord[];
+};
+
+export type QuarantinedProviderRecord = {
+  id: string;
+  reason: "unsupported_version" | "unsupported_crypto_version" | "unreadable";
+  /** The payload version when it decrypted but this build does not know it. */
+  version: number | null;
 };
 
 export type ProviderConfiguration = {
@@ -181,7 +190,25 @@ export function providerSummary(configuration: ProviderConfiguration): AgentProv
   };
 }
 
+/**
+ * One parser per stored payload version. A version this build does not know is
+ * quarantined by the store instead of failing every other provider.
+ */
+const providerConfigurationParsers: Record<number, (value: unknown, id: string) => ProviderConfiguration> = {
+  1: parseProviderConfigurationV1,
+};
+
 function parseProviderConfiguration(value: unknown, id: string): ProviderConfiguration {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new AgentServiceError("INTERNAL", "模型配置无法读取。", 500);
+  }
+  const version = (value as { version?: unknown }).version;
+  const parser = typeof version === "number" ? providerConfigurationParsers[version] : undefined;
+  if (!parser) throw new AgentServiceError("INTERNAL", "模型配置版本不受支持。", 500);
+  return parser(value, id);
+}
+
+function parseProviderConfigurationV1(value: unknown, id: string): ProviderConfiguration {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new AgentServiceError("INTERNAL", "模型配置无法读取。", 500);
   }
@@ -300,19 +327,40 @@ class AgentProviderStore {
     `).run(defaultProviderRecordId, encrypted, timestamp, timestamp);
   }
 
+  private inspectRow(row: ProviderRow): { status: "ready"; configuration: ProviderConfiguration }
+    | { status: "quarantined"; reason: QuarantinedProviderRecord["reason"]; version: number | null } {
+    if (row.crypto_version !== AGENT_STORE_CRYPTO_VERSION) {
+      return { status: "quarantined", reason: "unsupported_crypto_version", version: null };
+    }
+    let value: unknown;
+    try {
+      value = this.decrypt(row.provider_id, row.encrypted_configuration);
+    } catch {
+      return { status: "quarantined", reason: "unreadable", version: null };
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return { status: "quarantined", reason: "unreadable", version: null };
+    }
+    const version = (value as { version?: unknown }).version;
+    if (typeof version !== "number" || !providerConfigurationParsers[version]) {
+      return { status: "quarantined", reason: "unsupported_version", version: typeof version === "number" ? version : null };
+    }
+    try {
+      return { status: "ready", configuration: parseProviderConfiguration(value, row.provider_id) };
+    } catch {
+      return { status: "quarantined", reason: "unreadable", version };
+    }
+  }
+
   get(id: string): ProviderConfiguration | undefined {
     const row = this.db.prepare(`
       SELECT provider_id, encrypted_configuration, crypto_version, created_at, updated_at
       FROM agent_provider_configurations WHERE provider_id = ? AND provider_id <> ?
     `).get(id, defaultProviderRecordId) as ProviderRow | undefined;
     if (!row) return undefined;
-    if (row.crypto_version !== 1) throw new AgentServiceError("INTERNAL", "模型配置版本不受支持。", 500);
-    try {
-      return parseProviderConfiguration(this.decrypt(row.provider_id, row.encrypted_configuration), row.provider_id);
-    } catch (error) {
-      if (error instanceof AgentServiceError) throw error;
-      throw new AgentServiceError("INTERNAL", "模型配置无法读取。", 500);
-    }
+    const inspected = this.inspectRow(row);
+    if (inspected.status !== "ready") throw new AgentServiceError("INTERNAL", "模型配置无法读取。", 500);
+    return inspected.configuration;
   }
 
   list(): AgentProviderList {
@@ -322,10 +370,16 @@ class AgentProviderStore {
       WHERE provider_id <> ?
       ORDER BY updated_at DESC, provider_id
     `).all(defaultProviderRecordId) as ProviderRow[];
-    const items = rows.map((row) => {
-      if (row.crypto_version !== 1) throw new AgentServiceError("INTERNAL", "模型配置版本不受支持。", 500);
-      return providerSummary(parseProviderConfiguration(this.decrypt(row.provider_id, row.encrypted_configuration), row.provider_id));
-    });
+    const items: AgentProviderSummary[] = [];
+    const quarantined: QuarantinedProviderRecord[] = [];
+    for (const row of rows) {
+      const inspected = this.inspectRow(row);
+      if (inspected.status === "ready") {
+        items.push(providerSummary(inspected.configuration));
+      } else {
+        quarantined.push({ id: row.provider_id, reason: inspected.reason, version: inspected.version });
+      }
+    }
     const configuredIds = new Set(items.map((item) => item.id));
     const storedDefaultId = this.defaultConfiguration().defaultProviderId;
     // Report a default only when it still exists *and* can serve chat; a stored
@@ -341,7 +395,7 @@ class AgentProviderStore {
       this.setDefault(null);
     }
     const defaultProviderId = defaultChatCapable ? storedDefaultId : null;
-    return { items, defaultProviderId: defaultProviderId && configuredIds.has(defaultProviderId) ? defaultProviderId : null };
+    return { items, defaultProviderId: defaultProviderId && configuredIds.has(defaultProviderId) ? defaultProviderId : null, quarantined };
   }
 
   save(input: AgentProviderInput, id = `provider-${randomUUID()}`): AgentProviderSummary {

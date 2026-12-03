@@ -63,6 +63,11 @@ vi.mock("../api", () => ({
     updateAgentProvider: vi.fn(),
     checkAgentProvider: vi.fn(),
     deleteAgentProvider: vi.fn(),
+    chatGptPlanCredentials: vi.fn(async () => ({ items: [] })),
+    setChatGptPlanConsent: vi.fn(),
+    disconnectChatGptPlan: vi.fn(),
+    startChatGptPlanConnect: vi.fn(),
+    chatGptPlanAttempt: vi.fn(),
   },
 }));
 

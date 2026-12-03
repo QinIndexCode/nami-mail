@@ -38,6 +38,51 @@ export type AgentProviderInput = {
   modalities?: ModelInputModalities;
 };
 
+export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required" | "disconnecting";
+
+/** Non-secret ChatGPT plan account returned by the local service. */
+export type ChatGptPlanCredentialSummary = {
+  id: string;
+  providerKind: "openai-chatgpt-plan";
+  email: string | null;
+  subject: string;
+  clientId: string;
+  scopes: string[];
+  status: ChatGptPlanCredentialStatus;
+  expiresAt: string;
+  earliestRefreshAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastRefreshedAt: string | null;
+  backgroundAutoReplyConsentAt: string | null;
+  /** Set while a requested disconnect is waiting for remote revocation. */
+  disconnectRequestedAt: string | null;
+  lastError: { code: string; message: string; at: string } | null;
+};
+
+/** A row stored by another build that this build can see but not use. */
+export type ChatGptPlanCredentialQuarantine = {
+  id: string;
+  reason: "unsupported_version" | "unsupported_crypto_version" | "unreadable";
+  version: number | null;
+};
+
+export type ChatGptPlanCredentialList = {
+  items: ChatGptPlanCredentialSummary[];
+  quarantined: ChatGptPlanCredentialQuarantine[];
+};
+
+export type ChatGptPlanConnectStart = {
+  attemptId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+};
+
+export type ChatGptPlanAttempt =
+  | { status: "pending"; authorizationUrl: string; expiresAt: string }
+  | { status: "completed"; credentialId: string; email: string | null }
+  | { status: "failed"; code: string; message: string };
+
 export type AutoReplySimulateInput = {
   accountEmail?: string;
   fromName?: string;

@@ -821,6 +821,9 @@ margin-top:13px
 .settings-model-feedback.success { color:var(--success) }
 .settings-model-feedback .secondary-button { flex:none }
 .settings-model-delete-note { color:var(--warning); margin:8px 0 0; font-size:11px; line-height:1.45 }
+.settings-chatgpt-plan-consent { align-items:flex-start; gap:7px; margin-top:9px; font-size:12px; line-height:1.45; display:flex }
+.settings-chatgpt-plan-consent input { margin-top:2px }
+.settings-chatgpt-plan-consent small { color:var(--text-faint); margin-top:2px; font-size:11px; display:block }
 .settings-model-delete-pending { border-color:var(--danger); color:var(--danger) }
 .settings-model-badge { border-radius:var(--radius-xs); align-items:center; padding:2px 7px; font-size:10px; font-weight:600; line-height:1.4; margin-left:6px; display:inline-flex; vertical-align:middle }
 .settings-model-badge.default { background:color-mix(in srgb,var(--focus-ring) 14%,transparent); color:var(--focus-ring) }

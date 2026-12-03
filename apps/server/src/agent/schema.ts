@@ -1,8 +1,11 @@
 import type { DatabaseHandle } from "../db.js";
+import { chatGptPlanSchemaSql, migrateChatGptPlanSchema } from "./siwc/schema.js";
 import {
   AGENT_STORE_MINIMUM_READER_VERSION,
   AGENT_STORE_SCHEMA_VERSION,
   AgentStoreVersionError,
+  agentStoreVersionTableSql,
+  assertAgentStoreVersionSupported,
   assertCurrentSchemaShape,
   forgetVerifiedAgentStoreShape,
   requireColumns,
@@ -19,15 +22,6 @@ export {
   AgentStoreVersionError,
   assertAgentStoreReadable,
 } from "./schema-shape.js";
-
-const agentStoreVersionSql = `
-CREATE TABLE IF NOT EXISTS agent_store_schema (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
-  minimum_reader_version INTEGER NOT NULL CHECK (minimum_reader_version >= 1),
-  updated_at TEXT NOT NULL
-);
-`;
 
 const agentSourceEventsTableSql = `
 CREATE TABLE IF NOT EXISTS agent_source_events (
@@ -104,7 +98,7 @@ CREATE TABLE IF NOT EXISTS agent_rag_pages (
 
 /** The complete current Agent-owned schema for a new database. */
 export const agentStoreSchemaSql = `
-${agentStoreVersionSql}
+${agentStoreVersionTableSql}
 
 CREATE TABLE IF NOT EXISTS agent_account_lifecycle (
   account_id TEXT PRIMARY KEY,
@@ -294,7 +288,7 @@ CREATE TABLE IF NOT EXISTS agent_provider_configurations (
   updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS agent_mcp_servers (
+${chatGptPlanSchemaSql}CREATE TABLE IF NOT EXISTS agent_mcp_servers (
   server_id TEXT PRIMARY KEY,
   encrypted_configuration TEXT NOT NULL,
   crypto_version INTEGER NOT NULL CHECK (crypto_version >= 1),
@@ -603,7 +597,7 @@ function migrateAgentStoreV6ToV7(db: DatabaseHandle): void {
 export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISOString()): void {
   forgetVerifiedAgentStoreShape(db);
   db.transaction(() => {
-    db.exec(agentStoreVersionSql);
+    db.exec(agentStoreVersionTableSql);
     const row = versionRow(db);
     if (!row) {
       const tables = existingAgentTables(db);
@@ -618,11 +612,10 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       assertCurrentSchemaShape(db);
       return;
     }
-    if (row.minimum_reader_version > AGENT_STORE_SCHEMA_VERSION || row.schema_version > AGENT_STORE_SCHEMA_VERSION) {
-      throw new AgentStoreVersionError("The Agent store requires a newer Nami Mail Runtime.");
-    }
-    if (row.schema_version < 1) {
-      throw new AgentStoreVersionError("The Agent store has an invalid schema version.");
+    assertAgentStoreVersionSupported(row);
+    if (row.schema_version > AGENT_STORE_SCHEMA_VERSION) {
+      assertCurrentSchemaShape(db);
+      return;
     }
     if (row.schema_version === 1) {
       migrateAgentStoreV1ToV2(db, now);
@@ -636,6 +629,8 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       migrateAgentStoreV5ToV6(db);
     } else if (row.schema_version === 6) {
       migrateAgentStoreV6ToV7(db);
+    } else if (row.schema_version === 7 || row.schema_version === 8) {
+      migrateChatGptPlanSchema(db, row.schema_version);
     } else if (row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
       throw new AgentStoreVersionError("The Agent store schema is not supported by this Runtime.");
     }

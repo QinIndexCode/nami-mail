@@ -5,9 +5,11 @@ import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
+import { applyAgentStoreSchema } from "../src/agent/schema.js";
+import { AGENT_STORE_MINIMUM_READER_VERSION, AGENT_STORE_SCHEMA_VERSION } from "../src/agent/schema-shape.js";
 import { PortableBackupService } from "../src/portable-backup.js";
-import { RESTORE_LEGACY_MARKER, openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
-import { encodeBackup, type BackupFrame } from "../src/portable-backup-format.js";
+import { RESTORE_LEGACY_MARKER, assertRestorableAgentStore, openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
+import { decodeBackup, encodeBackup, type BackupFrame } from "../src/portable-backup-format.js";
 import { seedRecoveryFixture } from "./helpers/recovery-fixture.js";
 import { createContact, listContacts } from "../src/contacts.js";
 import { createCalendarEvent, listCalendarEvents } from "../src/calendar.js";
@@ -216,5 +218,43 @@ describe("portable application backup", () => {
       await expect(f.target.preview(Readable.from([await collect(encodeBackup(frames(), password))]), password)).rejects.toThrow();
     }
     expect(fs.existsSync(path.join(f.directory, "escape"))).toBe(false);
+  });
+
+  it("records the Agent store version in metadata and re-validates it", async () => {
+    const f = fixture();
+    applyAgentStoreSchema(f.db);
+    const archive = await collect(f.source.export(password));
+    const frames: BackupFrame[] = [];
+    for await (const frame of decodeBackup(Readable.from([archive]), password)) frames.push(frame);
+    expect(frames[0]).toMatchObject({
+      type: "metadata",
+      value: {
+        agentStore: {
+          schemaVersion: AGENT_STORE_SCHEMA_VERSION,
+          minimumReaderVersion: AGENT_STORE_MINIMUM_READER_VERSION,
+        },
+      },
+    });
+    await expect(f.target.preview(Readable.from([archive]), password)).resolves.toMatchObject({ files: 1 });
+  });
+
+  it("refuses a backup whose Agent store requires a newer runtime", () => {
+    const db = openDatabase(":memory:");
+    applyAgentStoreSchema(db);
+    expect(assertRestorableAgentStore(db)).toEqual({
+      schema_version: AGENT_STORE_SCHEMA_VERSION,
+      minimum_reader_version: AGENT_STORE_MINIMUM_READER_VERSION,
+    });
+    db.prepare("UPDATE agent_store_schema SET minimum_reader_version = ? WHERE id = 1")
+      .run(AGENT_STORE_SCHEMA_VERSION + 1);
+    expect(() => assertRestorableAgentStore(db)).toThrow(/newer Nami Mail Runtime/u);
+    db.close();
+  });
+
+  it("refuses Agent tables without a version row", () => {
+    const db = openDatabase(":memory:");
+    db.exec("CREATE TABLE agent_memory_records (record_id TEXT PRIMARY KEY)");
+    expect(() => assertRestorableAgentStore(db)).toThrow(/no schema version/u);
+    db.close();
   });
 });

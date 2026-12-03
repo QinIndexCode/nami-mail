@@ -9,6 +9,7 @@ import { AgentMailChangeBridge } from "./agent/mail-change-bridge.js";
 import { SqliteMailApplicationService } from "./agent/sqlite-mail-application-service.js";
 import { EncryptedAgentMemoryStore } from "./agent/memory.js";
 import { registerAgentRoutes } from "./routes/agent.js";
+import { registerChatGptPlanRoutes } from "./routes/chatgpt-plan.js";
 import { registerAccountRoutes } from "./routes/accounts.js";
 import { registerTranslationRoutes } from "./routes/translation.js";
 import { registerCalendarRoutes } from "./routes/calendar.js";
@@ -605,6 +606,7 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   app.get("/api/health", async () => ({ ok: true, service: "nami-mail", time: new Date().toISOString() }));
 
   registerAgentRoutes(app, { context, agentService, memoryStore });
+  registerChatGptPlanRoutes(app, { context });
   registerAccountRoutes(app, { context, log: app.log });
 
   registerFilterRuleRoutes(app, { context, log: app.log });
