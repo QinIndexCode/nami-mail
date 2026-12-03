@@ -13,7 +13,7 @@ export const SIWC_HOST_ID_STATE_KEY = "ext_agent_host_id";
 
 const CREDENTIAL_RECORD_TYPE = "agent-chatgpt-credential";
 
-export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required";
+export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required" | "disconnecting";
 
 /**
  * Why a stored row cannot be used by this build. The id is still reported so
@@ -45,6 +45,8 @@ export type ChatGptPlanCredentialSummary = {
   updatedAt: string;
   lastRefreshedAt: string | null;
   backgroundAutoReplyConsentAt: string | null;
+  /** Set when the user asked to disconnect and remote revocation is still pending. */
+  disconnectRequestedAt: string | null;
   lastError: { code: string; message: string; at: string } | null;
 };
 
@@ -78,6 +80,7 @@ export type ChatGptPlanCredentialPayload = {
   lastRefreshedAt: string | null;
   reauthRequired: boolean;
   backgroundAutoReplyConsentAt: string | null;
+  disconnectRequestedAt: string | null;
   lastError: { code: string; message: string; at: string } | null;
 };
 
@@ -98,12 +101,15 @@ export type CreateChatGptPlanCredentialInput = {
 
 export type UpdateChatGptPlanCredentialTokensInput = {
   accessToken: string;
-  refreshToken: string | null;
-  idToken: string | null;
+  /** Omitted or null keeps the stored refresh token; a new one replaces it. */
+  refreshToken?: string | null;
+  /** Omitted or null keeps the stored id token; a new one replaces it. */
+  idToken?: string | null;
   tokenType: string;
   expiresAt: string;
   earliestRefreshAt: string | null;
-  scopes: string[];
+  /** An empty list keeps the stored scopes. */
+  scopes?: string[];
 };
 
 export class ChatGptPlanCredentialError extends Error {
@@ -124,6 +130,7 @@ function requireTimestamp(value: string, name: string): string {
 }
 
 function statusFor(payload: ChatGptPlanCredentialPayload, now: number): ChatGptPlanCredentialStatus {
+  if (payload.disconnectRequestedAt) return "disconnecting";
   if (payload.reauthRequired) return "reauth_required";
   const expiresAt = Date.parse(payload.expiresAt);
   // Refresh before expiry, never at the edge: five minutes is the same window
@@ -146,6 +153,7 @@ function summaryOf(payload: ChatGptPlanCredentialPayload, now: number): ChatGptP
     updatedAt: payload.updatedAt,
     lastRefreshedAt: payload.lastRefreshedAt,
     backgroundAutoReplyConsentAt: payload.backgroundAutoReplyConsentAt,
+    disconnectRequestedAt: payload.disconnectRequestedAt,
     lastError: payload.lastError ? { ...payload.lastError } : null,
   };
 }
@@ -180,7 +188,11 @@ function parseCredentialPayloadV1(value: Record<string, unknown>, id: string): C
   ) {
     throw new ChatGptPlanCredentialError("credential_corrupt", "ChatGPT credential has an invalid payload.");
   }
-  return payload as ChatGptPlanCredentialPayload;
+  return {
+    ...payload,
+    // Rows written before disconnect support have no such field.
+    disconnectRequestedAt: typeof payload.disconnectRequestedAt === "string" ? payload.disconnectRequestedAt : null,
+  } as ChatGptPlanCredentialPayload;
 }
 
 /**
@@ -269,6 +281,7 @@ export class ChatGptPlanCredentialStore {
       lastRefreshedAt: timestamp,
       reauthRequired: false,
       backgroundAutoReplyConsentAt: null,
+      disconnectRequestedAt: null,
       lastError: null,
     };
     this.write(payload);
@@ -278,16 +291,63 @@ export class ChatGptPlanCredentialStore {
   updateTokens(id: string, input: UpdateChatGptPlanCredentialTokensInput): ChatGptPlanCredentialSummary {
     const payload = this.requirePayload(id);
     payload.accessToken = input.accessToken;
-    payload.refreshToken = input.refreshToken;
-    payload.idToken = input.idToken;
+    // A token endpoint may omit refresh_token or id_token when it has nothing
+    // new to issue. Those are not removals: keep the stored value so the
+    // credential stays refreshable and re-authenticable.
+    if (typeof input.refreshToken === "string" && input.refreshToken.length > 0) {
+      payload.refreshToken = input.refreshToken;
+    }
+    if (typeof input.idToken === "string" && input.idToken.length > 0) {
+      payload.idToken = input.idToken;
+    }
     payload.tokenType = input.tokenType;
     payload.expiresAt = requireTimestamp(input.expiresAt, "expiresAt");
     payload.earliestRefreshAt = input.earliestRefreshAt ? requireTimestamp(input.earliestRefreshAt, "earliestRefreshAt") : null;
-    payload.scopes = [...input.scopes];
+    if (input.scopes && input.scopes.length > 0) payload.scopes = [...input.scopes];
     payload.reauthRequired = false;
     payload.lastError = null;
+    // A successful authorization supersedes a pending disconnect for the same
+    // account: the user has chosen to keep using it.
+    payload.disconnectRequestedAt = null;
     payload.lastRefreshedAt = this.now().toISOString();
     payload.updatedAt = payload.lastRefreshedAt;
+    this.write(payload);
+    return summaryOf(payload, this.now().getTime());
+  }
+
+  /**
+   * Records a failure that may succeed on retry. Tokens, expiry and the
+   * reauthentication flag are deliberately untouched: a transient network
+   * error must not force the user through the browser again.
+   */
+  recordRetryableFailure(id: string, code: string, message: string): ChatGptPlanCredentialSummary {
+    const payload = this.requirePayload(id);
+    const at = this.now().toISOString();
+    payload.lastError = { code, message, at };
+    payload.updatedAt = at;
+    this.write(payload);
+    return summaryOf(payload, this.now().getTime());
+  }
+
+  /**
+   * First phase of disconnect: stop using the credential locally before the
+   * remote revocation is attempted. Tokens are retained so revocation can be
+   * retried after a failure.
+   */
+  markDisconnecting(id: string): ChatGptPlanCredentialSummary {
+    const payload = this.requirePayload(id);
+    const at = this.now().toISOString();
+    payload.disconnectRequestedAt = payload.disconnectRequestedAt ?? at;
+    payload.updatedAt = at;
+    this.write(payload);
+    return summaryOf(payload, this.now().getTime());
+  }
+
+  markRevocationFailed(id: string, code: string, message: string): ChatGptPlanCredentialSummary {
+    const payload = this.requirePayload(id);
+    const at = this.now().toISOString();
+    payload.lastError = { code, message, at };
+    payload.updatedAt = at;
     this.write(payload);
     return summaryOf(payload, this.now().getTime());
   }
@@ -317,6 +377,47 @@ export class ChatGptPlanCredentialStore {
       DELETE FROM agent_provider_credentials WHERE credential_id = ? AND provider_kind = ?
     `).run(id, CHATGPT_PLAN_PROVIDER_KIND);
     return result.changes > 0;
+  }
+
+  /**
+   * The same ChatGPT account on the same client registration is one credential,
+   * regardless of which sign-in flow reached it. This is the dedupe key used by
+   * reconnect and by a second first-time sign-in.
+   */
+  findByBinding(issuer: string, subject: string, clientId: string): ChatGptPlanCredentialSummary | undefined {
+    const rows = this.db.prepare(`
+      SELECT credential_id, provider_kind, encrypted_payload, crypto_version
+      FROM agent_provider_credentials
+      WHERE provider_kind = ?
+      ORDER BY updated_at DESC, credential_id ASC
+    `).all(CHATGPT_PLAN_PROVIDER_KIND) as CredentialRow[];
+    for (const row of rows) {
+      const inspected = this.inspectRow(row);
+      if (
+        inspected.status === "ready"
+        && !inspected.payload.disconnectRequestedAt
+        && inspected.payload.issuer === issuer
+        && inspected.payload.subject === subject
+        && inspected.payload.clientId === clientId
+      ) {
+        return summaryOf(inspected.payload, this.now().getTime());
+      }
+    }
+    return undefined;
+  }
+
+  /** Deletes a row this build cannot read. Healthy rows must use disconnect. */
+  deleteQuarantined(id: string): boolean {
+    const row = this.db.prepare(`
+      SELECT credential_id, provider_kind, encrypted_payload, crypto_version
+      FROM agent_provider_credentials
+      WHERE credential_id = ? AND provider_kind = ?
+    `).get(id, CHATGPT_PLAN_PROVIDER_KIND) as CredentialRow | undefined;
+    if (!row) return false;
+    if (this.inspectRow(row).status === "ready") {
+      throw new ChatGptPlanCredentialError("credential_invalid", "Only unreadable credentials can be deleted this way.");
+    }
+    return this.delete(id);
   }
 
   /**

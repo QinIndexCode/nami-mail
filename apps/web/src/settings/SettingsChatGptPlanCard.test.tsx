@@ -20,6 +20,7 @@ const credential: ChatGptPlanCredentialSummary = {
   updatedAt: "2026-12-01T10:00:00.000Z",
   lastRefreshedAt: "2026-12-01T10:00:00.000Z",
   backgroundAutoReplyConsentAt: null,
+  disconnectRequestedAt: null,
   lastError: null,
 };
 
@@ -30,6 +31,7 @@ vi.mock("../api", () => ({
     chatGptPlanAttempt: vi.fn(),
     setChatGptPlanConsent: vi.fn(),
     disconnectChatGptPlan: vi.fn(),
+    deleteQuarantinedChatGptPlan: vi.fn(),
   },
 }));
 
@@ -46,12 +48,13 @@ let root: Root | null = null;
 beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
-  mockApi.chatGptPlanCredentials.mockResolvedValue({ items: [credential] });
+  mockApi.chatGptPlanCredentials.mockResolvedValue({ items: [credential], quarantined: [] });
   mockApi.setChatGptPlanConsent.mockResolvedValue({
     ok: true,
     item: { ...credential, backgroundAutoReplyConsentAt: "2026-12-01T10:05:00.000Z" },
   });
   mockApi.disconnectChatGptPlan.mockResolvedValue({ ok: true, revokedRemote: true });
+  mockApi.deleteQuarantinedChatGptPlan.mockResolvedValue({ ok: true });
 });
 
 afterEach(() => {
@@ -109,6 +112,40 @@ describe("SettingsChatGptPlanCard", () => {
 
     expect(mockApi.disconnectChatGptPlan).toHaveBeenCalledWith("cred-1");
     expect(container.textContent).toContain("尚未连接 ChatGPT 账户。");
+  });
+
+  it("keeps a credential visible when remote revocation is still pending", async () => {
+    mockApi.disconnectChatGptPlan.mockResolvedValueOnce({ ok: true, revokedRemote: false });
+    mockApi.chatGptPlanCredentials.mockResolvedValue({
+      items: [{ ...credential, status: "disconnecting", disconnectRequestedAt: "2026-12-01T10:00:00.000Z" }],
+      quarantined: [],
+    });
+    await render();
+    await act(async () => {
+      buttonWithText("断开连接").click();
+    });
+    await flush();
+
+    expect(container.textContent).toContain("远端撤销失败");
+    expect(container.textContent).toContain("user@example.com");
+  });
+
+  it("lists and deletes a quarantined record", async () => {
+    mockApi.chatGptPlanCredentials.mockResolvedValue({
+      items: [],
+      quarantined: [{ id: "quarantined-row", reason: "unreadable", version: null }],
+    });
+    await render();
+    expect(container.textContent).toContain("quarantined-row");
+    expect(container.textContent).toContain("无法读取的账户记录");
+
+    await act(async () => {
+      buttonWithText("删除记录").click();
+    });
+    await flush();
+
+    expect(mockApi.deleteQuarantinedChatGptPlan).toHaveBeenCalledWith("quarantined-row");
+    expect(container.textContent).not.toContain("quarantined-row");
   });
 
   it("shows a load error without breaking the rest of the card", async () => {

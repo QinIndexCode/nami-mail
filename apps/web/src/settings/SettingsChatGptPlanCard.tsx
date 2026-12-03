@@ -11,7 +11,7 @@ import {
 import { api } from "../api";
 import { desktopBridge } from "../desktop";
 import type { Translate } from "../i18n";
-import type { ChatGptPlanCredentialSummary } from "../agentTypes";
+import type { ChatGptPlanCredentialQuarantine, ChatGptPlanCredentialSummary } from "../agentTypes";
 
 type Props = {
   t: Translate;
@@ -27,10 +27,12 @@ function statusKey(item: ChatGptPlanCredentialSummary): string {
 
 export default function SettingsChatGptPlanCard({ t }: Props) {
   const [items, setItems] = useState<ChatGptPlanCredentialSummary[]>([]);
+  const [quarantined, setQuarantined] = useState<ChatGptPlanCredentialQuarantine[]>([]);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [consentPendingId, setConsentPendingId] = useState<string | null>(null);
   const [disconnectPendingId, setDisconnectPendingId] = useState<string | null>(null);
+  const [quarantinePendingId, setQuarantinePendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const popupRef = useRef<Window | null>(null);
   const mountedRef = useRef(true);
@@ -48,6 +50,7 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
       const result = await api.chatGptPlanCredentials();
       if (!mountedRef.current) return;
       setItems(result.items);
+      setQuarantined(result.quarantined ?? []);
       setError(null);
     } catch (loadError) {
       if (!mountedRef.current) return;
@@ -147,14 +150,37 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
     setDisconnectPendingId(item.id);
     setError(null);
     try {
-      await api.disconnectChatGptPlan(item.id);
+      const result = await api.disconnectChatGptPlan(item.id);
       if (!mountedRef.current) return;
-      setItems((current) => current.filter((entry) => entry.id !== item.id));
+      if (result.revokedRemote) {
+        setItems((current) => current.filter((entry) => entry.id !== item.id));
+      } else {
+        // The local row is already unusable; remote revocation can be retried
+        // from the same button after a network failure.
+        await load();
+        if (!mountedRef.current) return;
+        setError((current) => current ?? t("agent.chatgptPlan.errors.revokePending"));
+      }
     } catch (disconnectError) {
       if (!mountedRef.current) return;
       setError(disconnectError instanceof Error ? disconnectError.message : t("agent.chatgptPlan.errors.disconnect"));
     } finally {
       if (mountedRef.current) setDisconnectPendingId(null);
+    }
+  }, [load, t]);
+
+  const deleteQuarantined = useCallback(async (entry: ChatGptPlanCredentialQuarantine) => {
+    setQuarantinePendingId(entry.id);
+    setError(null);
+    try {
+      await api.deleteQuarantinedChatGptPlan(entry.id);
+      if (!mountedRef.current) return;
+      setQuarantined((current) => current.filter((item) => item.id !== entry.id));
+    } catch (deleteError) {
+      if (!mountedRef.current) return;
+      setError(deleteError instanceof Error ? deleteError.message : t("agent.chatgptPlan.errors.deleteQuarantined"));
+    } finally {
+      if (mountedRef.current) setQuarantinePendingId(null);
     }
   }, [t]);
 
@@ -181,7 +207,7 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
         </div>
       </div>
 
-      {loading && items.length === 0 && (
+      {loading && items.length === 0 && quarantined.length === 0 && (
         <p className="settings-empty" role="status">
           <LoaderCircle className="spin" size={14} aria-hidden="true" />
           {t("agent.chatgptPlan.loading")}
@@ -260,6 +286,35 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
           </div>
         );
       })}
+
+      {quarantined.length > 0 && (
+        <div data-chatgpt-plan-quarantine>
+          <p className="settings-empty" role="status">{t("agent.chatgptPlan.quarantine.title")}</p>
+          <p className="settings-empty">{t("agent.chatgptPlan.quarantine.description")}</p>
+          {quarantined.map((entry) => {
+            const deleteBusy = quarantinePendingId === entry.id;
+            return (
+              <div key={entry.id} className="setting-row" data-chatgpt-plan-quarantined={entry.id}>
+                <div>
+                  <strong>{entry.id}</strong>
+                  <span>{t(`agent.chatgptPlan.quarantine.reason.${entry.reason}`)}</span>
+                </div>
+                <div className="settings-row-actions">
+                  <button
+                    className="secondary-button danger-button"
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => void deleteQuarantined(entry)}
+                  >
+                    {deleteBusy ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}
+                    {t("agent.chatgptPlan.quarantine.delete")}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="settings-inline-actions">
         <button

@@ -31,9 +31,11 @@ export type SiwcOAuthErrorCode =
   | "authorization_denied"
   | "token_exchange_failed"
   | "identity_invalid"
+  | "identity_mismatch"
   | "plan_not_granted"
   | "credential_not_found"
   | "no_refresh_token"
+  | "reauth_required"
   | "refresh_failed";
 
 export class SiwcOAuthError extends Error {
@@ -126,6 +128,42 @@ function hasPlanScope(scopes: readonly string[]): boolean {
   return scopes.includes(SIWC_REQUIRED_SCOPE);
 }
 
+/**
+ * OAuth error codes that mean the stored grant is gone: retrying cannot help
+ * and the user must authorize this account again. Everything else — network
+ * failures, timeouts, 5xx responses — is treated as retryable.
+ */
+const REAUTHORIZATION_ERROR_CODES = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "invalid_token",
+  "unauthorized_client",
+  "consent_required",
+  "login_required",
+]);
+
+function oauthErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const direct = (error as { error?: unknown }).error;
+  if (typeof direct === "string") return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === "object") {
+    const nested = (cause as { error?: unknown }).error;
+    if (typeof nested === "string") return nested;
+  }
+  return undefined;
+}
+
+function requiresReauthorization(error: unknown): boolean {
+  const code = oauthErrorCode(error);
+  if (code && REAUTHORIZATION_ERROR_CODES.has(code)) return true;
+  if (!error || typeof error !== "object") return false;
+  // A 401/403 from the token endpoint is a rejected grant, not a transient
+  // outage; treating it as retryable would keep an unusable token forever.
+  const status = (error as { status?: unknown }).status;
+  return status === 401 || status === 403;
+}
+
 export function buildSiwcAuthorizationUrl(input: {
   clientId: string;
   redirectUri: string;
@@ -164,6 +202,7 @@ export function buildSiwcAuthorizationUrl(input: {
 export class ChatGptPlanOAuthService {
   private readonly attempts = new Map<string, Attempt>();
   private readonly attemptsByState = new Map<string, Attempt>();
+  private readonly refreshesInFlight = new Map<string, Promise<ChatGptPlanCredentialSummary>>();
 
   constructor(
     private readonly store: ChatGptPlanCredentialStore,
@@ -296,9 +335,30 @@ export class ChatGptPlanOAuthService {
       throw new SiwcOAuthError("plan_not_granted", "This ChatGPT account did not grant plan usage to Nami Mail.");
     }
 
+    let credentialId: string | null;
+    if (attempt.credentialId) {
+      const existing = this.store.get(attempt.credentialId);
+      if (!existing) {
+        this.fail(attempt, "credential_not_found", "The ChatGPT credential being reconnected no longer exists.");
+        throw new SiwcOAuthError("credential_not_found", "The ChatGPT credential being reconnected no longer exists.");
+      }
+      // Reconnect must land on the same account. Otherwise a user who signs in
+      // with a different ChatGPT account would silently rewrite the old row.
+      if (existing.issuer !== exchanged.issuer || existing.subject !== exchanged.subject) {
+        const message = "The authorized ChatGPT account does not match the credential being reconnected.";
+        this.fail(attempt, "identity_mismatch", message);
+        throw new SiwcOAuthError("identity_mismatch", message);
+      }
+      credentialId = existing.id;
+    } else {
+      // The same account on the same client registration is one credential,
+      // even when it arrives through a fresh sign-in.
+      credentialId = this.store.findByBinding(exchanged.issuer, exchanged.subject, issuedClientId)?.id ?? null;
+    }
+
     try {
-      const credential = attempt.credentialId
-        ? this.store.updateTokens(attempt.credentialId, {
+      const credential = credentialId
+        ? this.store.updateTokens(credentialId, {
           accessToken: exchanged.accessToken,
           refreshToken: exchanged.refreshToken,
           idToken: exchanged.idToken,
@@ -330,8 +390,48 @@ export class ChatGptPlanOAuthService {
     }
   }
 
+  /**
+   * Refreshes one credential at most once at a time. Concurrent callers share
+   * the same request; a second network round trip would race the stored token
+   * rotation and could invalidate the credential.
+   */
   async refresh(credentialId: string): Promise<ChatGptPlanCredentialSummary> {
+    const pending = this.refreshesInFlight.get(credentialId);
+    if (pending) return pending;
+    const operation = this.performRefresh(credentialId);
+    this.refreshesInFlight.set(credentialId, operation);
+    try {
+      return await operation;
+    } finally {
+      this.refreshesInFlight.delete(credentialId);
+    }
+  }
+
+  /**
+   * Earliest instant at which a refresh should be attempted. The server's
+   * earliest_refresh_at is a floor; otherwise refresh five minutes before the
+   * access token expires.
+   */
+  refreshDueAt(credential: Pick<ChatGptPlanCredentialSummary, "expiresAt" | "earliestRefreshAt">): number {
+    const expiresAt = Date.parse(credential.expiresAt);
+    const beforeExpiry = Number.isFinite(expiresAt) ? expiresAt - 5 * 60_000 : 0;
+    const earliest = credential.earliestRefreshAt ? Date.parse(credential.earliestRefreshAt) : Number.NEGATIVE_INFINITY;
+    return Math.max(beforeExpiry, Number.isFinite(earliest) ? earliest : Number.NEGATIVE_INFINITY);
+  }
+
+  /** Scheduler entry point: skips credentials that are not due yet. */
+  async refreshIfDue(credentialId: string): Promise<ChatGptPlanCredentialSummary | undefined> {
     const credential = this.requireCredential(credentialId);
+    if (credential.status === "reauth_required" || credential.status === "disconnecting") return undefined;
+    if (this.now().getTime() < this.refreshDueAt(credential)) return undefined;
+    return this.refresh(credentialId);
+  }
+
+  private async performRefresh(credentialId: string): Promise<ChatGptPlanCredentialSummary> {
+    const credential = this.requireCredential(credentialId);
+    if (credential.status === "disconnecting") {
+      throw new SiwcOAuthError("reauth_required", "The ChatGPT credential is being disconnected.", false);
+    }
     if (!credential.refreshToken) {
       this.store.markReauthRequired(credentialId, "no_refresh_token", "The ChatGPT credential has no refresh token.");
       throw new SiwcOAuthError("no_refresh_token", "The ChatGPT credential has no refresh token.");
@@ -345,7 +445,13 @@ export class ChatGptPlanOAuthService {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "The ChatGPT token refresh failed.";
-      this.store.markReauthRequired(credentialId, "refresh_failed", message);
+      if (requiresReauthorization(error)) {
+        this.store.markReauthRequired(credentialId, "reauth_required", message);
+        throw new SiwcOAuthError("reauth_required", message, false);
+      }
+      // Keep the tokens: a transient failure must not force the user through
+      // the browser again. The error is visible and the next tick retries.
+      this.store.recordRetryableFailure(credentialId, "refresh_failed", message);
       throw new SiwcOAuthError("refresh_failed", message, true);
     }
     if (refreshed.scopes.length > 0 && !hasPlanScope(refreshed.scopes)) {
@@ -359,24 +465,38 @@ export class ChatGptPlanOAuthService {
       tokenType: refreshed.tokenType,
       expiresAt: refreshed.expiresAt,
       earliestRefreshAt: refreshed.earliestRefreshAt,
-      scopes: refreshed.scopes.length > 0 ? refreshed.scopes : credential.scopes,
+      scopes: refreshed.scopes,
     });
   }
 
-  async disconnect(credentialId: string): Promise<{ revokedRemote: boolean }> {
+  /**
+   * Two-phase disconnect. The local row is marked unusable before the network
+   * call; if revocation fails, the row stays marked so the operation can be
+   * retried and the UI can report `revokedRemote: false`.
+   */
+  async disconnect(credentialId: string): Promise<{ revokedRemote: boolean; item?: ChatGptPlanCredentialSummary }> {
     const credential = this.store.get(credentialId);
     if (!credential) throw new SiwcOAuthError("credential_not_found", "The ChatGPT credential was not found.");
-    let revokedRemote = false;
-    if (credential.refreshToken) {
-      try {
-        await this.transport.revoke({ clientId: credential.clientId, refreshToken: credential.refreshToken });
-        revokedRemote = true;
-      } catch {
-        // Local removal must still succeed when revocation cannot be confirmed.
-      }
+    if (!credential.refreshToken) {
+      // Nothing exists remotely that this installation could revoke.
+      this.store.delete(credentialId);
+      return { revokedRemote: true };
     }
-    this.store.delete(credentialId);
-    return { revokedRemote };
+    this.store.markDisconnecting(credentialId);
+    try {
+      await this.transport.revoke({ clientId: credential.clientId, refreshToken: credential.refreshToken });
+      this.store.delete(credentialId);
+      return { revokedRemote: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The remote ChatGPT token revocation failed.";
+      const item = this.store.markRevocationFailed(credentialId, "revoke_failed", message);
+      return { revokedRemote: false, item };
+    }
+  }
+
+  /** Deletes a row this build cannot read; healthy credentials use disconnect. */
+  deleteQuarantined(credentialId: string): boolean {
+    return this.store.deleteQuarantined(credentialId);
   }
 
   private requireCredential(credentialId: string): ChatGptPlanCredentialSecret {

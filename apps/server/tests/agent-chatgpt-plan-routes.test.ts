@@ -56,7 +56,7 @@ function createApp() {
     service,
     publicBaseUrl: "http://127.0.0.1:3210",
   });
-  return { app, service };
+  return { app, service, db };
 }
 
 describe("ChatGPT plan routes", () => {
@@ -118,5 +118,36 @@ describe("ChatGPT plan routes", () => {
     const response = await app.inject({ method: "GET", url: "/auth/callback?state=unknown&code=code" });
     expect(response.statusCode).toBe(400);
     expect(response.body).toContain("connection failed");
+  });
+
+  it("lists and deletes unreadable credentials while refusing healthy ones", async () => {
+    const { app, db } = createApp();
+    apps.push(app);
+
+    const started = await app.inject({ method: "POST", url: "/api/agent/chatgpt-plan/connect/start", payload: {} });
+    const state = new URL((started.json() as { authorizationUrl: string }).authorizationUrl).searchParams.get("state")!;
+    await app.inject({ method: "GET", url: `/auth/callback?state=${encodeURIComponent(state)}&code=code-1&client_id=oaiapp_issued` });
+    const healthy = (await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json() as { items: Array<{ id: string }> };
+
+    db.prepare(`
+      INSERT INTO agent_provider_credentials (
+        credential_id, provider_kind, encrypted_payload, crypto_version, created_at, updated_at
+      ) VALUES ('quarantined-row', 'openai-chatgpt-plan', 'not-decryptable', 2, ?, ?)
+    `).run(NOW.toISOString(), NOW.toISOString());
+
+    const listed = (await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json() as {
+      items: Array<{ id: string }>;
+      quarantined: Array<{ id: string; reason: string }>;
+    };
+    expect(listed.items.map((item) => item.id)).toEqual([healthy.items[0]!.id]);
+    expect(listed.quarantined).toEqual([{ id: "quarantined-row", reason: "unsupported_crypto_version", version: null }]);
+
+    const refused = await app.inject({ method: "DELETE", url: `/api/agent/chatgpt-plan/credentials/${healthy.items[0]!.id}` });
+    expect(refused.statusCode).toBe(400);
+
+    const deleted = await app.inject({ method: "DELETE", url: "/api/agent/chatgpt-plan/credentials/quarantined-row" });
+    expect(deleted.json()).toEqual({ ok: true });
+    const after = (await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" })).json() as { quarantined: unknown[] };
+    expect(after.quarantined).toEqual([]);
   });
 });

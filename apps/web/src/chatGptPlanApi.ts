@@ -31,8 +31,12 @@ export function createChatGptPlanApi(request: RequestFn) {
         body: JSON.stringify({ enabled }),
       }),
     disconnectChatGptPlan: (credentialId: string) =>
-      request<{ ok: true; revokedRemote: boolean }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}/disconnect`, {
+      request<{ ok: true; revokedRemote: boolean; item?: ChatGptPlanCredentialSummary }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}/disconnect`, {
         method: "POST",
+      }),
+    deleteQuarantinedChatGptPlan: (credentialId: string) =>
+      request<{ ok: true }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}`, {
+        method: "DELETE",
       }),
   };
 }

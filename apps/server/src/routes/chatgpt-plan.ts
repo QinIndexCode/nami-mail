@@ -73,7 +73,7 @@ function sendOAuthError(reply: { code: (statusCode: number) => { send: (body: un
   if (error instanceof SiwcOAuthError) {
     const status = error.code === "credential_not_found"
       ? 404
-      : error.code === "token_exchange_failed" || error.code === "identity_invalid" || error.code === "plan_not_granted" || error.code === "no_refresh_token" || error.code === "refresh_failed"
+      : error.code === "token_exchange_failed" || error.code === "identity_invalid" || error.code === "identity_mismatch" || error.code === "plan_not_granted" || error.code === "no_refresh_token" || error.code === "reauth_required" || error.code === "refresh_failed"
         ? 422
         : 400;
     return reply.code(status).send({
@@ -179,6 +179,23 @@ export function registerChatGptPlanRoutes(app: FastifyInstance, deps: ChatGptPla
     try {
       const result = await service.disconnect(params.data.id);
       return { ok: true, ...result };
+    } catch (error) {
+      return sendOAuthError(reply, error);
+    }
+  });
+
+  // Only rows this build cannot read (for example, written by a newer build)
+  // may be deleted here; a usable credential goes through disconnect.
+  app.delete("/api/agent/chatgpt-plan/credentials/:id", async (request, reply) => {
+    const params = credentialParamsSchema.safeParse(request.params);
+    if (!params.success) {
+      return reply.code(400).send({ ok: false, code: ROUTE_ERROR_CODES.invalid_argument, message: "Invalid credential id." });
+    }
+    try {
+      if (!service.deleteQuarantined(params.data.id)) {
+        return reply.code(404).send({ ok: false, code: ROUTE_ERROR_CODES.not_found, message: "The ChatGPT credential was not found." });
+      }
+      return { ok: true };
     } catch (error) {
       return sendOAuthError(reply, error);
     }

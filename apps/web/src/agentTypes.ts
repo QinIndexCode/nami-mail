@@ -38,7 +38,7 @@ export type AgentProviderInput = {
   modalities?: ModelInputModalities;
 };
 
-export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required";
+export type ChatGptPlanCredentialStatus = "ready" | "expiring" | "reauth_required" | "disconnecting";
 
 /** Non-secret ChatGPT plan account returned by the local service. */
 export type ChatGptPlanCredentialSummary = {
@@ -55,11 +55,21 @@ export type ChatGptPlanCredentialSummary = {
   updatedAt: string;
   lastRefreshedAt: string | null;
   backgroundAutoReplyConsentAt: string | null;
+  /** Set while a requested disconnect is waiting for remote revocation. */
+  disconnectRequestedAt: string | null;
   lastError: { code: string; message: string; at: string } | null;
+};
+
+/** A row stored by another build that this build can see but not use. */
+export type ChatGptPlanCredentialQuarantine = {
+  id: string;
+  reason: "unsupported_version" | "unsupported_crypto_version" | "unreadable";
+  version: number | null;
 };
 
 export type ChatGptPlanCredentialList = {
   items: ChatGptPlanCredentialSummary[];
+  quarantined: ChatGptPlanCredentialQuarantine[];
 };
 
 export type ChatGptPlanConnectStart = {

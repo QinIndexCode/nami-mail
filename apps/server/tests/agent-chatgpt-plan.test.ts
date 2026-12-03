@@ -259,3 +259,162 @@ describe("ChatGptPlanOAuthService", () => {
     expect(service.list()).toEqual([]);
   });
 });
+
+describe("ChatGptPlanOAuthService lifecycle", () => {
+  function createService(overrides: Partial<SiwcOAuthTransport> = {}) {
+    const { store } = createStore();
+    const transport = fakeTransport(overrides);
+    const service = new ChatGptPlanOAuthService(store, transport, () => NOW);
+    return { store, transport, service };
+  }
+
+  function createCredential(store: ChatGptPlanCredentialStore, overrides: { expiresAt?: string; earliestRefreshAt?: string | null } = {}) {
+    return store.create({
+      email: "user@example.com",
+      subject: "user-subject",
+      issuer: "https://auth.openai.com",
+      clientId: SIWC_DYNAMIC_CLIENT_ID,
+      hostId: "urn:uuid:host",
+      scopes: ["openid", SIWC_REQUIRED_SCOPE],
+      accessToken: "old-access",
+      refreshToken: "old-refresh",
+      idToken: "old-id",
+      tokenType: "Bearer",
+      expiresAt: overrides.expiresAt ?? new Date(NOW.getTime() + 60 * 60_000).toISOString(),
+      earliestRefreshAt: overrides.earliestRefreshAt ?? null,
+    });
+  }
+
+  it("keeps stored refresh and id tokens when the token endpoint omits them", async () => {
+    const { store, service } = createService({
+      refresh: vi.fn(async () => tokenResult({ refreshToken: null, idToken: null, scopes: [] })),
+    });
+    const created = createCredential(store);
+
+    await service.refresh(created.id);
+
+    const stored = store.get(created.id)!;
+    expect(stored.refreshToken).toBe("old-refresh");
+    expect(stored.idToken).toBe("old-id");
+    expect(stored.scopes).toEqual(["openid", SIWC_REQUIRED_SCOPE]);
+  });
+
+  it("shares one refresh request between concurrent callers", async () => {
+    let release!: () => void;
+    const refresh = vi.fn(() => new Promise<ReturnType<typeof tokenResult>>((resolve) => {
+      release = () => resolve(tokenResult());
+    }));
+    const { store, service } = createService({ refresh });
+    const created = createCredential(store);
+
+    const first = service.refresh(created.id);
+    const second = service.refresh(created.id);
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    release();
+    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps tokens usable after a transient refresh failure", async () => {
+    const { store, service } = createService({
+      refresh: vi.fn(async () => { throw new TypeError("fetch failed"); }),
+    });
+    const created = createCredential(store);
+
+    await expect(service.refresh(created.id)).rejects.toMatchObject({ code: "refresh_failed", retryable: true });
+
+    const stored = store.get(created.id)!;
+    expect(stored.accessToken).toBe("old-access");
+    expect(stored.refreshToken).toBe("old-refresh");
+    expect(stored.status).toBe("ready");
+    expect(stored.lastError).toMatchObject({ code: "refresh_failed" });
+    expect(stored.earliestRefreshAt).toBeNull();
+  });
+
+  it("requires reauthorization when the token endpoint rejects the grant", async () => {
+    const { store, service } = createService({
+      refresh: vi.fn(async () => {
+        throw Object.assign(new Error("invalid_grant"), { error: "invalid_grant", status: 400 });
+      }),
+    });
+    const created = createCredential(store);
+
+    await expect(service.refresh(created.id)).rejects.toMatchObject({ code: "reauth_required", retryable: false });
+
+    const stored = store.get(created.id)!;
+    expect(stored.status).toBe("reauth_required");
+    expect(stored.accessToken).toBe("");
+    expect(stored.refreshToken).toBeNull();
+  });
+
+  it("schedules refresh at earliestRefreshAt rather than at expiry alone", async () => {
+    let current = NOW;
+    const { store } = createStore();
+    const refresh = vi.fn(async () => tokenResult());
+    const service = new ChatGptPlanOAuthService(store, fakeTransport({ refresh }), () => current);
+    const created = createCredential(store, {
+      expiresAt: new Date(NOW.getTime() + 10 * 60_000).toISOString(),
+      earliestRefreshAt: new Date(NOW.getTime() + 30 * 60_000).toISOString(),
+    });
+
+    await expect(service.refreshIfDue(created.id)).resolves.toBeUndefined();
+    expect(refresh).not.toHaveBeenCalled();
+
+    current = new Date(NOW.getTime() + 31 * 60_000);
+    await expect(service.refreshIfDue(created.id)).resolves.toMatchObject({ id: created.id });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects reconnecting to a different ChatGPT account", async () => {
+    const exchangeCode = vi.fn(async () => exchangeResult());
+    const { store, service } = createService({ exchangeCode });
+    const started = service.start({ redirectUri: "http://127.0.0.1:3210/auth/callback" });
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const completed = await service.complete(`http://127.0.0.1:3210/auth/callback?state=${state}&code=code-1&client_id=oaiapp_issued`);
+
+    const reconnect = service.start({ redirectUri: "http://127.0.0.1:3210/auth/callback", credentialId: completed.credentialId });
+    const reconnectState = new URL(reconnect.authorizationUrl).searchParams.get("state")!;
+    exchangeCode.mockResolvedValueOnce(exchangeResult({ subject: "other-subject" }));
+    await expect(service.complete(`http://127.0.0.1:3210/auth/callback?state=${reconnectState}&code=code-2`))
+      .rejects.toMatchObject({ code: "identity_mismatch" });
+
+    expect(service.getAttempt(reconnect.attemptId)).toMatchObject({ status: "failed", code: "identity_mismatch" });
+    expect(store.get(completed.credentialId)?.subject).toBe("user-subject");
+    expect(service.list()).toHaveLength(1);
+  });
+
+  it("deduplicates a fresh sign-in for the same issuer, subject and client", async () => {
+    const { service } = createService();
+    const first = service.start({ redirectUri: "http://127.0.0.1:3210/auth/callback" });
+    const firstState = new URL(first.authorizationUrl).searchParams.get("state")!;
+    const one = await service.complete(`http://127.0.0.1:3210/auth/callback?state=${firstState}&code=code-1&client_id=oaiapp_issued`);
+
+    const second = service.start({ redirectUri: "http://127.0.0.1:3210/auth/callback" });
+    const secondState = new URL(second.authorizationUrl).searchParams.get("state")!;
+    const two = await service.complete(`http://127.0.0.1:3210/auth/callback?state=${secondState}&code=code-2&client_id=oaiapp_issued`);
+
+    expect(two.credentialId).toBe(one.credentialId);
+    expect(service.list()).toHaveLength(1);
+  });
+
+  it("keeps the local row disabled when remote revocation fails, then retries", async () => {
+    const revoke = vi.fn()
+      .mockRejectedValueOnce(new TypeError("network down"))
+      .mockResolvedValueOnce(undefined);
+    const { store, service } = createService({ revoke });
+    const created = createCredential(store);
+
+    const failed = await service.disconnect(created.id);
+    expect(failed).toMatchObject({
+      revokedRemote: false,
+      item: { id: created.id, status: "disconnecting", lastError: { code: "revoke_failed" } },
+    });
+    const retained = store.get(created.id)!;
+    expect(retained.refreshToken).toBe("old-refresh");
+    expect(retained.disconnectRequestedAt).toBe(NOW_ISO);
+
+    await expect(service.disconnect(created.id)).resolves.toEqual({ revokedRemote: true });
+    expect(store.get(created.id)).toBeUndefined();
+  });
+});
