@@ -54,19 +54,27 @@ test.describe("Nami Mail demo smoke", () => {
   });
 
   test("settings opens, theme switches, and closes via Escape", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
     await bootDemo(page);
+    const root = page.locator("html");
+    await expect(root).toHaveAttribute("data-theme", "light");
 
-    await page.locator(".icon-rail button[aria-label='设置']").click();
-    await expect(page.locator(".settings-modal")).toBeVisible();
+    const settingsButton = page.locator(".icon-rail").getByRole("button", { name: "设置", exact: true });
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await settingsButton.click();
+    await expect(settings).toBeVisible();
 
     await page.locator("#settings-nav-appearance").click();
 
-    const darkOption = page.getByRole("button", { name: "深色 适合低光环境" });
+    const theme = settings.getByRole("group", { name: "主题", exact: true });
+    const darkOption = theme.getByRole("button", { name: "深色", exact: true });
     await darkOption.click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(darkOption).toHaveAttribute("aria-pressed", "true");
+    await expect(root).toHaveAttribute("data-theme", "dark");
 
     await page.keyboard.press("Escape");
-    await expect(page.locator(".settings-modal")).not.toBeVisible({ timeout: 5_000 });
+    await expect(settings).not.toBeVisible({ timeout: 5_000 });
+    await expect(settingsButton).toBeFocused();
   });
 
   test("compose sends a demo message and shows a toast", async ({ page }) => {
