@@ -140,6 +140,8 @@ export type TaskRow = {
   created_at: number;
   updated_at: number;
   completed_at: number | null;
+  /** Flags settlement receipt. NULL predates per-flag reconciliation, 0 is owed. */
+  flags_reconciled: number | null;
 };
 
 /** One materialized selection row of a batch task. */

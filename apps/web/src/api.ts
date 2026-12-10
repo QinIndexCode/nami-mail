@@ -11,6 +11,7 @@ import {
   type BinaryRequestOptions,
 } from "./apiTransport";
 import { recordApiTiming } from "./perfTelemetry";
+import { createChatGptPlanApi } from "./chatGptPlanApi";
 import { autoReplyConfigFromWire } from "./types";
 import type {
   AgentBootstrap,
@@ -387,6 +388,7 @@ function autoReplyConfigFromSettings(settings: AppSettings): AppSettings {
 }
 
 export const api = {
+  ...createChatGptPlanApi(request),
   accounts: () => request<Account[]>("/api/accounts"),
   providers: () => request<ProviderInfo[]>("/api/providers"),
   // Scoped like the list query; omitting it keeps the whole-mailbox reading.

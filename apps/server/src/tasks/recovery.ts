@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { messagePayloadForRow, type MessageStorageRow } from "../message-storage.js";
 import { messageFlagNames, type MessageFlagsPatch } from "../message-flags.js";
-import { acceptFlagsTask, type FlagsTaskDeps } from "./kinds/flags.js";
+import { acceptFlagsTaskInTransaction, type FlagsTaskDeps } from "./kinds/flags.js";
 import { acceptMoveTask, type MoveTaskDestination } from "./kinds/move.js";
 import { openTaskPayload, taskRow, type TaskHandle } from "./store.js";
 import type { TaskItemRow } from "./types.js";
@@ -80,11 +80,13 @@ export function retryTaskItems(deps: FlagsTaskDeps, id: string, ids: readonly st
     const payload = openTaskPayload<unknown>(deps.masterKey, task);
     if (task.kind === "flags") {
       const value = flagsPayload.parse(payload);
+      const frozenEntries = new Map("entries" in value ? value.entries.map((entry) => [entry.id, entry]) : []);
+      const groups = new Map<string, { patch: MessageFlagsPatch; ids: string[] }>();
       for (const messageId of eligible) {
         let patch: MessageFlagsPatch;
         if ("patch" in value) patch = value.patch;
         else {
-          const entry = value.entries.find((item) => item.id === messageId);
+          const entry = frozenEntries.get(messageId);
           if (!entry) continue;
           patch = {};
           for (const [property, flag] of Object.entries(messageFlagNames)) {
@@ -92,9 +94,19 @@ export function retryTaskItems(deps: FlagsTaskDeps, id: string, ids: readonly st
             if (entry.remove.includes(flag)) patch[property as keyof MessageFlagsPatch] = false;
           }
         }
-        const accepted = acceptFlagsTask(deps, { messageIds: [messageId], patch, retryUnchanged: true });
+        const key = JSON.stringify(patch);
+        const group = groups.get(key) ?? { patch, ids: [] };
+        group.ids.push(messageId);
+        groups.set(key, group);
+      }
+      const recordAttempt = deps.db.prepare("INSERT INTO task_recovery_attempts VALUES(?,?)");
+      for (const { patch, ids: messageIds } of groups.values()) {
+        const accepted = acceptFlagsTaskInTransaction(deps, { messageIds, patch, retryUnchanged: true });
         handles.push(...accepted.handles);
-        if (accepted.handles.length) { deps.db.prepare("INSERT INTO task_recovery_attempts VALUES(?,?)").run(id, messageId); retried++; }
+        for (const messageId of accepted.changedIds) {
+          recordAttempt.run(id, messageId);
+          retried += 1;
+        }
       }
     } else if (task.kind === "move") {
       const accepted = acceptMoveTask(deps, { messageIds: [...eligible], destination: movePayload.parse(payload) as MoveTaskDestination });

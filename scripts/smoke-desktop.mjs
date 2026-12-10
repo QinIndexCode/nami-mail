@@ -362,6 +362,7 @@ try {
   assert.equal(rendererAfterSingleInstance.desktopSingleInstance?.restored, true, "A second launch must restore the existing Nami Mail window.");
   assert.equal(rendererAfterSingleInstance.desktopSingleInstance?.serviceUrl, primaryServiceUrl, "A second launch must reuse the primary local service.");
   desktopSmokeReport.desktopSingleInstance = rendererAfterSingleInstance.desktopSingleInstance;
+  assert.equal(renderer.desktopStartupCanGoBack, false, "Browser Back at startup must stay on the app and never restore the splash.");
   assert.equal(renderer.desktopWindowBar, true, "The desktop renderer must draw the app-owned window bar.");
   assert.equal(renderer.desktopWindowBarBlend?.isTransparent, true, "The window bar must be fully transparent so it blends into the surface and never draws an opaque strip.");
   assert.equal(renderer.desktopWindowBarBlend?.hasBottomSeparator, false, "The window bar must not be framed as a standalone strip by a bottom border.");

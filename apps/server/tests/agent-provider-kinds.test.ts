@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentService } from "../src/agent-service.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
-import { encryptRootAgentRecord } from "../src/agent/store-crypto.js";
+import { decryptRootAgentRecord, encryptRootAgentRecord } from "../src/agent/store-crypto.js";
 import { providerKindSupported, providerRolesForKind } from "../src/agent/provider-service.js";
+import { ChatGptPlanCredentialStore } from "../src/agent/siwc/credential-store.js";
+import { ChatGptPlanOAuthService, SIWC_ISSUER, SIWC_RESOURCE, SIWC_SCOPES } from "../src/agent/siwc/oauth.js";
 
 /**
  * Rows written by a newer build (unknown kinds) and decision-only kinds must
@@ -75,6 +77,7 @@ describe("agent provider kinds: read-lenient, write-strict", () => {
     expect(providerRolesForKind("openai-compatible")).toEqual(["chat"]);
     expect(providerRolesForKind("ollama")).toEqual(["chat"]);
     expect(providerRolesForKind("system-one")).toEqual(["decision"]);
+    expect(providerRolesForKind("chatgpt-plan")).toEqual(["interactive-chat"]);
     expect(providerRolesForKind("brand-new-transport")).toEqual([]);
     // system-one became writable in P1; a genuinely unknown kind stays unsupported.
     expect(providerKindSupported("system-one")).toBe(true);
@@ -120,6 +123,61 @@ describe("agent provider kinds: read-lenient, write-strict", () => {
 
       service.deleteProvider("provider-future");
       expect(service.providerList().items.map((item) => item.id)).toEqual([known.id]);
+    } finally {
+      await service.close();
+      db.close();
+    }
+  });
+
+  it("quarantines a provider payload version this build does not know", async () => {
+    const { db, masterKey, service } = createTestService();
+    try {
+      const known = service.createProvider({
+        label: "Local Ollama",
+        kind: "ollama",
+        endpoint: "http://127.0.0.1:11434/v1",
+        model: "llama3.2",
+        timeoutMs: 30_000,
+        allowCloudMailContent: false,
+      });
+      insertRawConfiguration(
+        db,
+        masterKey,
+        { ...rawConfiguration("provider-future-version", "openai-compatible"), version: 2 },
+        "provider-future-version",
+      );
+
+      const list = service.providerList();
+      expect(list.items.map((item) => item.id)).toEqual([known.id]);
+      expect(list.quarantined).toEqual([
+        { id: "provider-future-version", reason: "unsupported_version", version: 2 },
+      ]);
+
+      service.deleteProvider("provider-future-version");
+      expect(service.providerList().quarantined).toEqual([]);
+    } finally {
+      await service.close();
+      db.close();
+    }
+  });
+
+  it.each([
+    { version: 2, kind: "openai-compatible" },
+    { version: 1, kind: "future-chat-transport" },
+  ])("preserves the saved default for unreadable model version $version, kind $kind", async ({ version, kind }) => {
+    const { db, masterKey, service } = createTestService();
+    try {
+      const id = "provider-future";
+      insertRawConfiguration(db, masterKey, { ...rawConfiguration(id, kind), version }, id);
+      insertDefaultPointer(db, masterKey, id);
+
+      expect(service.providerList().defaultProviderId).toBeNull();
+      const pointerId = "agent-provider-default";
+      const encrypted = db.prepare(`
+        SELECT encrypted_configuration FROM agent_provider_configurations WHERE provider_id = ?
+      `).pluck().get(pointerId) as string;
+      const stored = JSON.parse(decryptRootAgentRecord(masterKey, pointerId, pointerId, encrypted));
+      expect(stored.defaultProviderId).toBe(id);
     } finally {
       await service.close();
       db.close();
@@ -182,4 +240,83 @@ describe("agent provider kinds: read-lenient, write-strict", () => {
       db.close();
     }
   });
+});
+
+it("binds manual chat to the selected ChatGPT account without exposing it as a default or background model", async () => {
+  const db = openDatabase(":memory:");
+  const masterKey = randomBytes(32);
+  applyAgentStoreSchema(db, timestamp);
+  db.prepare(`
+    INSERT INTO accounts (id, email, provider, provider_name, encrypted_password,
+      imap_host, imap_port, imap_secure, smtp_host, smtp_port, smtp_secure, username_mode, status, created_at)
+    VALUES ('account-1', 'inbox@example.test', 'custom', 'Fixture', 'encrypted',
+      'imap.example.test', 993, 1, 'smtp.example.test', 465, 1, 'email', 'connected', ?)
+  `).run(timestamp);
+  const lifecycle = new AccountLifecycleStore(db, masterKey);
+  const clock = () => new Date(timestamp);
+  const credentials = new ChatGptPlanCredentialStore(db, masterKey, clock);
+  const noNetwork = async (): Promise<never> => { throw new Error("Unexpected OAuth network call"); };
+  const oauth = new ChatGptPlanOAuthService(credentials, { exchangeCode: noNetwork, refresh: noNetwork, revoke: noNetwork }, clock);
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response([
+    'data: {"type":"response.output_text.delta","delta":"Hello"}\n\n',
+    'data: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+  ].join(""), { headers: { "content-type": "text/event-stream" } }));
+  const service = new AgentService({
+    db, masterKey, lifecycle, sourceEvents: new AgentSourceEventOutbox(db, masterKey, lifecycle),
+    chatGptPlanOAuth: oauth, chatGptPlanFetch: fetchImpl,
+  });
+  const seed = (subject: string, accessToken: string) => credentials.create({
+    email: `${subject}@example.test`, subject, issuer: SIWC_ISSUER, clientId: "client", hostId: "host",
+    scopes: [...SIWC_SCOPES], accessToken, refreshToken: "synthetic-refresh", idToken: null, tokenType: "Bearer",
+    expiresAt: new Date(clock().getTime() + 3_600_000).toISOString(), earliestRefreshAt: null,
+  });
+  try {
+    seed("first", "unselected-fixture");
+    const selected = seed("second", "selected-fixture");
+    const config = {
+      label: "Signed-in preview", kind: "chatgpt-plan" as const, endpoint: SIWC_RESOURCE,
+      model: "signed-in-model", timeoutMs: 30_000, allowCloudMailContent: true, credentialId: selected.id,
+    };
+    const provider = service.createProvider(config);
+    expect(provider).toMatchObject({ credentialId: selected.id, configured: true, apiKeyConfigured: false, roles: ["interactive-chat"] });
+    expect(service.providerList().defaultProviderId).toBeNull();
+    expect(() => service.updateProvider(provider.id, { ...config, makeDefault: true })).toThrow(/默认模型/);
+    expect(() => service.createProvider({ ...config, credentialId: "missing-credential" })).toThrow(/不存在/);
+    expect(() => service.updateProvider(provider.id, { ...config, endpoint: "https://other.example.test/v1" })).toThrow(/固定服务地址/);
+    expect(() => service.updateProvider(provider.id, { ...config, apiKey: "ordinary-key" })).toThrow(/已连接账户/);
+
+    const send = async (mode: "agent" | "chat") => {
+      const conversation = service.createConversation({
+        providerId: provider.id,
+        title: "Preview",
+        scope: { mode: "selected_account", accountIds: ["account-1"], messageIds: [] },
+      });
+      for await (const _event of service.streamMessage(conversation.id, {
+        content: "Hello", providerId: provider.id, mode, scope: conversation.scope,
+      })) {
+        // Drain the stream to persist the assistant turn.
+      }
+      return service.getConversation(conversation.id).messages.at(-1);
+    };
+    expect(await send("agent")).toMatchObject({ state: "error", error: { code: "PERMISSION_DENIED" } });
+    credentials.setBackgroundConsent(selected.id, true);
+    await expect(service.translateWithProvider(provider.id, "Fixture", "en-US")).rejects.toThrow(/manual chat only/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    expect(await send("chat")).toMatchObject({ state: "complete", content: "Hello" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe(`${SIWC_RESOURCE}/responses`);
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer selected-fixture");
+    expect(JSON.stringify(service.providerList())).not.toContain("selected-fixture");
+
+    credentials.delete(selected.id);
+    expect(service.providerList().items.find((item) => item.id === provider.id)?.configured).toBe(false);
+    expect(await send("chat")).toMatchObject({ state: "error", error: { code: "PROVIDER_AUTH_FAILED" } });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  } finally {
+    await service.close();
+    masterKey.fill(0);
+    db.close();
+  }
 });

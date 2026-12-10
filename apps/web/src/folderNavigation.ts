@@ -1,4 +1,21 @@
+import { useEffect, useState } from "react";
 import type { MessageListView } from "./mailListState";
+
+const SIDEBAR_LOADING_DELAY_MS = 250;
+
+/** Skip the spinner on short loads and clear it as soon as the list is ready. */
+export function useSidebarLoading(loading: boolean): boolean {
+  const [delayElapsed, setDelayElapsed] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setDelayElapsed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setDelayElapsed(true), SIDEBAR_LOADING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
+  return loading && delayElapsed;
+}
 
 /**
  * The three pieces of state that decide which list the shell is showing. They

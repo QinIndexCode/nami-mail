@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { decryptTextEnvelope, deriveEncryptionKey, encryptTextEnvelope } from "../src/crypto.js";
 import { openDatabase } from "../src/db.js";
 import { TranslationConfigurationStore } from "../src/translation-configuration.js";
 
@@ -148,6 +149,86 @@ describe("translation configuration storage", () => {
         source: "local",
       });
     } finally {
+      masterKey.fill(0);
+      db.close();
+    }
+  });
+
+  it("keeps environment credentials available to the chain without persisting them with preferences", async () => {
+    const db = openDatabase(":memory:");
+    const masterKey = Buffer.alloc(32, 3);
+    const endpoint = "https://environment.example.test/translate";
+    const environment = { endpoint, apiKey: ENVIRONMENT_KEY, timeoutMs: 15_000 };
+    const customFetch = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      translatedText: "Translated with environment credentials.",
+    }));
+    vi.stubGlobal("fetch", customFetch);
+    try {
+      const store = new TranslationConfigurationStore(db, masterKey, environment);
+      const preferences = { primary: "custom", backup: "mymemory" } as const;
+      expect(store.update(preferences)).toMatchObject({
+        ...preferences, source: "environment", endpoint, apiKeyConfigured: true, timeoutMs: 15_000,
+      });
+
+      const { translation_configuration: envelope } = db.prepare(
+        "SELECT translation_configuration FROM app_settings WHERE id = 1",
+      ).get() as { translation_configuration: string };
+      const key = deriveEncryptionKey(masterKey, "translation-service-configuration/v1");
+      try {
+        const payload = decryptTextEnvelope(envelope, key, "nami-mail:translation-service-configuration:v1");
+        expect(JSON.parse(payload)).toEqual(preferences);
+      } finally {
+        key.fill(0);
+      }
+
+      const reloaded = new TranslationConfigurationStore(db, masterKey, environment);
+      expect(reloaded.summary()).toMatchObject({ ...preferences, source: "environment", apiKeyConfigured: true });
+      await expect(reloaded.createChain().translate("Hello!", "zh-CN")).resolves.toMatchObject({
+        translatedText: "Translated with environment credentials.",
+      });
+      expect(customFetch).toHaveBeenCalledTimes(1);
+      expect(String(customFetch.mock.calls[0]?.[0])).toBe(endpoint);
+      expect(JSON.parse(String(customFetch.mock.calls[0]?.[1]?.body))).toMatchObject({ api_key: ENVIRONMENT_KEY });
+
+      const withoutEnvironment = new TranslationConfigurationStore(db, masterKey);
+      expect(withoutEnvironment.summary()).toMatchObject({
+        primary: "google", backup: "mymemory", source: "none", enabled: false, apiKeyConfigured: false,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      masterKey.fill(0);
+      db.close();
+    }
+  });
+
+  it("normalizes old encrypted provider selections and preserves the usable order on removal", () => {
+    const db = openDatabase(":memory:");
+    const masterKey = Buffer.alloc(32, 11);
+    const store = new TranslationConfigurationStore(db, masterKey);
+    const endpoint = "https://translate.example.test/translate";
+    const key = deriveEncryptionKey(masterKey, "translation-service-configuration/v1");
+    try {
+      store.summary();
+      const writeLegacyConfiguration = (preferences: object) => {
+        const payload = JSON.stringify({ endpoint, apiKey: SAVED_KEY, timeoutMs: 25_000, ...preferences });
+        const envelope = encryptTextEnvelope(payload, key, "nami-mail:translation-service-configuration:v1");
+        db.prepare(`
+          UPDATE app_settings SET translation_configuration = ?, translation_configuration_version = 1 WHERE id = 1
+        `).run(envelope);
+      };
+      writeLegacyConfiguration({});
+      expect(store.summary()).toMatchObject({ primary: "google", backup: "mymemory", apiKeyConfigured: true });
+      writeLegacyConfiguration({ primary: "mymemory", backup: "mymemory" });
+      expect(store.summary()).toMatchObject({ primary: "mymemory", backup: "google" });
+      writeLegacyConfiguration({ primary: "custom", backup: "google" });
+      expect(store.clear()).toMatchObject({
+        primary: "mymemory", backup: "google", enabled: false, endpoint: "", source: "none", apiKeyConfigured: false,
+      });
+      expect(new TranslationConfigurationStore(db, masterKey).summary()).toMatchObject({
+        primary: "mymemory", backup: "google",
+      });
+    } finally {
+      key.fill(0);
       masterKey.fill(0);
       db.close();
     }

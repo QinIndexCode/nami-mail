@@ -169,14 +169,14 @@ font-size:12px;
 overflow:hidden
 }
 /* Center the folder icon's span instead of inheriting its text baseline. */
-.folder-list .folder-nav-icon
+.folder-list .folder-nav-icon,.account-tree-folders .folder-nav-icon
 {
 align-items:center;
 justify-content:center;
 display:flex;
 overflow:visible
 }
-.nav-section em,.folder-list em
+.nav-section em,.folder-list em,.account-tree-folders em
 {
 min-width:18px;
 color:var(--text-faint);
@@ -184,14 +184,17 @@ text-align:right;
 font-size:10px;
 font-style:normal
 }
-/* Crossfade count/spinner in one fixed slot so labels never shift during loads. */
+/* Both layers occupy the same end-aligned cell, including a zero-count row. */
 .sidebar-end
 {
-position:relative;
-align-items:center;
-justify-content:flex-end;
+place-items:center end;
 min-width:18px;
-display:inline-flex
+min-height:13px;
+display:grid
+}
+.sidebar-end>*
+{
+grid-area:1 / 1
 }
 .sidebar-end em
 {
@@ -199,14 +202,12 @@ transition:opacity .18s ease
 }
 .sidebar-end.loading em
 {
-opacity:0
+opacity:0;
+pointer-events:none
 }
 .sidebar-end .sidebar-spinner
 {
-position:absolute;
-right:0;
-top:50%;
-translate:0 -50%;
+display:flex;
 opacity:0;
 transform:scale(.4);
 transition:opacity .18s ease,transform .18s ease;
@@ -218,7 +219,7 @@ opacity:1;
 transform:scale(1)
 }
 /* Emphasize unread counts; otherwise show the folder's total. */
-.folder-list em.folder-unseen
+.folder-list em.folder-unseen,.account-tree-folders em.folder-unseen
 {
 color:var(--text);
 font-weight:700

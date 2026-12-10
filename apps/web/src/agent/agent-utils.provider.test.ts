@@ -4,6 +4,7 @@ import { configuredProviderId, resolveConversationProvider } from "./agent-utils
 const local = { id: "provider-local", configured: true };
 const cloud = { id: "provider-cloud", configured: true };
 const unconfigured = { id: "provider-off", configured: false };
+const preview = { id: "provider-plan", configured: true, roles: ["interactive-chat"] };
 
 describe("resolveConversationProvider", () => {
   it("prefers the recorded conversation provider when it exists and is configured", () => {
@@ -23,6 +24,12 @@ describe("resolveConversationProvider", () => {
   it("degrades to an empty id when nothing is usable", () => {
     expect(resolveConversationProvider("", [], null)).toBe("");
     expect(resolveConversationProvider("provider-off", [unconfigured], null)).toBe("provider-off");
+  });
+
+  it("restores an explicit manual model without choosing it as a fallback", () => {
+    expect(resolveConversationProvider(preview.id, [preview, local], local.id)).toBe(preview.id);
+    expect(configuredProviderId([preview, local], preview.id)).toBe(local.id);
+    expect(configuredProviderId([preview], null)).toBe("");
   });
 });
 

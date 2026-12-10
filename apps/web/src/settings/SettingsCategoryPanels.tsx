@@ -1,7 +1,6 @@
 import {
   Bell,
   Check,
-  CircleHelp,
   Clock3,
   Download,
   Laptop,
@@ -22,7 +21,7 @@ import {
   soundOptions,
   type PendingSettingsConfirmation,
 } from "./settings-utils";
-import { CloseBehaviorIcon, Switch } from "./SettingsUIComponents";
+import { CloseBehaviorIcon, SettingsFieldHelp, Switch } from "./SettingsUIComponents";
 import type { UpdatePresentation } from "../updatePresentation";
 
 type ApplySettings = (patch: AppSettingsPatch, successMessage: string | null) => Promise<AppSettings | undefined>;
@@ -50,7 +49,7 @@ export function SettingsLanguagePanel({
       </div>
       <label className="setting-select-row" htmlFor="interface-language">
         <span>
-          <strong>{t("language.label")}<span className="field-help-icon" data-tooltip={t("settings.language.applyImmediately")} aria-label={t("settings.language.applyImmediately")} tabIndex={0}><CircleHelp size={12} aria-hidden="true" /></span></strong>
+          <strong>{t("language.label")}<SettingsFieldHelp text={t("settings.language.applyImmediately")} /></strong>
         </span>
         <ThemedSelect
           id="interface-language"
@@ -92,33 +91,26 @@ export function SettingsNotificationsPanel({
         <div><span id="notification-settings">{t("settings.notifications.title")}</span></div>
       </div>
       <Switch
+        id="settings-desktop-notifications"
         checked={currentSettings.notificationsEnabled}
         disabled={controlsBusy}
         label={t("settings.notifications.desktop.label")}
         onChange={() => void applyOptimisticSettings({ notificationsEnabled: !currentSettings.notificationsEnabled }, null)}
       />
       <Switch
+        id="settings-notification-focus"
         checked={currentSettings.notifyWhenFocused}
         disabled={controlsBusy || !currentSettings.notificationsEnabled}
         label={t("settings.notifications.focused.label")}
         onChange={() => void applyOptimisticSettings({ notifyWhenFocused: !currentSettings.notifyWhenFocused }, null)}
       />
 
-      <div className={`setting-subheading${currentSettings.notificationsEnabled ? "" : " muted"}`}>
+      <h3 id="settings-notification-sound" className={`setting-subheading${currentSettings.notificationsEnabled ? "" : " muted"}`}>
         <span>
           {t("settings.sound.title")}
-          {!currentSettings.notificationsEnabled && (
-            <span
-              className="field-help-icon"
-              data-tooltip={t("settings.sound.enableNotificationsFirst")}
-              aria-label={t("settings.sound.enableNotificationsFirst")}
-              tabIndex={0}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
-          )}
+          {!currentSettings.notificationsEnabled && <SettingsFieldHelp text={t("settings.sound.enableNotificationsFirst")} />}
         </span>
-      </div>
+      </h3>
       <div className="settings-option-grid sound-option-grid" role="group" aria-label={t("settings.sound.groupLabel")}>
         {soundOptions.map((option) => (
           <button
@@ -135,15 +127,18 @@ export function SettingsNotificationsPanel({
             }}
           >
             {option.value === "none" ? <VolumeX size={16} /> : <Volume2 size={16} />}
-            <span><strong>{t(option.labelKey)}</strong><small>{t(option.detailKey)}</small></span>
+            <span><strong>{t(option.labelKey)}</strong></span>
             {currentSettings.notificationSound === option.value && <Check className="option-check" size={15} />}
           </button>
         ))}
       </div>
-      <div className="settings-inline-actions">
-        <button className="secondary-button" type="button" disabled={controlsBusy} onClick={() => void testNotification()}>
-          {busyAction === "notification-test" ? <LoaderCircle className="spin" size={15} /> : <Bell size={15} />}{t("settings.notifications.test")}
-        </button>
+      <div className="setting-row" id="settings-notification-test">
+        <div><strong>{t("settings.notifications.test.label")}</strong></div>
+        <div className="settings-row-actions">
+          <button className="secondary-button" type="button" disabled={controlsBusy} onClick={() => void testNotification()}>
+            {busyAction === "notification-test" ? <LoaderCircle className="spin" size={15} /> : <Bell size={15} />}{t("settings.notifications.test")}
+          </button>
+        </div>
       </div>
     </section>
   );
@@ -192,7 +187,23 @@ export function SettingsDesktopPanel({
         <Laptop size={16} />
         <div><span id="desktop-settings">{t("settings.desktop.title")}</span></div>
       </div>
-      <div className="settings-option-grid close-behavior-grid" role="group" aria-label={t("settings.closeBehavior.groupLabel")}>
+      <Switch
+        id="settings-desktop-startup"
+        checked={currentSettings.launchAtStartup}
+        disabled={controlsBusy}
+        label={t("settings.launchAtStartup.label")}
+        onChange={() => void applyOptimisticSettings({ launchAtStartup: !currentSettings.launchAtStartup }, null)}
+      />
+      <Switch
+        id="settings-desktop-shortcut"
+        checked={currentSettings.globalShortcutEnabled}
+        disabled={controlsBusy}
+        label={t("settings.shortcut.label")}
+        tooltip={t("settings.shortcut.description")}
+        onChange={() => void applyOptimisticSettings({ globalShortcutEnabled: !currentSettings.globalShortcutEnabled }, null)}
+      />
+      <h3 className="setting-subheading" id="settings-desktop-close"><span>{t("settings.closeBehavior.groupLabel")}</span></h3>
+      <div className="settings-option-grid close-behavior-grid" role="group" aria-labelledby="settings-desktop-close">
         {closeBehaviorOptions.map((option) => (
           <button
             key={option.value}
@@ -209,19 +220,7 @@ export function SettingsDesktopPanel({
           </button>
         ))}
       </div>
-      <Switch
-        checked={currentSettings.launchAtStartup}
-        disabled={controlsBusy}
-        label={t("settings.launchAtStartup.label")}
-        onChange={() => void applyOptimisticSettings({ launchAtStartup: !currentSettings.launchAtStartup }, null)}
-      />
-      <Switch
-        checked={currentSettings.globalShortcutEnabled}
-        disabled={controlsBusy}
-        label={t("settings.shortcut.label")}
-        tooltip={t("settings.shortcut.description")}
-        onChange={() => void applyOptimisticSettings({ globalShortcutEnabled: !currentSettings.globalShortcutEnabled }, null)}
-      />
+      <h3 className="setting-subheading" id="settings-desktop-updates"><span>{t("settings.update.title")}</span></h3>
       {updateStatus && updatePresentation && (
         <div className="setting-row update-setting-row">
           <div>
@@ -324,7 +323,7 @@ export function SettingsSyncPanel({
       </label>
       <label className="setting-select-row" htmlFor="sync-message-limit">
         <span>
-          <strong>{t("settings.sync.limit.label")}<span className="field-help-icon" data-tooltip={t("settings.sync.limit.description")} aria-label={t("settings.sync.limit.description")} tabIndex={0}><CircleHelp size={12} aria-hidden="true" /></span></strong>
+          <strong>{t("settings.sync.limit.label")}<SettingsFieldHelp text={t("settings.sync.limit.description")} /></strong>
         </span>
         <ThemedSelect
           id="sync-message-limit"
@@ -345,6 +344,7 @@ export function SettingsSyncPanel({
         <p className="settings-note" role="status">{t("settings.sync.limit.effectiveHint", { limit: currentSettings.effectiveSyncMessageLimit })}</p>
       )}
       <Switch
+        id="settings-sync-realtime"
         checked={currentSettings.realtimePushEnabled}
         disabled={controlsBusy}
         label={t("settings.sync.realtime.label")}

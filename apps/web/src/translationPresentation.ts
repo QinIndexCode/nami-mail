@@ -193,6 +193,13 @@ export function translationConfigurationErrorMessage(
   }
 }
 
+export function translationOrderErrorMessage(error: unknown, t: Translate): string {
+  if (translationErrorCode(error) === "translation_configuration_invalid") {
+    return t("settings.translation.orderInvalid");
+  }
+  return translationConfigurationErrorMessage(error, t, "settings.translation.saveOrderFailed");
+}
+
 /** Describes a safe configuration summary without exposing the API key. */
 export function translationConfigurationStatusMessage(configuration: TranslationConfiguration, t: Translate): string {
   if (configuration.configurationError === "unreadable") {

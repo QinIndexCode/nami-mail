@@ -13,12 +13,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { isSameMailboxSelection, shouldShowLoading, type MailboxSelection } from "./folderNavigation";
+import { isSameMailboxSelection, shouldShowLoading, useSidebarLoading, type MailboxSelection } from "./folderNavigation";
 import type { MessageListView } from "./mailListState";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** Mirrors App's SIDEBAR_LOADING_SPINNER_DELAY_MS. */
+/** Expected delay before a slow navigation shows its spinner. */
 const SIDEBAR_LOADING_SPINNER_DELAY_MS = 250;
 
 /** Lets a test swap in a load that stays pending, to hold a switch "in flight". */
@@ -51,7 +51,7 @@ function MailboxShell({ onLoad, gate }: { onLoad: () => void; gate: Gate }) {
   const [selectedFolder, setSelectedFolder] = useState("");
   const [view, setView] = useState<MessageListView>("inbox");
   const [loading, setLoading] = useState(true);
-  const [sidebarLoading, setSidebarLoading] = useState(false);
+  const sidebarLoading = useSidebarLoading(loading);
 
   // Live mirrors so the stable `handle` above reads current state.
   const live = useRef({ selectedAccount, selectedFolder, view, loading, sidebarLoading });
@@ -74,16 +74,6 @@ function MailboxShell({ onLoad, gate }: { onLoad: () => void; gate: Gate }) {
   }, [selectedAccount, selectedFolder, view]);
 
   useEffect(() => { void load(); }, [load]);
-
-  // Mirrors App's sidebar spinner grace period: faster loads show no spinner.
-  useEffect(() => {
-    if (!loading) {
-      setSidebarLoading(false);
-      return undefined;
-    }
-    const timer = window.setTimeout(() => setSidebarLoading(true), SIDEBAR_LOADING_SPINNER_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [loading]);
 
   const chooseFolder = (path: string) => {
     // A click that lands on the list already loaded must be a no-op. The load

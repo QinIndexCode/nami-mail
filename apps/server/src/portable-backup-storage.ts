@@ -8,6 +8,12 @@ import { loadDatabaseConstructor } from "./native-sqlite.js";
 import { SCHEMA_VERSION, type DatabaseHandle } from "./db.js";
 import { markSubmissionUnknownDelivery } from "./outbox.js";
 import { BackupError } from "./portable-backup-format.js";
+import {
+  assertAgentStoreVersionSupported,
+  tableExists,
+  versionRow,
+  type AgentStoreVersionRow,
+} from "./agent/schema-shape.js";
 
 export const restoreIdSchema = z.uuid();
 /**
@@ -94,9 +100,41 @@ export function openBackupDatabase(filename: string, masterKey: Buffer, readonly
     return db;
   } catch (error) { db.close(); throw error; }
 }
+
+/**
+ * A backup is previewed and activated before the startup migration runs, so the
+ * Agent store's own version has to be checked here too. A file from an older
+ * build is fine (startup migrates it); a file that names a newer minimum reader
+ * would only fail after it had already been adopted.
+ */
+export function assertRestorableAgentStore(db: DatabaseHandle): AgentStoreVersionRow | undefined {
+  if (!tableExists(db, "agent_store_schema")) {
+    const hasAgentTables = Boolean(db.prepare(`
+      SELECT 1 FROM sqlite_master
+      WHERE type = 'table' AND name LIKE 'agent_%' AND name <> 'agent_store_schema'
+      LIMIT 1
+    `).get());
+    if (hasAgentTables) throw new BackupError("Backup Agent data has no schema version and cannot be restored safely.");
+    return undefined;
+  }
+  const row = versionRow(db);
+  if (!row) throw new BackupError("Backup Agent schema version is missing and cannot be restored safely.");
+  try {
+    assertAgentStoreVersionSupported(row);
+  } catch (error) {
+    throw new BackupError(error instanceof Error ? error.message : "Backup Agent schema is not supported by this build.");
+  }
+  return row;
+}
 export function pauseRestoredWork(db: DatabaseHandle, key: Buffer): void {
   db.transaction(() => {
-    const pending = db.prepare("SELECT id FROM outbound_submissions WHERE status IN ('pending','submitting')").all() as Array<{ id: string }>;
+    // Older versions marked individual attempts failed even when the send task
+    // still had retries left. The source may have delivered it after the snapshot.
+    const pending = db.prepare(`SELECT submission.id FROM outbound_submissions AS submission
+      WHERE submission.status IN ('pending', 'submitting') OR (submission.status = 'failed' AND EXISTS (
+        SELECT 1 FROM tasks AS task WHERE task.submission_id = submission.id
+          AND task.kind = 'send' AND task.status IN ('pending', 'running')
+      ))`).all() as Array<{ id: string }>;
     for (const row of pending) markSubmissionUnknownDelivery(db, key, row.id, "backup_restored", "Restored from a backup. Check the provider Sent folder before creating another send.");
     const now = Date.now();
     db.prepare("UPDATE tasks SET status='cancelled',completed_at=?,updated_at=?,error_code='backup_restored',error_message='Stopped after restoring a backup; review before repeating.' WHERE completed_at IS NULL").run(now, now);

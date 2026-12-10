@@ -1,4 +1,6 @@
 import type { DatabaseHandle } from "../db.js";
+import { openTaskPayload, taskItems } from "./store.js";
+import type { TaskRow } from "./types.js";
 
 /**
  * The settlement surface: what a task's terminal status obliges the app to put
@@ -282,6 +284,95 @@ export function recordFlagsPushOutcomes(
   db.transaction(() => {
     db.prepare("UPDATE task_items SET failed = 0 WHERE task_id = ? AND changed = 1").run(taskId);
     latchUndeliveredFlagsItems(db, taskId, droppedIds);
+  })();
+}
+
+type FlagDelta = { id: string; add: string[]; remove: string[] };
+
+function frozenFlagDeltas(payload: unknown): FlagDelta[] {
+  const entries = (payload as { entries?: unknown } | null | undefined)?.entries;
+  if (!Array.isArray(entries)) return [];
+  return entries.filter((entry): entry is FlagDelta =>
+    typeof entry?.id === "string" && Array.isArray(entry.add) && Array.isArray(entry.remove));
+}
+
+function applyFlagDelta(flags: Set<string>, delta: FlagDelta): void {
+  for (const flag of delta.add) flags.add(flag);
+  for (const flag of delta.remove) flags.delete(flag);
+}
+
+/** Keep the acknowledged flag baseline and the later local targets independent. */
+export function reconcileSettledFlagsTargets(db: DatabaseHandle, key: Buffer, task: TaskRow, payload: unknown): number {
+  return db.transaction(() => {
+    const state = db.prepare("SELECT flags_reconciled FROM tasks WHERE id = ?").pluck().get(task.id) as number | null | undefined;
+    if (state === 1 || state === undefined) return 0;
+    if (state === null) {
+      // A legacy terminal row may have been settled already. Reapplying its
+      // delta could overwrite the baseline of a newer push accepted since then.
+      const reverted = task.status === "completed" ? 0 : revertRefusedFlagsTargets(db, payload, task.id);
+      const cleared = clearConfirmedFlagsMarkers(db, frozenFlagsMessageIds(payload), task.id);
+      db.prepare("UPDATE tasks SET flags_reconciled = 1 WHERE id = ?").run(task.id);
+      return reverted + cleared;
+    }
+
+    const deltas = new Map(frozenFlagDeltas(payload).map((entry) => [entry.id, entry]));
+    const ids = [...deltas.keys()];
+    const failed = new Set(taskItems(db, task.id).filter((item) => item.failed === 1).map((item) => item.message_id));
+    const update = db.prepare(`UPDATE messages SET flags_json = ?, pending_flags_push = ?, pending_flags_base_json = ?
+      WHERE id = ? AND pending_flags_push = 1`);
+    let repaired = 0;
+    for (let offset = 0; offset < ids.length; offset += 1000) {
+      const chunk = ids.slice(offset, offset + 1000);
+      const parameters = chunk.map(() => "?").join(", ");
+      const rows = db.prepare(`SELECT id, flags_json, pending_flags_base_json FROM messages
+        WHERE pending_flags_push = 1 AND id IN (${parameters})`).all(...chunk) as Array<{
+          id: string; flags_json: string; pending_flags_base_json: string | null;
+        }>;
+      const laterTasks = db.prepare(`SELECT DISTINCT t.* FROM task_items AS i JOIN tasks AS t ON t.id = i.task_id
+        WHERE i.message_id IN (${parameters}) AND t.kind = 'flags' AND t.account_id = ? AND t.id != ?
+          AND t.status IN ('pending', 'running') ORDER BY t.created_at, t.rowid`)
+        .all(...chunk, task.account_id, task.id) as TaskRow[];
+      const laterDeltas = new Map<string, FlagDelta[]>();
+      const affected = new Set(rows.map((row) => row.id));
+      for (const later of laterTasks) {
+        let pendingDeltas: FlagDelta[];
+        try {
+          pendingDeltas = frozenFlagDeltas(openTaskPayload(key, later));
+        } catch {
+          // The scheduler will report the unreadable task. No delta from it
+          // can be added to the visible state in the meantime.
+          continue;
+        }
+        for (const delta of pendingDeltas) {
+          if (!affected.has(delta.id)) continue;
+          const changes = laterDeltas.get(delta.id) ?? [];
+          changes.push(delta);
+          laterDeltas.set(delta.id, changes);
+        }
+      }
+      for (const row of rows) {
+        const pending = laterDeltas.get(row.id) ?? [];
+        const marked = pending.length ? 1 : 0;
+        if (row.pending_flags_base_json === null) {
+          // Older writers did not always capture the confirmed baseline.
+          if (!marked) repaired += update.run(row.flags_json, 0, null, row.id).changes;
+          continue;
+        }
+        const confirmed = new Set<string>(JSON.parse(row.pending_flags_base_json));
+        if (task.status === "completed" && !failed.has(row.id)) applyFlagDelta(confirmed, deltas.get(row.id)!);
+        const target = new Set(confirmed);
+        for (const delta of pending) applyFlagDelta(target, delta);
+        const targetJson = JSON.stringify([...target]);
+        const baseJson = marked ? JSON.stringify([...confirmed]) : null;
+        if (!marked || targetJson !== row.flags_json || baseJson !== row.pending_flags_base_json) {
+          repaired += update.run(targetJson, marked, baseJson, row.id).changes;
+        }
+      }
+    }
+    // Record the completed write alongside its new baseline. Startup must not
+    // apply an old successful STORE to a later batch's already-synced baseline.
+    db.prepare("UPDATE tasks SET flags_reconciled = 1 WHERE id = ?").run(task.id);
+    return repaired;
   })();
 }
 

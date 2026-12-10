@@ -3,7 +3,6 @@ import { api } from "../api";
 import { isAgentProviderKind } from "../agentTypes";
 import type {
   AgentMcpServerSummary,
-  AgentProviderKind,
   AgentProviderList,
   AgentProviderSummary,
 } from "../agentTypes";
@@ -19,6 +18,7 @@ import {
   providerFormFor,
   providerHealthFeedback,
   providerInputFor,
+  type SettingsProviderKind,
   providerKindMetadataFor,
   providerListAfterSave,
   providerRequestFeedback,
@@ -74,7 +74,7 @@ export type ModelProvidersController = {
   startEdit: (provider: AgentProviderSummary) => void;
   cancelEdit: () => void;
   updateForm: <Key extends keyof ProviderForm>(key: Key, value: ProviderForm[Key]) => void;
-  updateKind: (kind: AgentProviderKind) => void;
+  updateKind: (kind: SettingsProviderKind) => void;
   toggleKeyVisible: () => void;
   save: () => Promise<void>;
   setDefault: (provider: AgentProviderSummary) => Promise<void>;
@@ -235,7 +235,7 @@ export function useModelProviders({
     setDeletePendingId(null);
   };
 
-  const updateKind = (kind: AgentProviderKind) => {
+  const updateKind = (kind: SettingsProviderKind) => {
     markDraft(true);
     setTouched(true);
     setForm((current) => ({
@@ -263,7 +263,7 @@ export function useModelProviders({
       setFeedback(null);
       try {
         const saved = selectedProvider
-          ? await api.updateAgentProvider(selectedProvider.id, providerInputFor(form))
+          ? await api.updateAgentProvider(selectedProvider.id, providerInputFor(form, selectedProvider))
           : await api.createAgentProvider(providerInputFor(form));
         // The key is write-only: drop it from the form so it never lingers in
         // component state after a successful save.

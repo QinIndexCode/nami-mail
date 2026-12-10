@@ -3,6 +3,21 @@ import { agentDesktopError, type AgentDesktopError } from "./contracts.mjs";
 export const agentHostServiceArgument = "--agent-host";
 export const agentHostServiceStartupFailureExitCode = 1;
 
+export function readAgentPairingRequestIds(argv: readonly string[]): string[] {
+  const requestIds = new Set<string>();
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--") break;
+    const value = token === "--agent-pair"
+      ? argv[index + 1]
+      : token?.startsWith("--agent-pair=")
+        ? token.slice("--agent-pair=".length)
+        : undefined;
+    if (value && /^[A-Za-z0-9_-]{16,160}$/.test(value)) requestIds.add(value);
+  }
+  return [...requestIds];
+}
+
 const windowsPipePathPattern = /^\\\\\.\\pipe\\[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const windowsSidPattern = /^S-1-(?:0|1|2|3|5|15|16|18)-(?:\d+-){1,14}\d+$/;
 

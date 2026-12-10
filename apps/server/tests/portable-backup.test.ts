@@ -3,18 +3,22 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
+import { applyAgentStoreSchema } from "../src/agent/schema.js";
+import { AGENT_STORE_MINIMUM_READER_VERSION, AGENT_STORE_SCHEMA_VERSION } from "../src/agent/schema-shape.js";
 import { PortableBackupService } from "../src/portable-backup.js";
-import { RESTORE_LEGACY_MARKER, openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
-import { encodeBackup, type BackupFrame } from "../src/portable-backup-format.js";
+import { RESTORE_LEGACY_MARKER, assertRestorableAgentStore, openBackupDatabase, resolveBackupStorage } from "../src/portable-backup-storage.js";
+import { decodeBackup, encodeBackup, type BackupFrame } from "../src/portable-backup-format.js";
 import { seedRecoveryFixture } from "./helpers/recovery-fixture.js";
 import { createContact, listContacts } from "../src/contacts.js";
 import { createCalendarEvent, listCalendarEvents } from "../src/calendar.js";
 import { getAppSettings, updateAppSettings } from "../src/settings.js";
 import { createOutboundAttachment, resolveOutboundAttachments } from "../src/outbound-attachments.js";
-import { prepareSubmission, submissionForId } from "../src/outbox.js";
-import { recordTask, taskRow } from "../src/tasks/store.js";
+import { markSubmissionFailed, markSubmissionSubmitted, prepareSubmission, submissionForId } from "../src/outbox.js";
+import { registerTaskRecoveryRoutes } from "../src/routes/task-recovery.js";
+import { claimTaskRow, recordTask, releaseTaskForRetry, settleTask, taskRow } from "../src/tasks/store.js";
 import { messagePayloadForRow, type MessageStorageRow } from "../src/message-storage.js";
 
 const cleanups: Array<() => void> = [];
@@ -66,6 +70,53 @@ describe("portable application backup", () => {
       expect(resolveOutboundAttachments(db, path.join(path.dirname(restored.databasePath), "outbound-attachments"), restored.masterKey, "account", [attachment.token])[0]?.content.toString()).toBe("attachment secret");
     } finally { db.close(); restored.masterKey.fill(0); }
     expect(fs.readFileSync(f.originalDatabasePath, "utf8")).toBe("existing data must remain");
+  });
+  it("requires a delivery check after restoring an old failed submission that was still retrying", async () => {
+    const f = fixture();
+    const prepareSend = (subject: string) => prepareSubmission(f.db, f.sourceKey, {
+      accountId: "account", accountEmail: "me@example.test",
+      request: { to: ["ada@example.test"], subject, text: "Draft from the snapshot", attachmentTokens: [] },
+    }).submission.id;
+    const retrying = prepareSend("Retry scheduled");
+    const failed = prepareSend("Retries exhausted");
+    const sent = prepareSend("Already sent");
+    const retryingTask = recordTask(f.db, f.sourceKey, { accountId: "account", kind: "send", submissionId: retrying });
+    const failedTask = recordTask(f.db, f.sourceKey, { accountId: "account", kind: "send", submissionId: failed });
+    const sentTask = recordTask(f.db, f.sourceKey, { accountId: "account", kind: "send", submissionId: sent });
+    const refusal = { code: "connection_refused", message: "Synthetic SMTP refusal" };
+    claimTaskRow(f.db, retryingTask);
+    markSubmissionFailed(f.db, f.sourceKey, retrying, refusal.code, refusal.message);
+    releaseTaskForRetry(f.db, retryingTask, Date.now() + 1_000, Date.now(), refusal);
+    markSubmissionFailed(f.db, f.sourceKey, failed, refusal.code, refusal.message);
+    settleTask(f.db, failedTask, "failed", refusal);
+    claimTaskRow(f.db, sentTask);
+    markSubmissionSubmitted(f.db, f.sourceKey, sent, "<sent@example.test>");
+
+    const archive = await collect(f.source.export(password));
+    const preview = await f.target.preview(Readable.from([archive]), password);
+    await f.target.activate(preview.id);
+    const restored = resolveBackupStorage(f.originalDatabasePath, f.targetKey);
+    const db = openBackupDatabase(restored.databasePath, restored.masterKey, false);
+    const app = Fastify();
+    try {
+      registerTaskRecoveryRoutes(app, { db, masterKey: restored.masterKey }, { start() {} });
+      const recoverDraft = (id: string, payload = {}) => app.inject({
+        method: "POST", url: `/api/submissions/${id}/retry-draft`, payload,
+      });
+
+      expect(taskRow(db, retryingTask)).toMatchObject({ status: "cancelled", error_code: "backup_restored" });
+      expect(submissionForId(db, restored.masterKey, retrying)).toMatchObject({ deliveryStatus: "unknown_delivery", errorCode: "backup_restored" });
+      expect((await recoverDraft(retrying)).statusCode).toBe(409);
+      const acknowledged = await recoverDraft(retrying, { confirmUnknown: true });
+      expect(acknowledged.statusCode).toBe(200);
+      expect(acknowledged.json()).toMatchObject({ draft: { subject: "Retry scheduled", text: "Draft from the snapshot" } });
+
+      expect(taskRow(db, failedTask)).toMatchObject({ status: "failed" });
+      expect(submissionForId(db, restored.masterKey, failed)).toMatchObject({ deliveryStatus: "failed", errorCode: refusal.code });
+      expect((await recoverDraft(failed)).statusCode).toBe(200);
+      expect(submissionForId(db, restored.masterKey, sent)).toMatchObject({ deliveryStatus: "submitted" });
+      expect((await recoverDraft(sent, { confirmUnknown: true })).statusCode).toBe(409);
+    } finally { await app.close(); db.close(); restored.masterKey.fill(0); }
   });
   it("rejects wrong passwords, tampering and truncation without activating a restore", async () => {
     const f = fixture(); const archive = await collect(f.source.export(password));
@@ -216,5 +267,43 @@ describe("portable application backup", () => {
       await expect(f.target.preview(Readable.from([await collect(encodeBackup(frames(), password))]), password)).rejects.toThrow();
     }
     expect(fs.existsSync(path.join(f.directory, "escape"))).toBe(false);
+  });
+
+  it("records the Agent store version in metadata and re-validates it", async () => {
+    const f = fixture();
+    applyAgentStoreSchema(f.db);
+    const archive = await collect(f.source.export(password));
+    const frames: BackupFrame[] = [];
+    for await (const frame of decodeBackup(Readable.from([archive]), password)) frames.push(frame);
+    expect(frames[0]).toMatchObject({
+      type: "metadata",
+      value: {
+        agentStore: {
+          schemaVersion: AGENT_STORE_SCHEMA_VERSION,
+          minimumReaderVersion: AGENT_STORE_MINIMUM_READER_VERSION,
+        },
+      },
+    });
+    await expect(f.target.preview(Readable.from([archive]), password)).resolves.toMatchObject({ files: 1 });
+  });
+
+  it("refuses a backup whose Agent store requires a newer runtime", () => {
+    const db = openDatabase(":memory:");
+    applyAgentStoreSchema(db);
+    expect(assertRestorableAgentStore(db)).toEqual({
+      schema_version: AGENT_STORE_SCHEMA_VERSION,
+      minimum_reader_version: AGENT_STORE_MINIMUM_READER_VERSION,
+    });
+    db.prepare("UPDATE agent_store_schema SET minimum_reader_version = ? WHERE id = 1")
+      .run(AGENT_STORE_SCHEMA_VERSION + 1);
+    expect(() => assertRestorableAgentStore(db)).toThrow(/newer Nami Mail Runtime/u);
+    db.close();
+  });
+
+  it("refuses Agent tables without a version row", () => {
+    const db = openDatabase(":memory:");
+    db.exec("CREATE TABLE agent_memory_records (record_id TEXT PRIMARY KEY)");
+    expect(() => assertRestorableAgentStore(db)).toThrow(/no schema version/u);
+    db.close();
   });
 });

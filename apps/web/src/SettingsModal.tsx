@@ -1,31 +1,18 @@
 import SettingsDataPanel from "./settings/SettingsDataPanel";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from "react";
 import {
-  Bell,
-  Bot,
-  Cable,
-  Cpu,
-  Filter,
   KeyRound,
-  Laptop,
-  Languages,
   LoaderCircle,
-  Palette,
-  RefreshCw,
   RotateCcw,
-  Search,
-  SearchX,
-  Server,
   Trash2,
   Undo2,
   X,
   Zap,
-  type LucideIcon,
 } from "lucide-react";
 import { api } from "./api";
 import type { AgentBootstrap, AgentProviderList } from "./agentTypes";
 import { desktopBridge, type DesktopUpdateSnapshot, updateBridgeErrorMessage } from "./desktop";
-import { searchSettings } from "./settings/settings-search";
+import type { MatchedSearchItem } from "./settings/settings-search";
 
 import FilterRulesSection from "./FilterRulesSection";
 import AgentMemoryDialog from "./AgentMemoryDialog";
@@ -41,14 +28,15 @@ import { useDismissTransition } from "./hooks/useDismissTransition";
 import { durableSet } from "./durablePreferences";
 import { defaultAppSettings, type Account, type AgentAccessLevel, type AppSettings, type AppSettingsPatch, type BackgroundPreset, type NotificationSound } from "./types";
 import { FormNotice, type Notice } from "./FormNotice";
-import { errorMessage, backgroundContentTypeForFile, revokeDemoObjectUrl, expandedThemedSelectOwnsEscape, maxBackgroundUploadBytes, type PendingSettingsConfirmation } from "./settings/settings-utils";
+import { errorMessage, backgroundContentTypeForFile, revokeDemoObjectUrl, expandedThemedSelectOwnsEscape, maxBackgroundUploadBytes, settingsConfirmationCopy, type PendingSettingsConfirmation } from "./settings/settings-utils";
 import {
   SETTINGS_CATEGORY_STORAGE_KEY,
-  SETTINGS_NAV_GROUPS,
+  isDesktopSettingsRuntime,
   readStoredSettingsCategory,
-  settingsNavGroupLabelKeys,
+  settingsCategoryLabelKeys,
   type SettingsCategoryId,
 } from "./settings/settings-categories";
+import SettingsNavigation from "./settings/SettingsNavigation";
 import SettingsAgentSection from "./settings/SettingsAgentSection";
 import SettingsModelsSection from "./settings/SettingsModelsSection";
 import SettingsToolsSection from "./settings/SettingsToolsSection";
@@ -62,28 +50,9 @@ import {
   SettingsSyncPanel,
 } from "./settings/SettingsCategoryPanels";
 
-const isDesktopRuntime = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("desktop") === "1";
+const isDesktopRuntime = isDesktopSettingsRuntime();
 
-/** Sidebar icon + label per category; grouping and order live in settings-categories. */
-const categoryMeta: Record<SettingsCategoryId, { icon: LucideIcon; labelKey: string }> = {
-  language: { icon: Languages, labelKey: "language.title" },
-  appearance: { icon: Palette, labelKey: "settings.appearance.title" },
-  notifications: { icon: Bell, labelKey: "settings.notifications.title" },
-  desktop: { icon: Laptop, labelKey: "settings.desktop.title" },
-  data: { icon: KeyRound, labelKey: "data.title" },
-  sync: { icon: RefreshCw, labelKey: "settings.sync.title" },
-  filters: { icon: Filter, labelKey: "settings.nav.filters.title" },
-  models: { icon: Cpu, labelKey: "settings.nav.models.title" },
-  mcp: { icon: Server, labelKey: "settings.nav.mcp.title" },
-  connections: { icon: Cable, labelKey: "settings.nav.connections.title" },
-  agent: { icon: Bot, labelKey: "agent.launch" },
-  translation: { icon: KeyRound, labelKey: "settings.translation.title" },
-};
-
-const visibleNavGroups = SETTINGS_NAV_GROUPS
-  .map((group) => ({ ...group, items: group.items.filter((id) => isDesktopRuntime || id !== "desktop") }))
-  .filter((group) => group.items.length > 0);
-
+type SearchDestination = Pick<MatchedSearchItem, "targetId" | "tab"> & { categoryId: SettingsCategoryId };
 
 export type SettingsModalProps = {
   settings: AppSettings;
@@ -184,7 +153,7 @@ export default function SettingsModal({
   // left off, and a stored "desktop" is ignored on browser runtimes. A deep
   // link present at mount wins over the persisted category.
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(() => categoryRequest?.category ?? readStoredSettingsCategory(isDesktopRuntime));
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchDestination, setSearchDestination] = useState<SearchDestination | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -208,6 +177,7 @@ export default function SettingsModal({
     // The nonce is deliberately not consumed: the deep link lands as soon as the overlay is gone.
     if (modelsOverlayOpen || filtersOverlayOpen || connectionsOverlayOpen || dataOverlayOpen) return;
     lastCategoryRequestNonceRef.current = categoryRequest.nonce;
+    setSearchDestination(null);
     setActiveCategory(categoryRequest.category);
     if (settingsBody.current) settingsBody.current.scrollTop = 0;
   }, [categoryRequest, modelsOverlayOpen, filtersOverlayOpen, connectionsOverlayOpen, dataOverlayOpen]);
@@ -228,28 +198,11 @@ export default function SettingsModal({
   // Translation service state, its load effect and the save/remove flows live in
   // one hook; the modal only wires the result into the panel and the close guards.
   const {
-    translationConfiguration,
-    translationConfigurationLoading,
-    translationConfigurationError,
-    translationEndpoint,
-    setTranslationEndpoint,
-    translationApiKey,
-    setTranslationApiKey,
-    translationApiKeyVisible,
-    setTranslationApiKeyVisible,
-    translationTimeoutMs,
-    setTranslationTimeoutMs,
-    translationPrimary,
-    setTranslationPrimary,
-    translationBackup,
-    setTranslationBackup,
     hasUnsavedTranslationDraft,
-    translationConfigurationNeedsReplacementKey,
-    translationApiKeyHint,
-    saveTranslationConfiguration,
-    retryTranslationConfigurationLoad,
+    discardTranslationDraft,
     removeTranslationConfiguration,
     removeTranslationApiKey,
+    ...translationSectionProps
   } = useTranslationSettings({
     demoMode,
     busyAction,
@@ -357,7 +310,9 @@ export default function SettingsModal({
       // before the combobox has a chance to close only its own menu. The
       // active element fallback covers retargeted key events.
       if (expandedThemedSelectOwnsEscape(target, activeElement)) return;
-      if (searchInputRef.current && (target === searchInputRef.current || activeElement === searchInputRef.current) && searchQuery) return;
+      const searchInput = searchInputRef.current;
+      if (searchInput && (target === searchInput || activeElement === searchInput)
+        && (searchInput.value || event.isComposing || event.keyCode === 229)) return;
       // The models form dialog, connections dialog or filter rules modal owns Escape while it is up. Yield before stopping the
       // event, otherwise the inner layer never sees it and this dialog would
       // close underneath the form.
@@ -377,7 +332,7 @@ export default function SettingsModal({
     };
     window.addEventListener("keydown", closeOnEscape, true);
     return () => window.removeEventListener("keydown", closeOnEscape, true);
-  }, [backgroundUploadError, connectionsOverlayOpen, controlsBusy, dataOverlayOpen, filtersOverlayOpen, modelsOverlayOpen, pendingConfirmation, requestClose, requestConfirmClose, requestAlertClose, searchQuery]);
+  }, [backgroundUploadError, connectionsOverlayOpen, controlsBusy, dataOverlayOpen, filtersOverlayOpen, modelsOverlayOpen, pendingConfirmation, requestClose, requestConfirmClose, requestAlertClose]);
 
   useDialogFocus(true, settingsDialog, { fallbackFocusRef, suspended: Boolean(pendingConfirmation || backgroundUploadError || autoReplyDialogOpen || autoReplyDecisionsOpen || memoryDialogOpen || autoReplySandboxOpen || modelsOverlayOpen || filtersOverlayOpen || connectionsOverlayOpen || dataOverlayOpen) });
   useDialogFocus(Boolean(pendingConfirmation), confirmationDialog, { fallbackFocusRef: settingsDialog });
@@ -751,45 +706,10 @@ export default function SettingsModal({
   const hasCustomBackground = Boolean(currentSettings.customBackgroundUrl);
 
   const updateControlsBusy = controlsBusy || Boolean(updateActionBusy);
-  const confirmationTitle = pendingConfirmation === "clear-background"
-    ? t("settings.confirmation.clearBackgroundTitle")
-    : pendingConfirmation === "install-update"
-      ? t("settings.confirmation.installUpdateTitle")
-      : pendingConfirmation === "remove-translation-configuration"
-        ? t("settings.confirmation.removeTranslationServiceTitle")
-        : pendingConfirmation === "remove-translation-api-key"
-          ? t("settings.confirmation.removeTranslationApiKeyTitle")
-          : pendingTranslationDiscard
-            ? t("settings.confirmation.discardTranslationChangesTitle")
-            : t("settings.confirmation.restoreDefaultsTitle");
-  const confirmationDescription = pendingConfirmation === "clear-background"
-    ? t("settings.confirmation.clearBackgroundDescription")
-    : pendingConfirmation === "install-update"
-      ? t("settings.confirmation.installUpdateDescription")
-      : pendingConfirmation === "remove-translation-configuration"
-        ? t("settings.confirmation.removeTranslationServiceDescription")
-        : pendingConfirmation === "remove-translation-api-key"
-          ? t("settings.confirmation.removeTranslationApiKeyDescription")
-          : pendingTranslationDiscard
-            ? t("settings.confirmation.discardTranslationChangesDescription")
-            : t("settings.confirmation.restoreDefaultsDescription");
-  const confirmationAction = pendingConfirmation === "clear-background"
-    ? t("settings.confirmation.clearBackgroundAction")
-    : pendingConfirmation === "install-update"
-      ? t("settings.update.restartAndUpdate")
-      : pendingConfirmation === "remove-translation-configuration"
-        ? t("settings.confirmation.removeTranslationServiceAction")
-        : pendingConfirmation === "remove-translation-api-key"
-          ? t("settings.confirmation.removeTranslationApiKeyAction")
-          : pendingConfirmation === "enable-full-access"
-            ? t("settings.agent.fullAccessWarningAction")
-            : pendingConfirmation === "discard-translation-changes-and-open-models"
-            ? t("settings.confirmation.discardTranslationChangesAndOpenModelsAction")
-            : pendingConfirmation === "discard-translation-changes"
-            ? t("settings.confirmation.discardTranslationChangesAction")
-            : t("settings.confirmation.restoreDefaultsAction");
+  const confirmation = pendingConfirmation ? settingsConfirmationCopy(t, pendingConfirmation, pendingFullAccess?.patch) : null;
   const selectCategory = useCallback((next: SettingsCategoryId) => {
     if (next === activeCategory) return;
+    setSearchDestination(null);
     setActiveCategory(next);
     // A category switch is a fresh browsing context: entering it starts at the
     // top instead of carrying over the previous panel's scroll offset. Direct
@@ -797,39 +717,40 @@ export default function SettingsModal({
     if (settingsBody.current) settingsBody.current.scrollTop = 0;
   }, [activeCategory]);
 
-  const searchResults = useMemo(() => searchSettings(searchQuery, t, isDesktopRuntime), [searchQuery, t]);
-
-  useEffect(() => {
-    if (searchResults && searchResults.length > 0) {
-      if (!searchResults.some((r) => r.categoryId === activeCategory)) {
-        selectCategory(searchResults[0].categoryId);
-      }
-    }
-  }, [searchResults, activeCategory, selectCategory]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  const navigateToTarget = (categoryId: SettingsCategoryId, targetId?: string) => {
+  const navigateToTarget = (categoryId: SettingsCategoryId, { targetId, tab }: MatchedSearchItem) => {
     selectCategory(categoryId);
-    if (targetId) {
-      requestAnimationFrame(() => {
-        const el = document.getElementById(targetId) || document.querySelector(targetId);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-      });
-    }
+    setSearchDestination({ categoryId, targetId, tab });
   };
+
+  const toolsTabRequest = useMemo(() => {
+    const tab = searchDestination?.tab;
+    if (searchDestination?.categoryId === "mcp" && (tab === "builtin" || tab === "mcp")) return { tab };
+  }, [searchDestination]);
+  const connectionsTabRequest = useMemo(() => {
+    const tab = searchDestination?.tab;
+    if (searchDestination?.categoryId === "connections" && tab && tab !== "builtin") return { tab };
+  }, [searchDestination]);
+
+  useLayoutEffect(() => {
+    if (!searchDestination || searchDestination.categoryId !== activeCategory) return;
+    let target: HTMLElement | null = null;
+    // Scroll after the destination panel and any requested tab have rendered.
+    const frame = requestAnimationFrame(() => {
+      const panel = settingsBody.current?.querySelector<HTMLElement>("#settings-active-panel");
+      if (!panel) return;
+      const anchor = searchDestination.targetId ? document.getElementById(searchDestination.targetId) : null;
+      target = anchor && panel.contains(anchor) ? anchor : panel;
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.classList.add("settings-search-target");
+      target.focus({ preventScroll: true });
+      if (document.activeElement !== target) panel.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: "nearest" });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      target?.classList.remove("settings-search-target");
+    };
+  }, [activeCategory, searchDestination]);
 
   // The record keys are the full category set, so TypeScript rejects a nav
   const panels: Record<SettingsCategoryId, ReactNode> = {
@@ -927,6 +848,7 @@ export default function SettingsModal({
         t={t}
         demoMode={demoMode}
         currentSettings={currentSettings}
+        tabRequest={toolsTabRequest}
         onSelectCategory={selectCategory}
         onOverlayOpenChange={setModelsOverlayOpen}
         onBusyChange={setModelsBusy}
@@ -939,6 +861,7 @@ export default function SettingsModal({
         formatDate={formatDate}
         accounts={accounts}
         currentSettings={currentSettings}
+        tabRequest={connectionsTabRequest}
         controlsBusy={controlsBusy}
         demoMode={demoMode}
         applyOptimisticSettings={applyOptimisticSettings}
@@ -973,25 +896,7 @@ export default function SettingsModal({
         controlsBusy={controlsBusy}
         busyAction={busyAction}
         demoMode={demoMode}
-        translationConfiguration={translationConfiguration}
-        translationConfigurationLoading={translationConfigurationLoading}
-        translationConfigurationError={translationConfigurationError}
-        translationEndpoint={translationEndpoint}
-        setTranslationEndpoint={setTranslationEndpoint}
-        translationApiKey={translationApiKey}
-        setTranslationApiKey={setTranslationApiKey}
-        translationApiKeyVisible={translationApiKeyVisible}
-        setTranslationApiKeyVisible={setTranslationApiKeyVisible}
-        translationTimeoutMs={translationTimeoutMs}
-        setTranslationTimeoutMs={setTranslationTimeoutMs}
-        translationPrimary={translationPrimary}
-        setTranslationPrimary={setTranslationPrimary}
-        translationBackup={translationBackup}
-        setTranslationBackup={setTranslationBackup}
-        translationConfigurationNeedsReplacementKey={translationConfigurationNeedsReplacementKey}
-        translationApiKeyHint={translationApiKeyHint}
-        saveTranslationConfiguration={saveTranslationConfiguration}
-        retryTranslationConfigurationLoad={retryTranslationConfigurationLoad}
+        {...translationSectionProps}
         resetConfirmClosing={resetConfirmClosing}
         setPendingConfirmation={setPendingConfirmation}
       />
@@ -1016,125 +921,23 @@ export default function SettingsModal({
         </header>
 
         <div className="settings-layout">
-          <nav className="settings-nav" aria-label={t("settings.nav.title")}>
-            <div className="settings-nav-search">
-              <Search size={13} className="settings-nav-search-icon" aria-hidden="true" />
-              <input
-                ref={searchInputRef}
-                type="search"
-                className="settings-nav-search-input"
-                placeholder={t("settings.search.placeholder")}
-                aria-label={t("settings.search.placeholder")}
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && searchQuery) {
-                    event.stopPropagation();
-                    setSearchQuery("");
-                  } else if (event.key === "Enter" && searchResults && searchResults.length > 0) {
-                    selectCategory(searchResults[0].categoryId);
-                  }
-                }}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="settings-nav-search-clear"
-                  aria-label={t("settings.search.clear")}
-                  onClick={() => {
-                    setSearchQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-
-            {searchResults !== null ? (
-              searchResults.length === 0 ? (
-                <div className="settings-nav-search-empty" role="status">
-                  <SearchX size={20} />
-                  <span>{t("settings.search.noResults")}</span>
-                </div>
-              ) : (
-                <div className="settings-nav-group">
-                  <p className="settings-nav-group-label">
-                    {t("settings.search.resultsTitle")} ({searchResults.length})
-                  </p>
-                  {searchResults.map((result) => {
-                    const id = result.categoryId;
-                    const meta = categoryMeta[id];
-                    const active = activeCategory === id;
-                    return (
-                      <div key={id} className="settings-search-result-group">
-                        <button
-                          key={id}
-                          type="button"
-                          id={`settings-nav-${id}`}
-                          className={`settings-nav-item${active ? " active" : ""}`}
-                          aria-current={active ? "true" : undefined}
-                          onClick={() => selectCategory(id)}
-                        >
-                          <meta.icon size={14} />
-                          <span>{t(meta.labelKey)}</span>
-                        </button>
-                        {result.matchedItems.length > 0 && (
-                          <div className="settings-search-match-tags">
-                            {result.matchedItems.map((item) => (
-                              <button
-                                key={item.id}
-                                type="button"
-                                className="settings-search-match-tag"
-                                onClick={() => navigateToTarget(id, item.targetId)}
-                              >
-                                {item.title}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )
-            ) : (
-              visibleNavGroups.map((group) => (
-                <div className="settings-nav-group" key={group.key}>
-                  <p className="settings-nav-group-label">{t(settingsNavGroupLabelKeys[group.key])}</p>
-                  {group.items.map((id) => {
-                    const meta = categoryMeta[id];
-                    const active = activeCategory === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        id={`settings-nav-${id}`}
-                        className={`settings-nav-item${active ? " active" : ""}`}
-                        aria-current={active ? "true" : undefined}
-                        onClick={() => selectCategory(id)}
-                      >
-                        <meta.icon size={14} />{t(meta.labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </nav>
+          <SettingsNavigation
+            activeCategory={activeCategory}
+            isDesktopRuntime={isDesktopRuntime}
+            demoMode={demoMode}
+            inputRef={searchInputRef}
+            onSelectCategory={selectCategory}
+            onSearchSelect={navigateToTarget}
+          />
           <div className="settings-body" ref={settingsBody}>
             <FormNotice notice={notice} onDismiss={() => setNotice(null)} />
             <div
               className="settings-panel"
               key={activeCategory}
-              // A nav + region pair, not a tablist: the sidebar is a list of
-              // links with aria-current, so the panel must not claim to be the
-              // tab half of a tab pattern it does not implement.
               role="region"
               id="settings-active-panel"
-              aria-labelledby={`settings-nav-${activeCategory}`}
+              aria-label={t(settingsCategoryLabelKeys[activeCategory])}
+              tabIndex={-1}
             >
               {panels[activeCategory]}
             </div>
@@ -1148,12 +951,12 @@ export default function SettingsModal({
           <button className="primary-button" type="button" disabled={closeBlocked} data-tooltip={closeBlockedHint ?? undefined} onClick={requestClose}>{t("settings.done")}</button>
         </footer>
       </section>
-      {pendingConfirmation && (
+      {pendingConfirmation && confirmation && (
         <div className={`modal-backdrop confirmation-backdrop${confirmClosing ? " closing" : ""}`} role="presentation" onMouseDown={(event) => event.target === event.currentTarget && requestConfirmClose()}>
           <section ref={confirmationDialog} className={`confirmation-card${confirmClosing ? " closing" : ""}`} role="alertdialog" aria-modal="true" aria-labelledby="settings-confirmation-title" aria-describedby="settings-confirmation-description" tabIndex={-1}>
             <span className="eyebrow">{t("settings.confirmation.eyebrow")}</span>
-            <h3 id="settings-confirmation-title">{confirmationTitle}</h3>
-            <p id="settings-confirmation-description">{confirmationDescription}</p>
+            <h3 id="settings-confirmation-title">{confirmation.title}</h3>
+            <p id="settings-confirmation-description">{confirmation.description}</p>
             <div className="confirmation-actions">
               <button className="secondary-button" type="button" data-dialog-initial-focus disabled={controlsBusy} onClick={requestConfirmClose}>{t("common.cancel")}</button>
               <button
@@ -1168,14 +971,17 @@ export default function SettingsModal({
                   else if (action === "install-update") void installUpdate();
                   else if (action === "remove-translation-configuration") void removeTranslationConfiguration();
                   else if (action === "remove-translation-api-key") void removeTranslationApiKey();
-                  else if (action === "discard-translation-changes-and-open-models") selectCategory("models");
+                  else if (action === "discard-translation-changes-and-open-models") {
+                    discardTranslationDraft();
+                    selectCategory("models");
+                  }
                   else if (action === "discard-translation-changes") onClose();
                   else if (action === "enable-full-access" && pendingFullAccess) void applyOptimisticSettings(pendingFullAccess.patch, pendingFullAccess.successMessage);
                   else void restoreDefaults();
                 }}
               >
                 {pendingConfirmation === "install-update" ? <RotateCcw size={14} /> : pendingConfirmation === "remove-translation-configuration" ? <Trash2 size={14} /> : pendingConfirmation === "remove-translation-api-key" ? <KeyRound size={14} /> : pendingConfirmation === "enable-full-access" ? <Zap size={14} /> : pendingTranslationDiscard ? <X size={14} /> : null}
-                {confirmationAction}
+                {confirmation.action}
               </button>
             </div>
           </section>

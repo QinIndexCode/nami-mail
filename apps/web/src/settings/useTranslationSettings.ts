@@ -4,8 +4,18 @@ import type { Notice } from "../FormNotice";
 import type { Translate } from "../i18n";
 import {
   hasUnsavedTranslationConfiguration,
+  translationOrderErrorMessage,
   translationConfigurationErrorMessage,
 } from "../translationPresentation";
+
+type TranslationOrder = Pick<TranslationConfiguration, "primary" | "backup">;
+
+function savedOrder(configuration: TranslationConfiguration | null): TranslationOrder {
+  return {
+    primary: configuration?.primary ?? "google",
+    backup: configuration?.backup ?? "mymemory",
+  };
+}
 
 export type TranslationSettingsOptions = {
   demoMode: boolean;
@@ -19,14 +29,6 @@ export type TranslationSettingsOptions = {
   onTranslationConfigurationChanged?: () => void | Promise<void>;
 };
 
-/**
- * Translation service state and the save / remove flows that own it.
- *
- * These ten cells, the load effect and four async handlers only ever feed the
- * translation panel, so they live here instead of inside the settings modal.
- * The draft is compared against the last saved configuration to decide whether
- * closing has to ask before discarding edits.
- */
 export function useTranslationSettings({
   demoMode,
   busyAction,
@@ -44,8 +46,8 @@ export function useTranslationSettings({
   const [apiKey, setApiKey] = useState("");
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [timeoutMs, setTimeoutMs] = useState(25_000);
-  const [primary, setPrimary] = useState<TranslationProviderId>("google");
-  const [backup, setBackup] = useState<TranslationProviderId>("mymemory");
+  const [orderDraft, setOrderDraft] = useState<TranslationOrder | null>(null);
+  const order = orderDraft ?? savedOrder(configuration);
 
   useEffect(() => {
     if (demoMode) {
@@ -64,8 +66,7 @@ export function useTranslationSettings({
       setApiKey("");
       setApiKeyVisible(false);
       setTimeoutMs(next.timeoutMs);
-      setPrimary(next.primary ?? "google");
-      setBackup(next.backup ?? "mymemory");
+      setOrderDraft(null);
     }).catch((cause: unknown) => {
       if (!active) return;
       setConfiguration(null);
@@ -80,25 +81,57 @@ export function useTranslationSettings({
     // the user changes the interface language while this dialog remains open.
   }, [demoMode, loadAttempt]);
 
-  const applyConfiguration = async (
-    next: TranslationConfiguration,
-    successMessage: string,
-    preserveServiceDraft = false,
-  ) => {
-    setConfiguration(next);
-    if (!preserveServiceDraft) {
-      setEndpoint(next.endpoint);
-      setTimeoutMs(next.timeoutMs);
-    }
+  const resetCustomDraft = (next: TranslationConfiguration) => {
+    setEndpoint(next.endpoint);
+    setTimeoutMs(next.timeoutMs);
     setApiKey("");
     setApiKeyVisible(false);
+  };
+
+  const notifyConfigurationChanged = async (successMessage: string) => {
     await onTranslationConfigurationChanged?.();
     setNotice({ kind: "success", message: successMessage });
+  };
+
+  const discardDraft = () => {
+    if (!configuration) return;
+    resetCustomDraft(configuration);
+    setOrderDraft(null);
+  };
+
+  const selectPrimary = (primary: TranslationProviderId) => {
+    setOrderDraft((draft) => {
+      const current = draft ?? savedOrder(configuration);
+      return { primary, backup: primary === current.backup ? current.primary : current.backup };
+    });
+  };
+
+  const selectBackup = (backup: TranslationProviderId) => {
+    setOrderDraft((draft) => {
+      const current = draft ?? savedOrder(configuration);
+      return backup === current.primary ? draft : { ...current, backup };
+    });
   };
 
   const retryLoad = () => {
     if (loading || controlsBusy) return;
     setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const saveOrder = async () => {
+    if (busyAction || !configuration) return;
+    setBusyAction("translation-order");
+    setNotice(null);
+    try {
+      const next = await api.updateTranslationConfiguration(order);
+      setConfiguration(next);
+      setOrderDraft(null);
+      await notifyConfigurationChanged(t("settings.translation.orderSaved"));
+    } catch (cause) {
+      setNotice({ kind: "error", message: translationOrderErrorMessage(cause, t) });
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const save = async () => {
@@ -114,11 +147,11 @@ export function useTranslationSettings({
       const next = await api.updateTranslationConfiguration({
         endpoint: trimmedEndpoint,
         timeoutMs: Number(timeoutMs),
-        primary,
-        backup,
         ...(apiKey.trim() ? { apiKey } : {}),
       });
-      await applyConfiguration(next, t("settings.translation.saved"));
+      setConfiguration(next);
+      resetCustomDraft(next);
+      await notifyConfigurationChanged(t("settings.translation.saved"));
     } catch (cause) {
       setNotice({ kind: "error", message: translationConfigurationErrorMessage(cause, t) });
     } finally {
@@ -132,7 +165,16 @@ export function useTranslationSettings({
     setNotice(null);
     try {
       const next = await api.removeTranslationConfiguration();
-      await applyConfiguration(next, t("settings.translation.removed"));
+      setConfiguration(next);
+      resetCustomDraft(next);
+      if (!next.endpoint) {
+        setOrderDraft((draft) => {
+          if (draft?.primary === "custom") return { primary: draft.backup === "google" ? "mymemory" : "google", backup: draft.backup };
+          if (draft?.backup === "custom") return { primary: draft.primary, backup: draft.primary === "google" ? "mymemory" : "google" };
+          return draft;
+        });
+      }
+      await notifyConfigurationChanged(t("settings.translation.removed"));
     } catch (cause) {
       setNotice({ kind: "error", message: translationConfigurationErrorMessage(cause, t) });
     } finally {
@@ -146,7 +188,10 @@ export function useTranslationSettings({
     setNotice(null);
     try {
       const next = await api.updateTranslationConfiguration({ clearApiKey: true });
-      await applyConfiguration(next, t("settings.translation.keyRemoved"), true);
+      setConfiguration(next);
+      setApiKey("");
+      setApiKeyVisible(false);
+      await notifyConfigurationChanged(t("settings.translation.keyRemoved"));
     } catch (cause) {
       setNotice({ kind: "error", message: translationConfigurationErrorMessage(cause, t) });
     } finally {
@@ -158,8 +203,7 @@ export function useTranslationSettings({
     endpoint,
     apiKey,
     timeoutMs,
-    primary,
-    backup,
+    ...order,
   });
   const needsReplacementKey = Boolean(
     configuration?.source === "environment"
@@ -186,13 +230,15 @@ export function useTranslationSettings({
     setTranslationApiKeyVisible: setApiKeyVisible,
     translationTimeoutMs: timeoutMs,
     setTranslationTimeoutMs: setTimeoutMs,
-    translationPrimary: primary,
-    setTranslationPrimary: setPrimary,
-    translationBackup: backup,
-    setTranslationBackup: setBackup,
+    translationPrimary: order.primary,
+    setTranslationPrimary: selectPrimary,
+    translationBackup: order.backup,
+    setTranslationBackup: selectBackup,
     hasUnsavedTranslationDraft: hasUnsavedDraft,
+    discardTranslationDraft: discardDraft,
     translationConfigurationNeedsReplacementKey: needsReplacementKey,
     translationApiKeyHint: apiKeyHint,
+    saveTranslationOrder: saveOrder,
     saveTranslationConfiguration: save,
     retryTranslationConfigurationLoad: retryLoad,
     removeTranslationConfiguration: remove,

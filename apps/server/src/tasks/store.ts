@@ -212,6 +212,7 @@ function mapTaskRow(raw: Record<string, unknown>): TaskRow {
     created_at: raw.created_at as number,
     updated_at: raw.updated_at as number,
     completed_at: (raw.completed_at as number | null) ?? null,
+    flags_reconciled: (raw.flags_reconciled as number | null) ?? null,
   };
 }
 
@@ -263,6 +264,12 @@ export function taskIdForSubmission(db: DatabaseHandle, submissionId: string): s
     LIMIT 1
   `).get(submissionId) as { id: string } | undefined;
   return row?.id;
+}
+
+export function hasActiveSendTask(db: DatabaseHandle, submissionId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tasks
+    WHERE submission_id = ? AND kind = 'send' AND status IN ('pending', 'running') LIMIT 1`)
+    .get(submissionId) !== undefined;
 }
 
 export function taskProgress(db: DatabaseHandle, taskId: string): TaskProgress | null {
@@ -587,7 +594,9 @@ export function settleTask(
   error: { code?: string; message?: string } | null,
   now: number = Date.now(),
 ): void {
-  db.prepare("UPDATE tasks SET status = ?, error_code = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?")
+  db.prepare(`UPDATE tasks SET status = ?, error_code = ?, error_message = ?, updated_at = ?, completed_at = ?,
+    flags_reconciled = CASE WHEN kind = 'flags' THEN COALESCE(flags_reconciled, 0) ELSE flags_reconciled END
+    WHERE id = ?`)
     .run(status, error?.code ?? null, error?.message ?? null, now, now, taskId);
 }
 

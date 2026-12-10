@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
+import type { App } from "electron";
 import {
   createAgentError,
   type AgentError,
@@ -7,10 +8,14 @@ import {
 import {
   DesktopClientProfileStore,
   clientProfilesPath,
+  pairingCommitGraceMs,
+  pairingRequestDeadline,
   readPairingOutcome,
   removePairingExchange,
   writePairingRequest,
-  type DesktopSafeStorage,
+  type PairingOutcome,
+  type PairingProfileStorage,
+  type PairingRequest,
 } from "./broker-state.mjs";
 import {
   createDesktopBrokerClient,
@@ -32,8 +37,8 @@ import {
 } from "./cli.mjs";
 import { runNamiMailMcpStdio, NamiMailMcpToolAdapter } from "./mcp.mjs";
 import { asAgentDesktopError, agentDesktopError } from "./contracts.mjs";
+import { prepareWindowsCliSessionPath } from "./windows-pairing-storage.mjs";
 
-const pairingTimeoutMs = 120_000;
 const hostStartupTimeoutMs = 25_000;
 const pollIntervalMs = 250;
 const mcpProtocolVersion = "2025-06-18";
@@ -42,7 +47,7 @@ export type DesktopCliEntryOptions = {
   argv: readonly string[];
   version: string;
   userDataPath: string;
-  safeStorage: DesktopSafeStorage;
+  safeStorage: PairingProfileStorage;
   input: Readable;
   output: Writable;
   error: Writable;
@@ -71,11 +76,36 @@ function envelopeFailure(version: string, error: AgentError): CliEnvelope {
   return createCliEnvelope({ requestId: randomUUID(), version, durationMs: 0, data: null, error });
 }
 
-function emitEnvelope(options: DesktopCliEntryOptions, envelope: CliEnvelope, output: ParsedCliInvocation["output"]): number {
+function emitEnvelope(options: Pick<DesktopCliEntryOptions, "output" | "error">, envelope: CliEnvelope, output: ParsedCliInvocation["output"]): number {
   const formatted = formatCliEnvelope(envelope, output);
   if (formatted.stdout) write(options.output, formatted.stdout);
   if (formatted.stderr) write(options.error, formatted.stderr);
   return formatted.exitCode;
+}
+
+export async function prepareDesktopCliStartup(app: Pick<App, "getPath" | "setPath" | "whenReady"> & {
+  commandLine: Pick<App["commandLine"], "appendSwitch">;
+}): Promise<void> {
+  if (process.platform === "win32") {
+    app.commandLine.appendSwitch("lang", "en-US");
+    // Windows cache errors include localized OS text, even with a Chromium locale set.
+    app.commandLine.appendSwitch("log-level", "3");
+    app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
+    const sessionPath = prepareWindowsCliSessionPath(app.getPath("userData"));
+    if (sessionPath) app.setPath("sessionData", sessionPath);
+  }
+  await app.whenReady();
+}
+
+export function emitDesktopCliStartupFailure(options: Pick<DesktopCliEntryOptions, "argv" | "version" | "output" | "error">): number {
+  const parsed = parseCliArguments(options.argv);
+  const output = parsed.ok && !isMcpStdioInvocation(parsed.invocation) ? parsed.invocation.output : "table";
+  return emitEnvelope(options, envelopeFailure(options.version, createAgentError({
+    code: "HOST_UNAVAILABLE",
+    message: "NamiMail CLI could not start.",
+    retryable: true,
+    suggestion: "Check that the Nami Mail data directory is writable, then try again.",
+  })), output);
 }
 
 function launcherInputError(invocation: ParsedCliInvocation, name: string, allowedOptions: readonly string[]): AgentError | undefined {
@@ -89,14 +119,15 @@ function launcherInputError(invocation: ParsedCliInvocation, name: string, allow
   return undefined;
 }
 
-async function waitForPairingOutcome(options: DesktopCliEntryOptions, requestId: string) {
-  const deadline = now(options) + pairingTimeoutMs;
-  while (now(options) < deadline) {
-    const outcome = await readPairingOutcome(options.userDataPath, requestId);
-    if (outcome) return outcome;
-    await sleep(options, pollIntervalMs);
+async function waitForPairingOutcome(options: DesktopCliEntryOptions, request: PairingRequest): Promise<PairingOutcome | undefined> {
+  const deadline = pairingRequestDeadline(request);
+  for (;;) {
+    const outcome = await readPairingOutcome(options.userDataPath, request.requestId);
+    if (outcome && outcome.status !== "committing") return outcome;
+    const remaining = deadline + (outcome?.status === "committing" ? pairingCommitGraceMs : 0) - now(options);
+    if (remaining <= 0) return undefined;
+    await sleep(options, Math.min(pollIntervalMs, remaining));
   }
-  return undefined;
 }
 
 async function waitForHost(options: DesktopCliEntryOptions): Promise<boolean> {
@@ -113,6 +144,67 @@ async function isAgentHostLive(options: DesktopCliEntryOptions): Promise<boolean
     return await (options.probeAgentHost?.(options.userDataPath) ?? probeDesktopBrokerLiveness(options.userDataPath));
   } catch {
     return false;
+  }
+}
+
+function pairingOutcomeError(outcome: PairingOutcome, operation: "pair" | "revoke"): AgentError {
+  const code = operation === "pair" ? "PAIRING_REQUIRED" : "PAIRING_REVOKED";
+  if (outcome.status === "rejected") {
+    return createAgentError({
+      code,
+      message: operation === "pair" ? "NamiMail pairing was cancelled." : "NamiMail pairing revocation was cancelled.",
+      retryable: false,
+    });
+  }
+  switch (outcome.failure) {
+    case "already-paired":
+      return createAgentError({
+        code: "CONFLICT",
+        message: "This NamiMail Agent profile is already paired.",
+        retryable: false,
+        suggestion: "Use the existing profile for CLI commands and MCP.",
+      });
+    case "expired":
+      return createAgentError({
+        code,
+        message: "The NamiMail confirmation request expired.",
+        retryable: true,
+        suggestion: "Run the command again and respond in the Nami Mail main window before the request expires.",
+      });
+    case "profile-unavailable":
+      return createAgentError({
+        code,
+        message: "The requested NamiMail Agent profile could not be verified in the desktop app.",
+        retryable: false,
+        suggestion: "Run the command from the same Windows account and Nami Mail data directory as the open desktop app.",
+      });
+    case "host-unavailable":
+      return createAgentError({
+        code: "HOST_UNAVAILABLE",
+        message: "The NamiMail Agent host was unavailable for this request.",
+        retryable: true,
+        suggestion: "Open Nami Mail and run the command again when it finishes starting.",
+      });
+    case "no-accounts":
+      return createAgentError({
+        code,
+        message: "Connect at least one mailbox in Nami Mail before pairing an external client.",
+        retryable: false,
+        suggestion: "Add a mailbox in the desktop app, then run the command again.",
+      });
+    case "window-unavailable":
+      return createAgentError({
+        code: "HOST_UNAVAILABLE",
+        message: "NamiMail could not open the desktop confirmation window.",
+        retryable: true,
+        suggestion: "Open the Nami Mail desktop window and run the command again.",
+      });
+    default:
+      return createAgentError({
+        code,
+        message: operation === "pair" ? "NamiMail pairing was not approved." : "NamiMail did not revoke the requested profile.",
+        retryable: false,
+      });
   }
 }
 
@@ -138,7 +230,7 @@ async function runPairing(options: DesktopCliEntryOptions, invocation: ParsedCli
           }),
         });
       }
-      profile = await profileStore.createPending(profileName);
+      profile ??= await profileStore.createPending(profileName);
     } else if (!profile?.pairedAt) {
       return createCliEnvelope({
         requestId: randomUUID(),
@@ -156,8 +248,8 @@ async function runPairing(options: DesktopCliEntryOptions, invocation: ParsedCli
       clientPublicKeyPem: profile.publicKeyPem,
     });
     requestId = request.requestId;
-    await options.launchNamiMail(["--agent-pair", request.requestId]);
-    const outcome = await waitForPairingOutcome(options, request.requestId);
+    await options.launchNamiMail([`--agent-pair=${request.requestId}`]);
+    const outcome = await waitForPairingOutcome(options, request);
     if (!outcome) {
       return createCliEnvelope({
         requestId: randomUUID(),
@@ -168,7 +260,7 @@ async function runPairing(options: DesktopCliEntryOptions, invocation: ParsedCli
           code: "PAIRING_REQUIRED",
           message: "NamiMail did not receive a pairing decision before the request expired.",
           retryable: true,
-          suggestion: "Keep the NamiMail confirmation window open, then run the command again.",
+          suggestion: "Run the command again and respond in the Nami Mail main window.",
         }),
       });
     }
@@ -178,11 +270,7 @@ async function runPairing(options: DesktopCliEntryOptions, invocation: ParsedCli
         version: options.version,
         durationMs: now(options) - startedAt,
         data: null,
-        error: createAgentError({
-          code: operation === "pair" ? "PAIRING_REQUIRED" : "PAIRING_REVOKED",
-          message: operation === "pair" ? "NamiMail pairing was not approved." : "NamiMail did not revoke the requested profile.",
-          retryable: false,
-        }),
+        error: pairingOutcomeError(outcome, operation),
       });
     }
     return createCliEnvelope({
@@ -347,11 +435,7 @@ export async function runDesktopCli(options: DesktopCliEntryOptions): Promise<nu
   const parsed = parseCliArguments(options.argv);
   if (!parsed.ok) return emitEnvelope(options, envelopeFailure(options.version, parsed.error), "table");
   const invocation = parsed.invocation;
-  if (isMcpStdioInvocation(invocation)) {
-    const invalid = launcherInputError(invocation, "namimail mcp start", ["profile", "output"]);
-    if (invalid) return emitEnvelope(options, envelopeFailure(options.version, invalid), invocation.output);
-    return runMcp(options, invocation);
-  }
+  if (isMcpStdioInvocation(invocation)) return runMcp(options, invocation);
   if (isPairInvocation(invocation) || isRevokeInvocation(invocation)) {
     const invalid = launcherInputError(invocation, `namimail ${invocation.command.id}`, ["profile", "output"]);
     if (invalid) return emitEnvelope(options, envelopeFailure(options.version, invalid), invocation.output);

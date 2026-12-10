@@ -34,7 +34,7 @@ function oauthCallbackOrigin(
   return `http://127.0.0.1:${port}`;
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>'"]/g, (character) => ({
     "&": "&amp;",
     "<": "&lt;",

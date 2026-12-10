@@ -4,14 +4,10 @@ import type { Translate } from "./i18n";
 import { REALTIME_EVENT_NAMES, type RealtimeEventName } from "./realtimeEventNames";
 import { isTaskTerminalStatus, type TaskTerminalStatus } from "./taskStatuses";
 
-// The periodic poll is a fallback, not a co-driver: while the push stream is
-// healthy every inbound event already refreshes the mailbox, so a tick inside
-// the same window would re-fetch the same data. A tick is only due once a full
-// interval has passed without any SSE event — lastSseEventAt doubles as the
-// stall detector, so a stream that dies silently falls back to the poll
-// cadence instead of leaving the UI stale.
-export function shouldPollTick(lastSseEventAtMs: number, nowMs: number, intervalMs: number): boolean {
-  return nowMs - lastSseEventAtMs >= intervalMs;
+// A recent push-triggered refresh makes the next poll redundant. Progress
+// and settings events do not refresh the mailbox.
+export function shouldPollTick(lastMailboxEventAtMs: number, nowMs: number, intervalMs: number): boolean {
+  return nowMs - lastMailboxEventAtMs >= intervalMs;
 }
 
 export type SyncProgressPayload = {
@@ -24,7 +20,7 @@ export type SyncProgressPayload = {
 /**
  * A durable task's own progress report. The cloud-sync panel patches the row it
  * already holds with it, and treats one for a task it has never seen as a reason
- * to re-read the list; receiving it also keeps the stream's stall detector fresh.
+ * to re-read the task list.
  */
 export type TaskProgressPayload = {
   accountId: string;
@@ -93,9 +89,8 @@ export type RealtimeSyncHandle = {
 
 /**
  * Owns the real-time push stream and its poll fallback as one unit, because
- * both share the last-SSE-event timestamp: the poll skips its tick while the
- * stream is fresh and resumes after a full silent interval, so a dead stream
- * never stalls the UI.
+ * both share the last mailbox-refresh event timestamp. The poll skips a
+ * redundant tick after a mailbox update and resumes after one interval.
  *
  * The EventSource connection must survive sidebar view/folder switches:
  * binding it to onRefresh would re-create it on every selection change and
@@ -136,10 +131,7 @@ export function useRealtimeSync({
     taskSettled: () => undefined,
     mailChanged: () => undefined,
   });
-  // Timestamp of the most recent inbound SSE event; the periodic poll skips
-  // its tick while this stays fresh (see shouldPollTick) and resumes once a
-  // full interval passes without one, so a dead stream never stalls the UI.
-  const lastSseEventAtRef = useRef(0);
+  const lastMailboxEventAtRef = useRef(0);
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>("disabled");
   // Bumping this re-runs the stream effect with a fresh attempt budget, which
   // is how the shell's manual retry escapes the exhausted-backoff state.
@@ -148,7 +140,7 @@ export function useRealtimeSync({
 
   useEffect(() => {
     sseHandlersRef.current.mailReceived = (event: MessageEvent<string>) => {
-      lastSseEventAtRef.current = Date.now();
+      lastMailboxEventAtRef.current = Date.now();
       void onRefresh();
       if (isDesktop) return;
       let payload: { count: number; messages: Array<{ subject?: string; fromName?: string; fromAddress?: string }> };
@@ -168,25 +160,20 @@ export function useRealtimeSync({
     // A finished sync pass refreshes the sidebar freshness immediately; the
     // account list is re-fetched inside the refresh so "尚未同步" never
     // lingers until the next poll tick.
-    sseHandlersRef.current.mailSynced = () => { lastSseEventAtRef.current = Date.now(); void onRefresh(); };
+    sseHandlersRef.current.mailSynced = () => { lastMailboxEventAtRef.current = Date.now(); void onRefresh(); };
     // The Agent settings tool changed app settings — re-fetch and apply them
     // so the running UI reflects the change immediately.
-    sseHandlersRef.current.settingsChanged = () => { lastSseEventAtRef.current = Date.now(); void onSettingsChanged(); };
+    sseHandlersRef.current.settingsChanged = onSettingsChanged;
     // Live initial/full sync progress. This is display-only (a "syncing history"
     // banner) and intentionally does NOT trigger onRefresh — a background bulk
     // download would otherwise hammer the mailbox API once per batch. The
     // finished-pass mail.synced event is what reconciles the list at the end.
-    //
-    // Only a frame that parses and validates counts as stream liveness. The
-    // timestamp suppresses the fallback poll, so recording it before the checks
-    // would let a stream of malformed frames postpone recovery indefinitely.
     sseHandlersRef.current.syncProgress = (event: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(event.data) as { payload?: { accountId?: unknown; folder?: unknown; processed?: unknown; totalEstimate?: unknown } };
         const payload = parsed.payload;
         if (!payload || typeof payload.accountId !== "string" || typeof payload.folder !== "string"
           || typeof payload.processed !== "number" || typeof payload.totalEstimate !== "number") return;
-        lastSseEventAtRef.current = Date.now();
         onSyncProgress({
           accountId: payload.accountId,
           folder: payload.folder,
@@ -199,15 +186,13 @@ export function useRealtimeSync({
     };
     // A runner's own progress: the cloud-sync panel patches the row it already
     // holds, and a frame for a task no read has returned yet is what makes it
-    // re-read the list. The frame also proves the stream is alive -- lastSseEventAt
-    // is what suppresses a redundant poll tick.
+    // re-read the task list.
     sseHandlersRef.current.taskProgress = (event: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(event.data) as { payload?: { accountId?: unknown; taskId?: unknown; total?: unknown; updated?: unknown; failed?: unknown } };
         const payload = parsed.payload;
         if (!payload || typeof payload.accountId !== "string" || typeof payload.taskId !== "string"
           || typeof payload.total !== "number" || typeof payload.updated !== "number" || typeof payload.failed !== "number") return;
-        lastSseEventAtRef.current = Date.now();
         onTaskProgress?.({
           accountId: payload.accountId,
           taskId: payload.taskId,
@@ -227,9 +212,9 @@ export function useRealtimeSync({
         const parsed = JSON.parse(event.data) as { payload?: { accountId?: unknown; taskId?: unknown; status?: unknown } };
         const payload = parsed.payload;
         if (!payload || typeof payload.accountId !== "string" || typeof payload.taskId !== "string"
-          || !isTaskTerminalStatus(payload.status)) return;
-        lastSseEventAtRef.current = Date.now();
-        onTaskSettled?.({ accountId: payload.accountId, taskId: payload.taskId, status: payload.status });
+          || !isTaskTerminalStatus(payload.status) || !onTaskSettled) return;
+        lastMailboxEventAtRef.current = Date.now();
+        onTaskSettled({ accountId: payload.accountId, taskId: payload.taskId, status: payload.status });
       } catch {
         // Malformed frame — ignored like the others; the poll stays the fallback.
       }
@@ -243,12 +228,12 @@ export function useRealtimeSync({
       try {
         const parsed = JSON.parse(event.data) as { payload?: { accountId?: unknown; folders?: unknown } };
         const payload = parsed.payload;
-        if (!payload || typeof payload.accountId !== "string") return;
+        if (!payload || typeof payload.accountId !== "string" || !onMailChanged) return;
         const folders = Array.isArray(payload.folders)
           ? payload.folders.filter((folder): folder is string => typeof folder === "string")
           : [];
-        lastSseEventAtRef.current = Date.now();
-        onMailChanged?.({ accountId: payload.accountId, folders });
+        lastMailboxEventAtRef.current = Date.now();
+        onMailChanged({ accountId: payload.accountId, folders });
       } catch {
         // Malformed frame — ignored like the others; the poll stays the fallback.
       }
@@ -259,12 +244,7 @@ export function useRealtimeSync({
     if (!enabled) return;
     const intervalMs = refreshIntervalSeconds * 1000;
     const timer = window.setInterval(() => {
-      // Skip the tick while the push stream is delivering events — those
-      // handlers already refresh the mailbox, so polling again would repeat
-      // the same fetches. When no event has arrived for a full interval the
-      // tick fires again, which also covers a stream that died silently
-      // (lastSseEventAt is the last event's timestamp, not the connect time).
-      if (!shouldPollTick(lastSseEventAtRef.current, Date.now(), intervalMs)) return;
+      if (!shouldPollTick(lastMailboxEventAtRef.current, Date.now(), intervalMs)) return;
       void onRefresh();
     }, intervalMs);
     return () => window.clearInterval(timer);
@@ -308,6 +288,9 @@ export function useRealtimeSync({
         if (closed || next !== source) return;
         attempt = 0;
         setConnectionState("live");
+        // The stream has no replay. Refresh once to catch up on changes made
+        // while it was disconnected.
+        if (isRetry || reconnectNonce > 0) sseHandlersRef.current.mailSynced();
       };
       next.onerror = () => {
         if (closed || next !== source) return;

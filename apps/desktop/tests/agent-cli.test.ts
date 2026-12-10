@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Readable, Writable } from "node:stream";
 import test from "node:test";
 import {
   assertCliCannotStartRuntime,
@@ -9,8 +13,71 @@ import {
   type NamiMailBrokerClient,
 } from "../src/agent/cli.mts";
 import { asAgentDesktopError } from "../src/agent/contracts.mts";
+import { writePairingOutcome, type PairingOutcome } from "../src/agent/broker-state.mts";
+import { emitDesktopCliStartupFailure, prepareDesktopCliStartup, runDesktopCli } from "../src/agent/cli-entry.mts";
 
 const requestId = "123e4567-e89b-12d3-a456-426614174004";
+
+function collectOutput() {
+  const chunks: string[] = [];
+  const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(String(chunk)); callback(); } });
+  return { stream, text: () => chunks.join("") };
+}
+
+test("Windows CLI selects English and quiet Chromium switches before ready", { skip: process.platform !== "win32" }, async (t) => {
+  const userDataPath = await fs.mkdtemp(path.join(os.tmpdir(), "nami-cli-startup-"));
+  t.after(() => fs.rm(userDataPath, { recursive: true, force: true }));
+  const calls: Array<Array<string | undefined>> = [];
+  await prepareDesktopCliStartup({
+    commandLine: { appendSwitch: (key, value) => { calls.push([key, value]); } },
+    getPath: (name) => { assert.equal(name, "userData"); return userDataPath; },
+    setPath: (name, value) => { calls.push([name, value]); },
+    whenReady: async () => { calls.push(["ready"]); },
+  });
+
+  assert.deepEqual(calls, [
+    ["lang", "en-US"], ["log-level", "3"], ["disable-gpu-shader-disk-cache", undefined],
+    ["sessionData", path.join(userDataPath, "agent-cli-session")], ["ready"],
+  ]);
+});
+
+test("CLI startup failures preserve JSON output and keep MCP stdout empty", () => {
+  const output = collectOutput();
+  const error = collectOutput();
+  const streams = { version: "0.7.0", output: output.stream, error: error.stream };
+  assert.equal(emitDesktopCliStartupFailure({ ...streams, argv: ["pair", "--output=json"] }), 3);
+  const envelope = JSON.parse(output.text()) as CliEnvelope;
+  assert.equal(envelope.error?.code, "HOST_UNAVAILABLE");
+  assert.equal(envelope.error?.message, "NamiMail CLI could not start.");
+  assert.equal(error.text(), "");
+
+  const mcpOutput = collectOutput();
+  assert.equal(emitDesktopCliStartupFailure({ ...streams, output: mcpOutput.stream, argv: ["mcp", "start", "--output=json"] }), 3);
+  assert.equal(mcpOutput.text(), "");
+  assert.match(error.text(), /^HOST_UNAVAILABLE: NamiMail CLI could not start\./);
+});
+
+test("MCP start reports invalid launcher options to stderr even if JSON was requested", async () => {
+  const output = collectOutput();
+  const error = collectOutput();
+  const exitCode = await runDesktopCli({
+    argv: ["mcp", "start", "--account", "account-001", "--output=json"],
+    version: "0.7.0",
+    userDataPath: "unused-profile-directory",
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: () => assert.fail("invalid MCP startup must not access storage"),
+      decryptString: () => assert.fail("invalid MCP startup must not access storage"),
+    },
+    input: Readable.from([]),
+    output: output.stream,
+    error: error.stream,
+    launchNamiMail: async () => assert.fail("invalid MCP startup must not launch a host"),
+  });
+  assert.equal(exitCode, 2);
+  assert.equal(output.text(), "");
+  assert.match(error.text(), /^INVALID_ARGUMENT: The --account option is not valid for namimail mcp start\./);
+});
 
 function parse(argv: string[]) {
   const parsed = parseCliArguments(argv);
@@ -558,4 +625,59 @@ test("CLI maps stable error codes to documented exit codes, including counter fa
   assert.equal(await exitCodeFor("SCOPE_DENIED"), 6);
   assert.equal(await exitCodeFor("CLI_RUNTIME_FORBIDDEN"), 6);
   assert.equal(await exitCodeFor("TOOL_NOT_FOUND"), 1);
+});
+
+test("CLI reports pairing cancellation, legacy failure, and specific desktop failures", async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "nami-agent-cli-pairing-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const cases: Array<{
+    outcome: Pick<PairingOutcome, "status" | "failure">;
+    code: string;
+    message: RegExp;
+    suggestion?: RegExp;
+    retryable: boolean;
+  }> = [
+    { outcome: { status: "rejected" }, code: "PAIRING_REQUIRED", message: /cancelled/, retryable: false },
+    { outcome: { status: "failed" }, code: "PAIRING_REQUIRED", message: /not approved/, retryable: false },
+    { outcome: { status: "failed", failure: "expired" }, code: "PAIRING_REQUIRED", message: /expired/, suggestion: /Run the command again/, retryable: true },
+    { outcome: { status: "failed", failure: "profile-unavailable" }, code: "PAIRING_REQUIRED", message: /profile could not be verified/, suggestion: /same Windows account/, retryable: false },
+    { outcome: { status: "failed", failure: "host-unavailable" }, code: "HOST_UNAVAILABLE", message: /host was unavailable/, retryable: true },
+    { outcome: { status: "failed", failure: "no-accounts" }, code: "PAIRING_REQUIRED", message: /Connect at least one mailbox/, retryable: false },
+    { outcome: { status: "failed", failure: "window-unavailable" }, code: "HOST_UNAVAILABLE", message: /could not open the desktop confirmation window/, retryable: true },
+  ];
+
+  for (const fixture of cases) {
+    let stdout = "";
+    const exitCode = await runDesktopCli({
+      argv: ["pair", "--output=json"],
+      version: "0.7.0",
+      userDataPath: directory,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (value) => Buffer.from(value),
+        decryptString: (value) => value.toString(),
+      },
+      input: Readable.from([]),
+      output: new Writable({ write(chunk, _encoding, callback) { stdout += String(chunk); callback(); } }),
+      error: new Writable({ write(_chunk, _encoding, callback) { callback(); } }),
+      launchNamiMail: async (argumentsList) => {
+        assert.equal(argumentsList.length, 1);
+        const pairingRequestId = /^--agent-pair=(.+)$/.exec(argumentsList[0] ?? "")?.[1];
+        assert.ok(pairingRequestId);
+        await writePairingOutcome(directory, { requestId: pairingRequestId, ...fixture.outcome });
+      },
+    });
+    assert.equal(exitCode, fixture.code === "HOST_UNAVAILABLE" ? 3 : 4);
+    const envelope = JSON.parse(stdout) as CliEnvelope;
+    assert.equal(envelope.success, false);
+    assert.equal(envelope.error?.code, fixture.code);
+    assert.equal(envelope.error?.retryable, fixture.retryable);
+    assert.match(envelope.error?.message ?? "", fixture.message);
+    if (fixture.suggestion) assert.match(envelope.error?.suggestion ?? "", fixture.suggestion);
+  }
+
+  await assert.rejects(
+    writePairingOutcome(directory, { requestId, status: "rejected", failure: "host-unavailable" }),
+    /pairing outcome is invalid/,
+  );
 });

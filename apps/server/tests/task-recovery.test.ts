@@ -7,7 +7,7 @@ import { openDatabase } from "../src/db.js";
 import { seedRecoveryFixture } from "./helpers/recovery-fixture.js";
 import { acceptFlagsTask } from "../src/tasks/kinds/flags.js";
 import { acceptMoveTask } from "../src/tasks/kinds/move.js";
-import { settleTask, taskRow, openTaskPayload, recordTask, deliveryTaskList } from "../src/tasks/store.js";
+import { settleTask, taskRow, openTaskPayload, recordTask, deliveryTaskList, taskItems } from "../src/tasks/store.js";
 import { retryTaskItems, taskRecoveryDetails } from "../src/tasks/recovery.js";
 import { registerTaskRecoveryRoutes } from "../src/routes/task-recovery.js";
 import { createOutboundAttachment } from "../src/outbound-attachments.js";
@@ -30,6 +30,23 @@ describe("user task recovery", () => {
     expect(child.parent_id).toBe(original!.id);
     expect(openTaskPayload<{ entries: Array<{ add: string[] }> }>(f.key, child)?.entries[0]?.add).toEqual(["\\Seen"]);
     expect(retryTaskItems(f.deps, original!.id, ["message"]).retried).toBe(0);
+  });
+  it("groups selected flag retries by requested patch and starts them once", () => {
+    const f = fixture();
+    const insert = f.db.prepare(`INSERT INTO messages
+      (id, account_id, mailbox, uid, subject, from_name, from_address, sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at)
+      SELECT ?, account_id, mailbox, ?, '', '', '', sent_at, '', '', '', ?, 0, 0, created_at FROM messages WHERE id = 'message'`);
+    insert.run("second", 2, "[]");
+    insert.run("read", 3, JSON.stringify(["\\Seen"]));
+    const ids = ["message", "second", "read"];
+    const [batch] = acceptFlagsTask(f.deps, { messageIds: ids, patch: { seen: true, flagged: true } }).handles;
+    settleTask(f.db, batch!.id, "failed", null);
+    f.scheduler.start.mockClear();
+
+    const retry = retryTaskItems(f.deps, batch!.id, ids);
+    expect(retry).toMatchObject({ retried: 3, skipped: 0 });
+    expect(retry.taskIds.map((id) => taskItems(f.db, id).map((item) => item.message_id))).toEqual([["message", "second"], ["read"]]);
+    expect(f.scheduler.start.mock.calls).toEqual(retry.taskIds.map((id) => [id]));
   });
   it("falls back to the position check for a completed slice with a pre-outcome failed count", () => {
     const f = fixture();
@@ -89,5 +106,20 @@ describe("user task recovery", () => {
     markSubmissionFailed(f.db, f.key, submission.id, "fixture", "fixture");
     markSubmissionSubmitted(f.db, f.key, submission.id, "<sent@example.test>");
     expect((await app.inject({ method: "POST", url, payload: {} })).statusCode).toBe(409);
+  });
+
+  it("refuses a recovery draft while an older failed ledger entry still has an active send task", async () => {
+    const f = fixture();
+    const submission = prepareSubmission(f.db, f.key, { accountId: "account", accountEmail: "me@example.test", request: {
+      to: ["ada@example.test"], subject: "Automatic retry", text: "First SMTP attempt was refused", attachmentTokens: [],
+    } }).submission;
+    const taskId = recordTask(f.db, f.key, { accountId: "account", kind: "send", submissionId: submission.id });
+    markSubmissionFailed(f.db, f.key, submission.id, "fixture", "Temporary refusal");
+    const app = Fastify(); registerTaskRecoveryRoutes(app, { db: f.db, masterKey: f.key }, f.scheduler); cleanups.push(() => app.close());
+    const url = `/api/submissions/${submission.id}/retry-draft`;
+
+    expect((await app.inject({ method: "POST", url, payload: {} })).statusCode).toBe(409);
+    settleTask(f.db, taskId, "failed", null);
+    expect((await app.inject({ method: "POST", url, payload: {} })).statusCode).toBe(200);
   });
 });

@@ -1,9 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 // The sandboxed preload cannot require sibling modules outside the packaged
-// asar, so the channel name is declared here and pinned to the canonical
-// value in agent/confirmation-channel.cts by tests/preload-channel-sync.test.ts.
+// asar, so the channel names are mirrored here and checked against
+// agent/confirmation-channel.cts by tests/preload-channel-sync.test.ts.
 const agentConfirmationIpcChannel = "nami:resolve-agent-confirmation";
+const externalPairingPromptIpcChannel = "nami:external-pairing-prompt";
+const externalPairingsChangedIpcChannel = "nami:external-pairings-changed";
+const historyNavigationIpcChannel = "nami:history-navigation";
 
 // The frameless window draws its own controls in the renderer; these channels
 // are pinned to the handlers in main.mts by tests/preload-channel-sync.test.ts.
@@ -101,6 +104,7 @@ const agentConfirmationDecisions = ["approve", "reject"] as const;
 const agentConfirmationResultKeys = new Set(["ok"]);
 const agentConfirmationActionSelector = "button[data-nami-agent-confirmation-id][data-nami-agent-confirmation-decision]";
 const agentConfirmationCardSelector = "[data-nami-agent-confirmation-card]";
+const externalPairingDialogSelector = "dialog[open][data-nami-external-pairing-dialog]";
 
 export type DesktopUpdatePhase = typeof updatePhases[number];
 export type DesktopUpdateSuppression = typeof updateSuppressions[number];
@@ -149,6 +153,19 @@ type ConfirmationActionElement = {
 type ConfirmationDocument = {
   addEventListener?: (type: "click", listener: (event: unknown) => void, options?: { capture?: boolean }) => void;
   removeEventListener?: (type: "click", listener: (event: unknown) => void, options?: { capture?: boolean }) => void;
+};
+
+type ConfirmationKeyEvent = {
+  key: string;
+  isTrusted: boolean;
+  target: unknown;
+  preventDefault: () => void;
+  stopImmediatePropagation: () => void;
+};
+
+type ConfirmationKeyboardTarget = {
+  addEventListener?: (type: "keydown", listener: (event: ConfirmationKeyEvent) => void, options?: { capture?: boolean }) => void;
+  removeEventListener?: (type: "keydown", listener: (event: ConfirmationKeyEvent) => void, options?: { capture?: boolean }) => void;
 };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -268,7 +285,7 @@ export function trustedDesktopAgentConfirmationRequest(event: unknown): DesktopA
   if (click.isTrusted !== true) return undefined;
   const target = confirmationActionElement(click.target);
   const button = target ? confirmationActionElement(target.closest(agentConfirmationActionSelector)) : undefined;
-  if (!button || button.disabled === true) return undefined;
+  if (!button || button.disabled === true || button.getAttribute("aria-disabled") === "true") return undefined;
   const request = normalizeDesktopAgentConfirmationRequest(
     button.getAttribute("data-nami-agent-confirmation-id"),
     button.getAttribute("data-nami-agent-confirmation-decision"),
@@ -286,10 +303,10 @@ export function installTrustedDesktopAgentConfirmationClickHandler(
   documentTarget: ConfirmationDocument | undefined,
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
   publish: (result: DesktopAgentConfirmationResult) => void,
+  keyboardTarget?: ConfirmationKeyboardTarget,
 ): () => void {
   const inFlight = new Set<string>();
-  const listener = (event: unknown) => {
-    const request = trustedDesktopAgentConfirmationRequest(event);
+  const resolve = (request: DesktopAgentConfirmationRequest | undefined) => {
     if (!request || inFlight.has(request.confirmationId)) return;
     inFlight.add(request.confirmationId);
     const publishResult = (ok: boolean) => publish(Object.freeze({ ...request, ok }));
@@ -302,11 +319,27 @@ export function installTrustedDesktopAgentConfirmationClickHandler(
       inFlight.delete(request.confirmationId);
     }
   };
-  documentTarget?.addEventListener?.("click", listener, { capture: true });
-  return () => documentTarget?.removeEventListener?.("click", listener, { capture: true });
+  const onClick = (event: unknown) => resolve(trustedDesktopAgentConfirmationRequest(event));
+  const onKeyDown = (event: ConfirmationKeyEvent) => {
+    if (!event.isTrusted) return;
+    const dialog = confirmationActionElement(confirmationActionElement(event.target)?.closest(externalPairingDialogSelector));
+    if (!dialog) return;
+    // Let the browser handle focus, scrolling and button activation in the top-layer dialog.
+    // App shortcuts and focus traps underneath the dialog should not handle these keys.
+    event.stopImmediatePropagation();
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    resolve(normalizeDesktopAgentConfirmationRequest(dialog.getAttribute("data-nami-agent-confirmation-id"), "reject"));
+  };
+  documentTarget?.addEventListener?.("click", onClick, { capture: true });
+  keyboardTarget?.addEventListener?.("keydown", onKeyDown, { capture: true });
+  return () => {
+    documentTarget?.removeEventListener?.("click", onClick, { capture: true });
+    keyboardTarget?.removeEventListener?.("keydown", onKeyDown, { capture: true });
+  };
 }
 
-const rendererEvents = globalThis as unknown as {
+const rendererEvents = globalThis as unknown as ConfirmationKeyboardTarget & {
   addEventListener?: (type: "online", listener: () => void) => void;
   document?: ConfirmationDocument;
 };
@@ -324,6 +357,7 @@ if (contextBridge && ipcRenderer) {
         }
       }
     },
+    rendererEvents,
   );
   rendererEvents.addEventListener?.("online", () => {
     ipcRenderer.send("nami:update-network-online");
@@ -378,6 +412,17 @@ if (contextBridge && ipcRenderer) {
       confirmationResultListeners.add(resultListener);
       return () => confirmationResultListeners.delete(resultListener);
     },
+    getExternalPairingPrompt: () => ipcRenderer.invoke(externalPairingPromptIpcChannel),
+    onExternalPairingPrompt: (listener: (prompt: unknown) => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, prompt: unknown) => listener(prompt);
+      ipcRenderer.on(externalPairingPromptIpcChannel, wrapped);
+      return () => ipcRenderer.removeListener(externalPairingPromptIpcChannel, wrapped);
+    },
+    onExternalPairingsChanged: (listener: () => void) => {
+      const wrapped = () => listener();
+      ipcRenderer.on(externalPairingsChangedIpcChannel, wrapped);
+      return () => ipcRenderer.removeListener(externalPairingsChangedIpcChannel, wrapped);
+    },
     getUpdateStatus: (): Promise<DesktopUpdateSnapshot | undefined> => invokeUpdateSnapshot("nami:update-get-status"),
     checkForUpdates: (): Promise<DesktopUpdateSnapshot | undefined> => invokeUpdateSnapshot("nami:update-check"),
     downloadUpdate: (): Promise<DesktopUpdateSnapshot | undefined> => invokeUpdateSnapshot("nami:update-download"),
@@ -411,6 +456,13 @@ if (contextBridge && ipcRenderer) {
       const wrapped = () => listener();
       ipcRenderer.on("nami:open-inbox", wrapped);
       return () => ipcRenderer.removeListener("nami:open-inbox", wrapped);
+    },
+    onHistoryNavigation: (listener: (direction: "back" | "forward") => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, direction: unknown) => {
+        if (direction === "back" || direction === "forward") listener(direction);
+      };
+      ipcRenderer.on(historyNavigationIpcChannel, wrapped);
+      return () => { ipcRenderer.removeListener(historyNavigationIpcChannel, wrapped); };
     },
     onSettingsChanged: (listener: () => void) => {
       const wrapped = () => listener();

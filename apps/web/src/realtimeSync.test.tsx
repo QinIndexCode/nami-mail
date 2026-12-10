@@ -294,7 +294,7 @@ describe("useRealtimeSync event vocabulary", () => {
   });
 });
 
-describe("useRealtimeSync fallback poll liveness", () => {
+describe("useRealtimeSync mailbox freshness", () => {
   it("a malformed frame does not postpone the poll while a valid one still resets it", async () => {
     let now = 1_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -304,7 +304,7 @@ describe("useRealtimeSync fallback poll liveness", () => {
       return 1;
     }) as unknown as typeof window.setInterval);
     const onRefresh = vi.fn();
-    const unmount = await mountEvents({ onRefresh });
+    const unmount = await mountEvents({ onRefresh, onTaskSettled: noop });
 
     // A validated frame marks the stream healthy at t0.
     await dispatch("task-settled", {
@@ -328,6 +328,38 @@ describe("useRealtimeSync fallback poll liveness", () => {
     await act(async () => { tick?.(); });
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
+    unmount();
+  });
+
+  it("refreshes the mailbox on the poll when the stream only delivers progress or settings", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    let tick: (() => void) | undefined;
+    vi.spyOn(window, "setInterval").mockImplementation(((callback: () => void) => {
+      tick = callback;
+      return 1;
+    }) as unknown as typeof window.setInterval);
+    const onRefresh = vi.fn();
+    const unmount = await mountEvents({ onRefresh });
+
+    await dispatch("task-progress", { payload: { accountId: "a1", taskId: "t1", total: 20, updated: 1, failed: 0 } });
+    await dispatch("sync.progress", { payload: { accountId: "a1", folder: "INBOX", processed: 1, totalEstimate: 20 } });
+    await dispatch("settings.changed", { payload: {} });
+    expect(onRefresh).not.toHaveBeenCalled();
+    await act(async () => { tick?.(); });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("refreshes after reconnect to recover changes from the disconnected interval", async () => {
+    const onRefresh = vi.fn();
+    const unmount = await mountEvents({ onRefresh });
+    await act(async () => { sources[0]?.open(); });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    await act(async () => { sources[0]?.fail(); });
+    await drainRetries();
+    await act(async () => { sources.at(-1)?.open(); });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

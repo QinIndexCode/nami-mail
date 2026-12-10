@@ -14,24 +14,22 @@ function extractChannelLiteral(source: string, variableName: string): string {
   return literal;
 }
 
-test("the sandboxed preload and the agent module agree on the confirmation IPC channel", async () => {
+test("the sandboxed preload and the agent module agree on the confirmation and pairing IPC channels", async () => {
   const [preloadSource, agentSource] = await Promise.all([
     readFile(path.join(desktopRoot, "src", "preload.cts"), "utf8"),
     readFile(path.join(desktopRoot, "src", "agent", "confirmation-channel.cts"), "utf8"),
   ]);
-  assert.equal(
-    extractChannelLiteral(preloadSource, "agentConfirmationIpcChannel"),
-    extractChannelLiteral(agentSource, "agentConfirmationIpcChannel"),
-    "The preload declares its channel locally (a sandboxed preload cannot require sibling modules), "
-    + "so it must stay in sync with agent/confirmation-channel.cts.",
-  );
+  for (const channel of ["agentConfirmationIpcChannel", "externalPairingPromptIpcChannel", "externalPairingsChangedIpcChannel"]) {
+    assert.equal(extractChannelLiteral(preloadSource, channel), extractChannelLiteral(agentSource, channel));
+  }
 });
 
-test("the preload window-control channels match the handlers registered in main.mts", async () => {
+test("the preload window-control and navigation channels match main.mts", async () => {
   const [preloadSource, mainSource] = await Promise.all([
     readFile(path.join(desktopRoot, "src", "preload.cts"), "utf8"),
     readFile(path.join(desktopRoot, "src", "main.mts"), "utf8"),
   ]);
+  assert.equal(extractChannelLiteral(preloadSource, "historyNavigationIpcChannel"), extractChannelLiteral(mainSource, "historyNavigationIpcChannel"));
   const windowControlsMatch = preloadSource.match(/const windowControlChannels = \{([\s\S]*?)\} as const;/);
   assert.ok(windowControlsMatch, "Expected a windowControlChannels declaration in the preload.");
   const windowControlsBody = windowControlsMatch[1];

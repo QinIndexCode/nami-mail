@@ -34,8 +34,8 @@ export default defineConfig({
   },
   webServer: [
     {
-      // Seeds a 6-message database, then runs the server against it.
-      command: "node scripts/e2e-real/serve-fixture.mjs --port " + apiPort + " --count 6 --dir data/e2e-real",
+      // Keep more than one page of unread mail for the selection regression.
+      command: "node scripts/e2e-real/serve-fixture.mjs --port " + apiPort + " --count 160 --dir data/e2e-real",
       url: `${apiUrl}/api/stats`,
       reuseExistingServer: false,
       timeout: 90_000,

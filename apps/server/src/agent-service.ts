@@ -26,6 +26,8 @@ import {
   type ProviderConfiguration,
 } from "./agent/provider-service.js";
 import { AgentServiceError, now, requiredText } from "./agent/agent-shared.js";
+import { ChatGptPlanCredentialStore } from "./agent/siwc/credential-store.js";
+import { ChatGptPlanOAuthService, createOAuth4WebApiTransport } from "./agent/siwc/oauth.js";
 export type {
   AgentProviderKind,
   AgentProviderInput,
@@ -213,6 +215,8 @@ export type AgentServiceOptions = {
   masterKey: Buffer;
   lifecycle: AccountLifecycleStore;
   sourceEvents: AgentSourceEventOutbox;
+  chatGptPlanOAuth?: ChatGptPlanOAuthService;
+  chatGptPlanFetch?: typeof globalThis.fetch;
   /**
    * Electron main injects this opaque pair directly into the local runtime.
    * The capability is never serialized, persisted, or exposed to HTTP/IPC.
@@ -309,6 +313,7 @@ function linkAbortSignals(controller: AbortController, signals: readonly (AbortS
  * execution but delegates actual model transport to the provider adapter.
  */
 export class AgentService {
+  readonly chatGptPlanOAuth: ChatGptPlanOAuthService;
   private readonly providerService: AgentProviderService;
   private readonly mcpManager: AgentMcpServerManager;
   private readonly audit: EncryptedAgentAuditStore;
@@ -327,7 +332,14 @@ export class AgentService {
   private readonly engine: AgentRunEngine;
 
   constructor(private readonly options: AgentServiceOptions) {
-    this.providerService = new AgentProviderService(options.db, options.masterKey);
+    this.chatGptPlanOAuth = options.chatGptPlanOAuth ?? new ChatGptPlanOAuthService(
+      new ChatGptPlanCredentialStore(options.db, options.masterKey),
+      createOAuth4WebApiTransport(),
+    );
+    this.providerService = new AgentProviderService(options.db, options.masterKey, {
+      oauth: this.chatGptPlanOAuth,
+      fetchImpl: options.chatGptPlanFetch,
+    });
     this.audit = new EncryptedAgentAuditStore(options.db, options.masterKey, options.lifecycle);
     this.memory = options.memoryStore ?? new EncryptedAgentMemoryStore(options.db, options.masterKey);
     this.decisionAudit = new EncryptedAutoReplyDecisionStore(options.db, options.masterKey);
@@ -924,7 +936,7 @@ export class AgentService {
   private resolveProvider(id: string): LlmProvider | undefined {
     const configuration = this.providerService.get(id);
     if (!configuration) return undefined;
-    const summary = providerSummary(configuration);
+    const summary = this.providerService.summary(configuration);
     if (!summary.configured) return undefined;
     return this.providerService.adapterFor(configuration);
   }
@@ -1274,8 +1286,11 @@ export class AgentService {
     const providerId = requiredText(id, "模型", 128);
     const configuration = this.providerService.get(providerId);
     if (!configuration) throw new AgentServiceError("NOT_FOUND", "选择的模型配置不存在。", 404);
-    if (!providerSummary(configuration).configured) {
-      throw new AgentServiceError("PROVIDER_AUTH_FAILED", "模型配置尚未完成。请检查地址、模型名称和 API Key。", 422, false);
+    if (!this.providerService.summary(configuration).configured) {
+      const message = configuration.kind === "chatgpt-plan"
+        ? "ChatGPT 账户不可用。请重新连接该账户。"
+        : "模型配置尚未完成。请检查地址、模型名称和 API Key。";
+      throw new AgentServiceError("PROVIDER_AUTH_FAILED", message, 422, false);
     }
     return configuration;
   }

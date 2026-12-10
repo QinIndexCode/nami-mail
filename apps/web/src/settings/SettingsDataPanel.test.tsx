@@ -19,6 +19,16 @@ describe("Data and privacy controls", () => {
     await act(async () => { root.render(<I18nProvider><SettingsDataPanel /></I18nProvider>); });
   });
   afterEach(async () => { await act(async () => { root.unmount(); }); container.remove(); document.querySelectorAll(".settings-data-dialog-backdrop").forEach((node) => node.remove()); });
+  it("keeps the remote image setting searchable and its privacy warning visible while the policy loads", async () => {
+    vi.mocked(request).mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => { root.render(<I18nProvider><SettingsDataPanel key="loading-policy" /></I18nProvider>); });
+    const policy = container.querySelector<HTMLButtonElement>("#image-policy-default #image-policy-select")!;
+    expect(policy.disabled).toBe(true);
+    const descriptionId = policy.getAttribute("aria-describedby");
+    const description = document.getElementById(descriptionId!);
+    expect(description?.textContent).toContain("发件人");
+    expect(description?.hasAttribute("data-tooltip")).toBe(false);
+  });
   it("requires a validated preview and explicit confirmation before activation", async () => {
     vi.mocked(previewApplicationBackup).mockResolvedValue({ id: "preview", createdAt: "2026-11-07T00:00:00Z", schemaVersion: 5, counts: { messages: 1 }, files: 1, bytes: 4096 });
     vi.mocked(activateApplicationBackup).mockResolvedValue({ ok: true });

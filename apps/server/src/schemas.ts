@@ -14,6 +14,7 @@ import {
 } from "@nami/agent-contracts";
 import { ATTACHMENT_KINDS, type AttachmentKind } from "./attachment-kind.js";
 import { supportedLocale } from "./localization.js";
+import { SIWC_RESOURCE } from "./agent/siwc/oauth.js";
 
 export const credentialsSchema = z.object({
   email: z.email().transform((value) => value.trim().toLowerCase()),
@@ -201,8 +202,8 @@ export const translationConfigurationPatchSchema = z.object({
   (patch) => Object.keys(patch).length > 0,
   { message: "At least one translation configuration value is required." },
 ).refine(
-  (patch) => !(patch.primary === "custom" && !patch.endpoint),
-  { message: "A custom primary provider requires an endpoint." },
+  (patch) => patch.primary === undefined || patch.primary !== patch.backup,
+  { message: "Translation providers must be distinct." },
 );
 
 /**
@@ -214,23 +215,31 @@ export const settingsPatchSchema = appSettingsPatchSchema
   .extend({ locale: interfaceLocaleSchema.optional() })
   .strict();
 
-export const agentProviderSchema = z.object({
+const agentProviderFields = z.object({
   label: z.string().trim().min(1).max(128),
-  // Single-sourced with the contracts enum: adding a kind there must be the
-  // only change needed to accept it on the wire.
-  kind: agentProviderKindSchema,
-  endpoint: z.string().trim().min(1).max(2_048),
   model: z.string().trim().min(1).max(256),
-  embeddingModel: z.string().trim().max(256).optional(),
-  apiKey: z.string().max(8_192).optional(),
-  clearApiKey: z.boolean().optional(),
   timeoutMs: z.number().int().min(1_000).max(120_000),
   allowCloudMailContent: z.boolean(),
   makeDefault: z.boolean().optional(),
-  contextWindowTokens: z.number().int().min(1_000).max(2_000_000).optional(),
-  maxOutputTokens: z.number().int().min(256).max(64_000).optional(),
+  contextWindowTokens: z.number().int().min(1_000).max(2_000_000).nullable().optional(),
+  maxOutputTokens: z.number().int().min(256).max(64_000).nullable().optional(),
   modalities: modelInputModalitiesSchema.optional(),
 }).strict();
+
+export const agentProviderSchema = z.discriminatedUnion("kind", [
+  agentProviderFields.extend({
+    kind: agentProviderKindSchema.exclude(["chatgpt-plan"]),
+    endpoint: z.string().trim().min(1).max(2_048),
+    embeddingModel: z.string().trim().max(256).optional(),
+    apiKey: z.string().max(8_192).optional(),
+    clearApiKey: z.boolean().optional(),
+  }),
+  agentProviderFields.extend({
+    kind: z.literal("chatgpt-plan"),
+    endpoint: z.literal(SIWC_RESOURCE),
+    credentialId: z.string().trim().min(1).max(128),
+  }),
+]);
 
 export const agentMcpServerSchema = z.object({
   label: z.string().trim().min(1).max(128),

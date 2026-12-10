@@ -474,6 +474,7 @@ describe("task migration: the legacy stores become one tasks table", () => {
     withMigrated((db) => {
       expect(taskRow(db, SCHEDULED_SEND)).toStrictEqual({
         id: SCHEDULED_SEND,
+        flags_reconciled: null,
         account_id: ALPHA,
         kind: "send",
         scope: "single",

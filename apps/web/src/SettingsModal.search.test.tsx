@@ -29,10 +29,12 @@ describe("SettingsModal sidebar search", () => {
     document.body.append(container);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ items: [], defaultProviderId: null, pairings: [] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })),
+      vi.fn(async (request: string) => {
+        const body = request.endsWith("/api/translation/configuration")
+          ? { ok: true, enabled: false, endpoint: "", apiKeyConfigured: false, source: "none", timeoutMs: 25_000, primary: "google", backup: "mymemory", providers: [] }
+          : { items: [], defaultProviderId: null, pairings: [], quarantined: [] };
+        return Response.json(body);
+      }),
     );
   });
 
@@ -56,6 +58,7 @@ describe("SettingsModal sidebar search", () => {
             settings={defaultAppSettings}
             accounts={[]}
             demoMode
+            categoryRequest={{ category: "language", nonce: 1 }}
             onClose={() => undefined}
             onSettingsChange={() => undefined}
             {...props}
@@ -65,60 +68,54 @@ describe("SettingsModal sidebar search", () => {
     });
   };
 
+  const searchInput = () => container.querySelector<HTMLInputElement>(".settings-nav-search-input")!;
+  const typeQuery = (value: string) => act(async () => {
+    const input = searchInput();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const press = (key: string, options: KeyboardEventInit = {}) => act(async () => {
+    searchInput().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+  });
+  const pressResult = (id: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>(`[data-settings-search-result="${id}"]`)!.click();
+  });
+  const nextFrame = () => act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+
   it("renders the sidebar search input with localized placeholder", () => {
     renderModal();
 
-    const searchInput = container.querySelector<HTMLInputElement>(".settings-nav-search-input");
-    expect(searchInput).not.toBeNull();
-    expect(searchInput?.placeholder).toBe("搜索设置...");
+    expect(searchInput().placeholder).toBe("搜索设置...");
+    expect(searchInput().getAttribute("aria-autocomplete")).toBe("list");
     expect(container.querySelector(".settings-nav-search-icon")).not.toBeNull();
   });
 
-  it("filters categories and shows matched items for semantic queries", async () => {
+  it("updates results while typing without changing the current panel", async () => {
     renderModal();
 
-    const searchInput = container.querySelector<HTMLInputElement>(".settings-nav-search-input")!;
     expect(container.querySelectorAll(".settings-nav-item").length).toBe(11);
 
-    // Type semantic synonym "暗色" (which corresponds to theme dark mode in Appearance)
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(searchInput, "暗色");
-      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeQuery("暗色");
 
-    // Should auto-switch to appearance panel
-    expect(container.querySelector('[data-settings-nav="appearance"]')).not.toBeNull();
-
-    // Results in sidebar should show Appearance
+    expect(container.querySelector('[data-settings-nav="language"]')).not.toBeNull();
+    expect(container.querySelector('[data-settings-nav="appearance"]')).toBeNull();
     const results = container.querySelectorAll(".settings-search-result-group");
     expect(results.length).toBe(1);
     expect(results[0].textContent).toContain("外观");
     expect(results[0].textContent).toContain("主题");
 
-    // Click the clear button
     const clearBtn = container.querySelector<HTMLButtonElement>(".settings-nav-search-clear");
-    expect(clearBtn).not.toBeNull();
-
-    await act(async () => {
-      clearBtn?.click();
-    });
-
-    // All categories restored
+    await act(async () => clearBtn!.click());
     expect(container.querySelectorAll(".settings-nav-item").length).toBe(11);
-    expect(searchInput.value).toBe("");
+    expect(searchInput().value).toBe("");
   });
 
   it("shows empty state when no settings match the query", async () => {
     renderModal();
 
-    const searchInput = container.querySelector<HTMLInputElement>(".settings-nav-search-input")!;
-
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(searchInput, "xyznonexistentfoo");
-      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeQuery("xyznonexistentfoo");
 
     const empty = container.querySelector(".settings-nav-search-empty");
     expect(empty).not.toBeNull();
@@ -129,39 +126,64 @@ describe("SettingsModal sidebar search", () => {
   it("clears search query on Escape key inside search input", async () => {
     renderModal();
 
-    const searchInput = container.querySelector<HTMLInputElement>(".settings-nav-search-input")!;
+    await typeQuery("通知");
+    expect(searchInput().value).toBe("通知");
+    await press("Escape");
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(searchInput, "通知");
-      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    expect(searchInput.value).toBe("通知");
-
-    await act(async () => {
-      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-
-    expect(searchInput.value).toBe("");
+    expect(searchInput().value).toBe("");
     expect(container.querySelectorAll(".settings-nav-item").length).toBe(11);
   });
 
-  it("selects category when pressing Enter in search input with results", async () => {
+  it("ignores Enter during composition and selects the result after composition ends", async () => {
     renderModal();
 
-    const searchInput = container.querySelector<HTMLInputElement>(".settings-nav-search-input")!;
-
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(searchInput, "翻译");
-      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    await act(async () => {
-      searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
+    await typeQuery("翻译");
+    await press("Enter", { isComposing: true });
+    expect(container.querySelector('[data-settings-nav="language"]')).not.toBeNull();
+    await press("Enter");
 
     expect(container.querySelector('[data-settings-nav="translation"]')).not.toBeNull();
+    expect(searchInput().value).toBe("");
+  });
+
+  it("opens and focuses a selected CLI permission result by keyboard", async () => {
+    renderModal({ demoMode: false });
+
+    await typeQuery("CLI");
+    await press("ArrowDown");
+    expect(container.querySelector('[role="option"][aria-selected="true"]')?.getAttribute("data-settings-search-result")).toBe("connections-cli");
+    await press("ArrowDown");
+    const option = container.querySelector('[data-settings-search-result="connections-cli-permissions"]');
+    expect(searchInput().getAttribute("aria-activedescendant")).toBe(option?.id);
+    await press("Enter");
+    await nextFrame();
+
+    expect(container.querySelector("#connections-cli-tab")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement?.id).toBe("agent-cli-access-level-conn");
+  });
+
+  it("activates a different connection tab when already in the same category", async () => {
+    renderModal({ demoMode: false });
+
+    await typeQuery("已授权客户端");
+    await pressResult("connections-pairings");
+    expect(container.querySelector("#connections-pairings-panel")).not.toBeNull();
+
+    await typeQuery("MCP 访问权限");
+    await pressResult("connections-mcp-permissions");
+    await nextFrame();
+    expect(container.querySelector("#connections-mcp-tab")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement?.id).toBe("agent-mcp-access-level-conn");
+  });
+
+  it("lands on the ChatGPT subscription card via its SIWC alias", async () => {
+    renderModal({ demoMode: false });
+
+    await typeQuery("SIWC");
+    await pressResult("chatgpt-plan");
+    await nextFrame();
+
+    expect(container.querySelector("#settings-nav-models")?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement?.id).toBe("models-chatgpt-plan-title");
   });
 });

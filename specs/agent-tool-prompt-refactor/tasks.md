@@ -28,9 +28,9 @@
 
 ## P0-4 Responses reasoning / item id 回放
 - [x] T4.1 新增并执行 `scripts/probe-openai-responses-reasoning.mjs`（无凭证退出码 2），结论写入 `probe-responses-reasoning.md`。
-- [x] T4.2 **BLOCKED（本环境无凭证）**：按规格不扩展契约，避免写入猜测协议。
-- [x] T4.3 **BLOCKED（同 T4.2）**：未实现收集与回放。
-- [x] T4.4 **BLOCKED（同 T4.2）**：测试与反证待探针产出结论后补做。
+- [ ] T4.2 **待兼容性验证**：原生 OpenAI Responses 的回放方式有公开文档。兼容端点的支持范围仍需用探针确认。
+- [ ] T4.3 实现已确认支持的推理项收集与回放。
+- [ ] T4.4 补齐真实端点验收与本地回归。
 
 ## P0-5 工具输入错误附带 issue.path
 - [x] T5.1 `tool-registry.ts` 输出 `at <path>: <code> [expected ...]`，不回显 `issue.message`，限 3 条 / 300 字。

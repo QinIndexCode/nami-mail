@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Calendar,
-  CircleHelp,
   Cpu,
   LoaderCircle,
   Lock,
@@ -30,11 +29,15 @@ import {
 import { type SettingsCategoryId } from "./settings-categories";
 import { ModelFeedbackLine } from "./SettingsModelDialog";
 import SettingsModelMcpDialog from "./SettingsModelMcpDialog";
+import { SettingsFieldHelp } from "./SettingsUIComponents";
 import { mcpDotClass, mcpSummary } from "./settings-models";
 import { useMcpServers } from "./useSettingsModels";
 
+type ToolsTab = "builtin" | "mcp";
+
 export type SettingsToolsSectionProps = {
   t: Translate;
+  tabRequest?: { tab: ToolsTab };
   demoMode?: boolean;
   currentSettings?: AppSettings;
   onSelectCategory?: (category: SettingsCategoryId) => void;
@@ -45,6 +48,7 @@ export type SettingsToolsSectionProps = {
 
 export default function SettingsToolsSection({
   t,
+  tabRequest,
   demoMode = false,
   currentSettings,
   onSelectCategory,
@@ -52,9 +56,13 @@ export default function SettingsToolsSection({
   onBusyChange,
   overlayHostRef,
 }: SettingsToolsSectionProps) {
-  const [activeTab, setActiveTab] = useState<"builtin" | "mcp">("builtin");
+  const [activeTab, setActiveTab] = useState<ToolsTab>(() => tabRequest?.tab ?? "builtin");
   const [selectedDomain, setSelectedDomain] = useState<"all" | BuiltinToolDomain>("all");
   const [searchQuery, setSearchQuery] = useState("");
+
+  useLayoutEffect(() => {
+    if (tabRequest) setActiveTab(tabRequest.tab);
+  }, [tabRequest]);
 
   const accessLevel = currentSettings?.agentAccessLevel ?? "send-confirmed";
   const writesLocked = accessLevel === "read-only";
@@ -124,15 +132,7 @@ export default function SettingsToolsSection({
         <div>
           <span id="tools-settings-title">
             {t("settings.tools.title")}
-            <span
-              className="field-help-icon"
-              data-tooltip={t("settings.tools.desc")}
-              aria-label={t("settings.tools.desc")}
-              tabIndex={0}
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
+            <SettingsFieldHelp text={t("settings.tools.desc")} />
           </span>
         </div>
       </div>
@@ -163,7 +163,7 @@ export default function SettingsToolsSection({
         >
           <Server size={14} aria-hidden="true" />
           <span>{t("settings.tools.tabs.mcp")}</span>
-          <span className="connections-tab-count">{mcp.servers.length}</span>
+          {mcp.servers.length > 0 && <span className="connections-tab-count">{mcp.servers.length}</span>}
         </button>
       </div>
 
@@ -200,7 +200,7 @@ export default function SettingsToolsSection({
           </div>
 
           {/* Domain Filter Pills & Search */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginTop: 2, marginBottom: 2 }}>
+          <div className="connections-toolbar-row tools-filter-toolbar">
             <div className="connections-shell-tabs" role="group" aria-label={t("settings.tools.filterLabel")}>
               <button
                 type="button"
@@ -249,7 +249,7 @@ export default function SettingsToolsSection({
             </div>
 
             {/* Quick Search */}
-            <div style={{ position: "relative", minWidth: 200, flex: "0 1 220px" }}>
+            <div style={{ position: "relative", flex: "0 1 220px" }}>
               <Search
                 size={12}
                 style={{
@@ -267,6 +267,7 @@ export default function SettingsToolsSection({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t("settings.tools.search.placeholder")}
+                aria-label={t("settings.tools.search.placeholder")}
                 style={{
                   width: "100%",
                   padding: "4px 26px 4px 26px",
@@ -360,94 +361,104 @@ export default function SettingsToolsSection({
       {/* Tab 2: MCP Server Extensions */}
       {activeTab === "mcp" && (
         <div id="panel-tools-mcp" role="tabpanel" aria-labelledby="tab-tools-mcp" data-models-card="mcp" className="connections-tab-panel">
-          {mcp.loading && mcp.servers.length === 0 && (
-            <p className="settings-empty" role="status">
-              <LoaderCircle className="spin" size={14} aria-hidden="true" />
-              {t("agent.mcpServers.loading")}
-            </p>
-          )}
-          {!mcp.loading && mcp.servers.length === 0 && (
-            <p className="settings-empty" role="status">
-              {t("agent.mcpServers.empty")}
-              <br />
-              {t("agent.mcpServers.emptyDescription")}
-            </p>
-          )}
-          {mcp.servers.map((server) => {
-            const rowDeletePending = mcp.deletePendingId === server.id;
-            const rowChecking = mcp.checkingId === server.id;
-            return (
-              <div key={server.id} className="setting-row" data-model-row="mcp" data-mcp-id={server.id}>
+          {demoMode ? (
+            <p className="settings-empty" role="status">{t("agent.demo.mcpUnavailable")}</p>
+          ) : (
+            <>
+              <div className="setting-row">
                 <div>
                   <strong>
-                    {server.label}
-                    {!server.enabled && (
-                      <span className="settings-model-badge disabled">
-                        {t("agent.mcpServers.status.disabled")}
-                      </span>
-                    )}
+                    {t("agent.mcpServers.title")}
+                    <SettingsFieldHelp text={t("agent.mcpServers.emptyDescription")} />
                   </strong>
-                  <span>{mcpSummary(server, t)}</span>
                 </div>
-                <div className="settings-row-actions">
-                  <span className={`status-dot${mcpDotClass(server)}`} aria-hidden="true" />
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    disabled={mcpBusy}
-                    onClick={() => void mcp.check(server)}
-                  >
-                    {rowChecking ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
-                    {t("agent.mcpServers.check")}
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    disabled={mcpBusy}
-                    onClick={() => mcp.startEdit(server)}
-                  >
-                    <Pencil size={13} />
-                    {t("settings.models.edit")}
-                  </button>
-                  <button
-                    className={`secondary-button danger-button${rowDeletePending ? " settings-model-delete-pending" : ""}`}
-                    type="button"
-                    disabled={mcpBusy}
-                    onClick={() =>
-                      rowDeletePending
-                        ? void mcp.confirmDelete(server.id)
-                        : mcp.requestDelete(server.id)
-                    }
-                  >
-                    <Trash2 size={13} />
-                    {rowDeletePending ? t("agent.mcpServers.deleteConfirm") : t("agent.mcpServers.delete")}
+                <div className="settings-row-actions settings-inline-actions">
+                  <button className="secondary-button" type="button" disabled={mcpBusy} onClick={mcp.startCreate}>
+                    <Plus size={15} />
+                    {t("agent.mcpServers.new")}
                   </button>
                 </div>
               </div>
-            );
-          })}
-          {mcp.deletePendingId !== null && (
-            <p className="settings-model-delete-note">{t("agent.mcpServers.deletePrompt")}</p>
-          )}
-          <div className="settings-inline-actions">
-            <button className="secondary-button" type="button" disabled={mcpBusy} onClick={mcp.startCreate}>
-              <Plus size={15} />
-              {t("agent.mcpServers.new")}
-            </button>
-          </div>
-          {mcp.listError && (
-            <ModelFeedbackLine
-              feedback={{ kind: "error", message: mcp.listError, retry: () => mcp.retryList() }}
-              retryLabel={t("agent.mcpServers.retry")}
-              busy={mcpBusy}
-            />
-          )}
-          {!mcp.editing && mcp.feedback && (
-            <ModelFeedbackLine
-              feedback={mcp.feedback}
-              retryLabel={t("agent.mcpServers.retry")}
-              busy={mcpBusy}
-            />
+              {mcp.loading && mcp.servers.length === 0 && (
+                <p className="settings-empty" role="status">
+                  <LoaderCircle className="spin" size={14} aria-hidden="true" />
+                  {t("agent.mcpServers.loading")}
+                </p>
+              )}
+              {!mcp.loading && !mcp.listError && mcp.servers.length === 0 && (
+                <p className="settings-empty" role="status">{t("agent.mcpServers.empty")}</p>
+              )}
+              {mcp.servers.map((server) => {
+                const rowDeletePending = mcp.deletePendingId === server.id;
+                const rowChecking = mcp.checkingId === server.id;
+                return (
+                  <div key={server.id} className="setting-row" data-model-row="mcp" data-mcp-id={server.id}>
+                    <div>
+                      <strong>
+                        {server.label}
+                        {!server.enabled && (
+                          <span className="settings-model-badge disabled">
+                            {t("agent.mcpServers.status.disabled")}
+                          </span>
+                        )}
+                      </strong>
+                      <span>{mcpSummary(server, t)}</span>
+                    </div>
+                    <div className="settings-row-actions">
+                      <span className={`status-dot${mcpDotClass(server)}`} aria-hidden="true" />
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={mcpBusy}
+                        onClick={() => void mcp.check(server)}
+                      >
+                        {rowChecking ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
+                        {t("agent.mcpServers.check")}
+                      </button>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={mcpBusy}
+                        onClick={() => mcp.startEdit(server)}
+                      >
+                        <Pencil size={13} />
+                        {t("settings.models.edit")}
+                      </button>
+                      <button
+                        className={`secondary-button danger-button${rowDeletePending ? " settings-model-delete-pending" : ""}`}
+                        type="button"
+                        disabled={mcpBusy}
+                        onClick={() =>
+                          rowDeletePending
+                            ? void mcp.confirmDelete(server.id)
+                            : mcp.requestDelete(server.id)
+                        }
+                      >
+                        <Trash2 size={13} />
+                        {rowDeletePending ? t("agent.mcpServers.deleteConfirm") : t("agent.mcpServers.delete")}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {mcp.deletePendingId !== null && (
+                <p className="settings-model-delete-note">{t("agent.mcpServers.deletePrompt")}</p>
+              )}
+              {mcp.listError && (
+                <ModelFeedbackLine
+                  feedback={{ kind: "error", message: mcp.listError, retry: () => mcp.retryList() }}
+                  retryLabel={t("agent.mcpServers.retry")}
+                  busy={mcpBusy}
+                />
+              )}
+              {!mcp.editing && mcp.feedback && (
+                <ModelFeedbackLine
+                  feedback={mcp.feedback}
+                  retryLabel={t("agent.mcpServers.retry")}
+                  busy={mcpBusy}
+                />
+              )}
+            </>
           )}
         </div>
       )}

@@ -1,6 +1,6 @@
 import type { Translate } from "../i18n";
 import { mailErrorMessage } from "../errorPresentation";
-import type { AgentAccessLevel, AppTheme, BackgroundPreset, CloseBehavior, ListDensity, NotificationSound } from "../types";
+import type { AgentAccessLevel, AppSettingsPatch, AppTheme, BackgroundPreset, CloseBehavior, ListDensity, NotificationSound } from "../types";
 
 /**
  * Confirmation kinds the settings modal can raise. Shared here so panel
@@ -15,6 +15,32 @@ export type PendingSettingsConfirmation =
   | "discard-translation-changes"
   | "discard-translation-changes-and-open-models"
   | "enable-full-access";
+
+const confirmationCopyKeys = {
+  "clear-background": ["settings.confirmation.clearBackgroundTitle", "settings.confirmation.clearBackgroundDescription", "settings.confirmation.clearBackgroundAction"],
+  "restore-defaults": ["settings.confirmation.restoreDefaultsTitle", "settings.confirmation.restoreDefaultsDescription", "settings.confirmation.restoreDefaultsAction"],
+  "install-update": ["settings.confirmation.installUpdateTitle", "settings.confirmation.installUpdateDescription", "settings.update.restartAndUpdate"],
+  "remove-translation-configuration": ["settings.confirmation.removeTranslationServiceTitle", "settings.confirmation.removeTranslationServiceDescription", "settings.confirmation.removeTranslationServiceAction"],
+  "remove-translation-api-key": ["settings.confirmation.removeTranslationApiKeyTitle", "settings.confirmation.removeTranslationApiKeyDescription", "settings.confirmation.removeTranslationApiKeyAction"],
+  "discard-translation-changes": ["settings.confirmation.discardTranslationChangesTitle", "settings.confirmation.discardTranslationChangesDescription", "settings.confirmation.discardTranslationChangesAction"],
+  "discard-translation-changes-and-open-models": ["settings.confirmation.discardTranslationChangesTitle", "settings.confirmation.discardTranslationChangesDescription", "settings.confirmation.discardTranslationChangesAndOpenModelsAction"],
+  "enable-full-access": ["settings.agent.fullAccessWarningTitle", "settings.agent.fullAccessWarningDescription", "settings.agent.fullAccessWarningAction"],
+} as const satisfies Record<PendingSettingsConfirmation, readonly [string, string, string]>;
+
+export function settingsConfirmationCopy(t: Translate, kind: PendingSettingsConfirmation, accessPatch?: AppSettingsPatch) {
+  const entry = accessPatch?.agentCliAccessLevel === "full-access"
+    ? "CLI"
+    : accessPatch?.agentMcpAccessLevel === "full-access" ? "MCP" : undefined;
+  if (kind === "enable-full-access" && entry) {
+    return {
+      title: t("settings.connections.fullAccess.title", { entry }),
+      description: t("settings.connections.fullAccess.description"),
+      action: t("settings.connections.fullAccess.enable"),
+    };
+  }
+  const [title, description, action] = confirmationCopyKeys[kind];
+  return { title: t(title), description: t(description), action: t(action) };
+}
 
 /**
  * The themed select owns Escape while its listbox is expanded: an application

@@ -711,6 +711,10 @@ export function migrateTaskStorageInTransaction(db: DatabaseHandle): TaskMigrati
   // each entry is a single statement by construction, and `exec` would accept a
   // multi-statement blob whose contents a reviewer cannot audit line by line.
   for (const statement of TASKS_SCHEMA_STATEMENTS) db.prepare(statement).run();
+  const taskColumns = db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+  if (!taskColumns.some((column) => column.name === "flags_reconciled")) {
+    db.prepare("ALTER TABLE tasks ADD COLUMN flags_reconciled INTEGER").run();
+  }
   // Additive columns for files created before the UID-generation pair existed.
   // `CREATE TABLE IF NOT EXISTS` above cannot add them to an existing table, and
   // this runs on every open, so the guard has to be the column list rather than a

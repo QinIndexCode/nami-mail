@@ -1,4 +1,5 @@
 import { CircleHelp, Minimize2, Monitor, Moon, Power, ShieldCheck, Sun } from "lucide-react";
+import { useId } from "react";
 import { useI18n } from "../i18n";
 import CopyButton from "../CopyButton";
 import type { AppTheme, CloseBehavior } from "../types";
@@ -43,7 +44,16 @@ export function ExternalGuideBlock(props: {
   );
 }
 
+export function SettingsFieldHelp({ text }: { text: string }) {
+  return (
+    <span className="field-help-icon" data-tooltip={text} aria-label={text} tabIndex={0} onMouseDown={(event) => event.preventDefault()}>
+      <CircleHelp size={12} aria-hidden="true" />
+    </span>
+  );
+}
+
 export function Switch({
+  id,
   checked,
   disabled = false,
   label,
@@ -52,6 +62,7 @@ export function Switch({
   privacyNote,
   onChange,
 }: {
+  id?: string;
   checked: boolean;
   disabled?: boolean;
   label: string;
@@ -63,24 +74,15 @@ export function Switch({
   privacyNote?: string;
   onChange: () => void;
 }) {
+  const descriptionId = useId();
   return (
-    <div className="setting-row setting-switch-row">
+    <div className="setting-row setting-switch-row" id={id}>
       <div>
         <strong className="setting-switch-label">
           {label}
-          {tooltip && (
-            <span
-              className="field-help-icon"
-              data-tooltip={tooltip}
-              aria-label={tooltip}
-              tabIndex={0}
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
-          )}
+          {tooltip && <SettingsFieldHelp text={tooltip} />}
         </strong>
-        {description && <span>{description}</span>}
+        {description && <span id={descriptionId}>{description}</span>}
         {privacyNote && <PrivacyNote note={privacyNote} />}
       </div>
       <button
@@ -89,6 +91,7 @@ export function Switch({
         role="switch"
         aria-checked={checked}
         aria-label={label}
+        aria-describedby={description ? descriptionId : undefined}
         disabled={disabled}
         onClick={onChange}
       >

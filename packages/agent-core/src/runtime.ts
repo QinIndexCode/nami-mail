@@ -7,6 +7,7 @@ import {
   type CallerContext,
   type ConfirmationRequest,
   type LlmProvider,
+  type ProviderCallMode,
   type ProviderChatRequest,
   type ProviderHealth,
   type ToolCall,
@@ -73,6 +74,7 @@ export type AgentRuntimeChatRequest = {
   caller: CallerContext;
   chat: ProviderChatRequest;
   signal?: AbortSignal;
+  providerMode?: ProviderCallMode;
 };
 
 export type AgentRuntimeDependencies = {
@@ -300,7 +302,7 @@ export class AgentRuntime {
         return;
       }
       yield event({ type: "status", phase: "model" });
-      for await (const providerEvent of provider.streamChat(request.chat, { signal: request.signal })) {
+      for await (const providerEvent of provider.streamChat(request.chat, { signal: request.signal, mode: request.providerMode })) {
         switch (providerEvent.type) {
           case "response_started":
             break;

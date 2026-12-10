@@ -3,7 +3,6 @@ import {
   BookOpen,
   Bot,
   Cable,
-  CircleHelp,
   FlaskConical,
   MessageSquareReply,
   MessageSquareX,
@@ -15,7 +14,7 @@ import type { Account, AgentAccessLevel, AppSettings } from "../types";
 import type { AgentProviderSummary } from "../agentTypes";
 import AutoReplyScopeEditor from "../AutoReplyScopeEditor";
 import { agentAccessLevelOptions } from "./settings-utils";
-import { NumberStepper, Switch } from "./SettingsUIComponents";
+import { NumberStepper, SettingsFieldHelp, Switch } from "./SettingsUIComponents";
 import ThemedSelect from "../ThemedSelect";
 
 /** Percentage presets for the auto-reply decision threshold (stored 0–1). */
@@ -124,6 +123,8 @@ export default function SettingsAgentSection({
     };
   }, [providers, defaultProvider, defaultProviderId, currentSettings.autoReply.decisionProviderId, currentSettings.autoReply.draftProviderId, t]);
 
+  const accessLevelDetailKey = agentAccessLevelOptions.find(({ value }) => value === currentSettings.agentAccessLevel)?.detailKey;
+
   return (
     <section className="settings-section" data-settings-nav="agent" aria-labelledby="agent-settings">
       <div className="settings-section-title">
@@ -131,14 +132,7 @@ export default function SettingsAgentSection({
         <div>
           <span id="agent-settings">
             {t("agent.launch")}
-            <span
-              className="field-help-icon"
-              data-tooltip={demoMode ? t("agent.demo.description") : t("agent.providers.description")}
-              aria-label={demoMode ? t("agent.demo.description") : t("agent.providers.description")}
-              tabIndex={0}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
+            <SettingsFieldHelp text={demoMode ? t("agent.demo.description") : t("agent.providers.description")} />
           </span>
         </div>
       </div>
@@ -150,27 +144,19 @@ export default function SettingsAgentSection({
             <div>
               <strong>
                 {t("agent.providers.title")}
-                <span
-                  className="field-help-icon"
-                  data-tooltip={t("agent.providers.emptyDescription")}
-                  aria-label={t("agent.providers.emptyDescription")}
-                  tabIndex={0}
-                >
-                  <CircleHelp size={12} aria-hidden="true" />
-                </span>
+                <SettingsFieldHelp text={t("agent.providers.emptyDescription")} />
               </strong>
+              {defaultProvider && <span>{[defaultProvider.label, defaultProvider.model].filter(Boolean).join(" · ")}</span>}
             </div>
             <button className="secondary-button" type="button" disabled={controlsBusy} onClick={openModelSettings}>
               <Wrench size={15} />{t("agent.providers.configure")}
             </button>
           </div>
-          <div className="setting-row">
+          <div className="setting-row" id="settings-agent-tool-round-limit">
             <div>
               <strong>
                 {t("settings.agent.toolRoundLimit")}
-                <span className="field-help-icon" data-tooltip={t("settings.agent.toolRoundLimitDesc")} aria-label={t("settings.agent.toolRoundLimitDesc")} tabIndex={0}>
-                  <CircleHelp size={12} aria-hidden="true" />
-                </span>
+                <SettingsFieldHelp text={t("settings.agent.toolRoundLimitDesc")} />
               </strong>
             </div>
             <NumberStepper
@@ -183,13 +169,52 @@ export default function SettingsAgentSection({
               onChange={(value) => void applyOptimisticSettings({ agentToolRoundLimit: value }, null)}
             />
           </div>
-          <div className="setting-subheading"><span>{t("settings.agent.autoReplyGroup")}</span></div>
+        </>
+      )}
+      <div className="setting-subheading"><span>{t("settings.agent.accessLevelGroup")}</span></div>
+      <label className="setting-select-row" htmlFor="agent-access-level">
+        <span>
+          <strong>{t("settings.agent.builtinAccessLevel")}</strong>
+          {accessLevelDetailKey && <small id="agent-access-level-detail">{t(accessLevelDetailKey)}</small>}
+        </span>
+        <ThemedSelect
+          id="agent-access-level"
+          value={currentSettings.agentAccessLevel}
+          aria-label={t("settings.agent.builtinAccessLevel")}
+          aria-describedby={accessLevelDetailKey ? "agent-access-level-detail" : undefined}
+          disabled={controlsBusy}
+          onValueChange={(value) => requestAccessLevelChange({ agentAccessLevel: value as AgentAccessLevel }, value as AgentAccessLevel, null)}
+        >
+          {agentAccessLevelOptions.map((option) => (
+            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+          ))}
+        </ThemedSelect>
+      </label>
+      {openConnectionsSettings && (
+        <div className="setting-row">
+          <div>
+            <strong>
+              {t("settings.connections.title")}
+              <SettingsFieldHelp text={t("settings.connections.agentLink.banner")} />
+            </strong>
+          </div>
+          <div className="settings-row-actions">
+            <button className="secondary-button" type="button" onClick={openConnectionsSettings}>
+              <Cable size={13} aria-hidden="true" />
+              {t("settings.connections.agentLink.action")}
+            </button>
+          </div>
+        </div>
+      )}
+      {!demoMode && (
+        <>
+          <div className="setting-subheading" id="settings-agent-auto-reply"><span>{t("settings.agent.autoReplyGroup")}</span></div>
           {currentSettings.autoReplyInvalid && (
             <p className="form-status error" role="alert">{t("settings.agent.autoReplyInvalidWarning")}</p>
           )}
-          <Switch
-            checked={currentSettings.autoReply.enabled}
-            disabled={controlsBusy}
+            <Switch
+              checked={currentSettings.autoReply.enabled}
+              disabled={controlsBusy}
               label={t("settings.agent.autoReplyEnabled")}
               onChange={() => void applyOptimisticSettings(
                 { autoReply: { ...currentSettings.autoReply, enabled: !currentSettings.autoReply.enabled } },
@@ -202,14 +227,7 @@ export default function SettingsAgentSection({
                   <div>
                     <strong>
                       {t("settings.agent.autoReplyAccounts")}
-                      <span
-                        className="field-help-icon"
-                        data-tooltip={t("settings.agent.autoReplyAccountsDesc")}
-                        aria-label={t("settings.agent.autoReplyAccountsDesc")}
-                        tabIndex={0}
-                      >
-                        <CircleHelp size={12} aria-hidden="true" />
-                      </span>
+                      <SettingsFieldHelp text={t("settings.agent.autoReplyAccountsDesc")} />
                     </strong>
                   </div>
                   <div className="auto-reply-account-list" role="group" aria-label={t("settings.agent.autoReplyAccounts")}>
@@ -243,6 +261,7 @@ export default function SettingsAgentSection({
                   <div className="auto-reply-mode-toggle" role="group" aria-label={t("settings.agent.autoReplyMode")}>
                     <button
                       className={`secondary-button${currentSettings.autoReply.mode === "llm" ? " active" : ""}`}
+                      aria-pressed={currentSettings.autoReply.mode === "llm"}
                       type="button"
                       disabled={controlsBusy}
                       onClick={() => void applyOptimisticSettings(
@@ -254,6 +273,7 @@ export default function SettingsAgentSection({
                     </button>
                     <button
                       className={`secondary-button${currentSettings.autoReply.mode === "template" ? " active" : ""}`}
+                      aria-pressed={currentSettings.autoReply.mode === "template"}
                       type="button"
                       disabled={controlsBusy}
                       onClick={() => void applyOptimisticSettings(
@@ -271,14 +291,7 @@ export default function SettingsAgentSection({
                       <span>
                         <strong>
                           {t("settings.agent.autoReplyDecisionProvider")}
-                          <span
-                            className="field-help-icon"
-                            data-tooltip={t("settings.agent.autoReplyDecisionProviderDesc")}
-                            aria-label={t("settings.agent.autoReplyDecisionProviderDesc")}
-                            tabIndex={0}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
+                          <SettingsFieldHelp text={t("settings.agent.autoReplyDecisionProviderDesc")} />
                         </strong>
                       </span>
                       <ThemedSelect
@@ -300,14 +313,7 @@ export default function SettingsAgentSection({
                       <span>
                         <strong>
                           {t("settings.agent.autoReplyDraftProvider")}
-                          <span
-                            className="field-help-icon"
-                            data-tooltip={t("settings.agent.autoReplyDraftProviderDesc")}
-                            aria-label={t("settings.agent.autoReplyDraftProviderDesc")}
-                            tabIndex={0}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
+                          <SettingsFieldHelp text={t("settings.agent.autoReplyDraftProviderDesc")} />
                         </strong>
                       </span>
                       <ThemedSelect
@@ -329,14 +335,7 @@ export default function SettingsAgentSection({
                       <span>
                         <strong>
                           {t("settings.agent.autoReplyDecisionThreshold")}
-                          <span
-                            className="field-help-icon"
-                            data-tooltip={t("settings.agent.autoReplyDecisionThresholdDesc")}
-                            aria-label={t("settings.agent.autoReplyDecisionThresholdDesc")}
-                            tabIndex={0}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
+                          <SettingsFieldHelp text={t("settings.agent.autoReplyDecisionThresholdDesc")} />
                         </strong>
                       </span>
                       <ThemedSelect
@@ -364,14 +363,7 @@ export default function SettingsAgentSection({
                       <div>
                         <strong>
                           {t("settings.agent.autoReplyTemplate")}
-                          <span
-                            className="field-help-icon"
-                            data-tooltip={t("settings.agent.autoReplyTemplateHint")}
-                            aria-label={t("settings.agent.autoReplyTemplateHint")}
-                            tabIndex={0}
-                          >
-                            <CircleHelp size={12} aria-hidden="true" />
-                          </span>
+                          <SettingsFieldHelp text={t("settings.agent.autoReplyTemplateHint")} />
                         </strong>
                       </div>
                       <textarea
@@ -392,7 +384,7 @@ export default function SettingsAgentSection({
                       checked={currentSettings.autoReply.template.skipConfirmation}
                       disabled={controlsBusy}
                       label={t("settings.agent.autoReplySkipConfirmation")}
-                      tooltip={t("settings.agent.autoReplySkipConfirmationDesc")}
+                      description={t("settings.agent.autoReplySkipConfirmationDesc")}
                       onChange={() => void applyOptimisticSettings(
                         { autoReply: { ...currentSettings.autoReply, template: { ...currentSettings.autoReply.template, skipConfirmation: !currentSettings.autoReply.template.skipConfirmation } } },
                         null,
@@ -414,9 +406,7 @@ export default function SettingsAgentSection({
                   <div>
                     <strong>
                       {t("settings.agent.autoReplyDailyLimit")}
-                      <span className="field-help-icon" data-tooltip={t("settings.agent.autoReplyDailyLimitDesc")} aria-label={t("settings.agent.autoReplyDailyLimitDesc")} tabIndex={0}>
-                        <CircleHelp size={12} aria-hidden="true" />
-                      </span>
+                      <SettingsFieldHelp text={t("settings.agent.autoReplyDailyLimitDesc")} />
                     </strong>
                   </div>
                   <NumberStepper
@@ -445,7 +435,7 @@ export default function SettingsAgentSection({
                 <button className="secondary-button" type="button" disabled={controlsBusy} onClick={() => setAutoReplyDecisionsOpen(true)}>
                   <MessageSquareX size={15} />{t("settings.agent.autoReplyToolsDeclined")}
                 </button>
-                <button className="secondary-button" type="button" disabled={controlsBusy} onClick={() => setMemoryDialogOpen(true)}>
+                <button className="secondary-button" type="button" id="settings-agent-memory" disabled={controlsBusy} onClick={() => setMemoryDialogOpen(true)}>
                   <BookOpen size={15} />{t("settings.agent.autoReplyToolsMemory")}
                 </button>
                 <button className="secondary-button" type="button" disabled={controlsBusy} onClick={() => setAutoReplySandboxOpen(true)}>
@@ -454,40 +444,6 @@ export default function SettingsAgentSection({
               </div>
             </div>
         </>
-      )}
-      <div className="setting-subheading"><span>{t("settings.agent.accessLevelGroup")}</span></div>
-      <label className="setting-select-row" htmlFor="agent-access-level">
-        <span><strong>{t("settings.agent.builtinAccessLevel")}</strong></span>
-        <ThemedSelect
-          id="agent-access-level"
-          value={currentSettings.agentAccessLevel}
-          aria-label={t("settings.agent.builtinAccessLevel")}
-          disabled={controlsBusy}
-          onValueChange={(value) => requestAccessLevelChange({ agentAccessLevel: value as AgentAccessLevel }, value as AgentAccessLevel, null)}
-        >
-          {agentAccessLevelOptions.map((option) => (
-            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-          ))}
-        </ThemedSelect>
-      </label>
-      {openConnectionsSettings && (
-        <div className="agent-connections-card">
-          <div className="agent-connections-card-icon">
-            <Cable size={18} />
-          </div>
-          <div className="agent-connections-card-content">
-            <strong>{t("settings.connections.agentLink.title")}</strong>
-            <p>{t("settings.connections.agentLink.banner")}</p>
-          </div>
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={openConnectionsSettings}
-          >
-            <Cable size={13} />
-            <span>{t("settings.connections.agentLink.action")}</span>
-          </button>
-        </div>
       )}
     </section>
   );

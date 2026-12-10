@@ -9,6 +9,7 @@ import { AgentMailChangeBridge } from "./agent/mail-change-bridge.js";
 import { SqliteMailApplicationService } from "./agent/sqlite-mail-application-service.js";
 import { EncryptedAgentMemoryStore } from "./agent/memory.js";
 import { registerAgentRoutes } from "./routes/agent.js";
+import { registerChatGptPlanRoutes } from "./routes/chatgpt-plan.js";
 import { registerAccountRoutes } from "./routes/accounts.js";
 import { registerTranslationRoutes } from "./routes/translation.js";
 import { registerCalendarRoutes } from "./routes/calendar.js";
@@ -70,7 +71,6 @@ import { normalizeScheduledTimesMigration } from "./scheduled-times-migration.js
 import { defaultProviderFactory, setProviderFactory } from "./provider/index.js";
 import { providerPresets } from "./providers.js";
 import { TranslationConfigurationStore } from "./translation-configuration.js";
-import { buildTranslationService } from "./routes/translation.js";
 import { contentSecurityPolicy } from "./security/csp.js";
 import { seedBuiltinTemplates } from "./templates.js";
 import {
@@ -134,6 +134,15 @@ function localApiPath(request: FastifyRequest): string | undefined {
 
 function isOAuthCallbackPath(pathname: string): boolean {
   return /^\/api\/oauth\/(?:google|microsoft)\/callback$/.test(pathname);
+}
+
+function requestLogUrl(request: FastifyRequest): string {
+  if (!request.url.includes("?")) return request.url;
+  const pathname = localApiPath(request);
+  const matchedMailCallback = request.routeOptions?.url === "/api/oauth/:provider/callback";
+  return pathname && (pathname === "/auth/callback" || isOAuthCallbackPath(pathname) || matchedMailCallback)
+    ? pathname
+    : request.url;
 }
 
 function requiresLocalApiAccessToken(request: FastifyRequest): boolean {
@@ -323,6 +332,21 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   const app = Fastify({
     logger: {
       level: config.logLevel,
+      serializers: {
+        // OAuth callbacks carry one-time credentials in the query. Keep
+        // Fastify's normal request diagnostics and log only their path.
+        req(request) {
+          const version = request.headers["accept-version"];
+          return {
+            method: request.method,
+            url: requestLogUrl(request),
+            version: Array.isArray(version) ? version.join(", ") : version,
+            host: request.host,
+            remoteAddress: request.ip,
+            remotePort: request.socket?.remotePort,
+          };
+        },
+      },
     },
     bodyLimit: 3 * 1024 * 1024,
     // The agent RAG backfill can hold the event loop for tens of seconds on a
@@ -371,7 +395,7 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   // chain (Google -> MyMemory); once the user stores a custom endpoint or
   // chooses a built-in provider explicitly, the chain routes accordingly.
   const translationServiceContainer: { service: TranslationServiceLike } = {
-    service: context.translationService ?? buildTranslationService(translationConfigurationStore.summary()),
+    service: context.translationService ?? translationConfigurationStore.createChain(),
   };
   const translationAbortController = new AbortController();
   const abortTranslationsForShutdown = () => translationAbortController.abort();
@@ -569,7 +593,7 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   app.setErrorHandler<FastifyError>((error, request, reply) => {
     const statusCode = typeof error.statusCode === "number" && error.statusCode >= 400 ? error.statusCode : 500;
     if (statusCode < 500) return reply.send(error);
-    serverLog.error({ method: request.method, url: request.url, statusCode }, "Unhandled local API error", error);
+    serverLog.error({ method: request.method, url: requestLogUrl(request), statusCode }, "Unhandled local API error", error);
     return reply.code(500).send({ ok: false, code: "internal_error", message: "本地服务处理请求时发生错误，请稍后重试。" });
   });
 
@@ -605,6 +629,7 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   app.get("/api/health", async () => ({ ok: true, service: "nami-mail", time: new Date().toISOString() }));
 
   registerAgentRoutes(app, { context, agentService, memoryStore });
+  registerChatGptPlanRoutes(app, { context, service: agentService?.chatGptPlanOAuth });
   registerAccountRoutes(app, { context, log: app.log });
 
   registerFilterRuleRoutes(app, { context, log: app.log });

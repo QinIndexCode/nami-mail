@@ -451,6 +451,20 @@ describe("task send runner: the ledger status is the judgement table", () => {
 });
 
 describe("task send runner: what each failure means", () => {
+  it("keeps a known refusal queued while there are automatic retries left", async () => {
+    const world = fixture();
+    db = world.db;
+    const taskId = sendTask(db, world.submissionId);
+    sendMail.mockRejectedValue(smtpFailure({ command: "RCPT TO" }));
+
+    expect(await attempt(depsFor(db), taskId, [])).toBeInstanceOf(Error);
+    expect(ledgerStatus(db, world.submissionId)).toBe("pending");
+
+    await drain(depsFor(db), taskId, { maxAttempts: 1 });
+    expect(taskRow(db, taskId)).toMatchObject({ status: "failed" });
+    expect(ledgerStatus(db, world.submissionId)).toBe("failed");
+  });
+
   it("fails terminally and truthfully when an attachment can no longer be resolved", async () => {
     const world = fixture({ attachmentTokens: ["not-a-real-token"] });
     db = world.db;
@@ -478,8 +492,6 @@ describe("task send runner: what each failure means", () => {
 
     expect(sendMail).toHaveBeenCalledTimes(2);
     expect(taskRow(db, taskId)).toMatchObject({ status: "completed", attempt_count: 2, total: 1, updated: 1, failed: 0 });
-    // The failed first attempt was recorded as truthful, then overwritten by the
-    // success -- the ledger is not left claiming a failure the retry disproved.
     expect(ledgerStatus(db, world.submissionId)).toBe("submitted");
   });
 

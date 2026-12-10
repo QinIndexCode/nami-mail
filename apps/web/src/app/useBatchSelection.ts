@@ -51,12 +51,6 @@ export interface BatchSelectionOptions {
   view: MailView;
   attachmentKindFilter: AttachmentKind | undefined;
   dateBounds: { after: string | undefined; before: string | undefined };
-  /**
-   * List load. Still the barrier after a FAILED batch (the server's rollback
-   * may live on pages the incremental merge never re-reads); a successful one
-   * reconciles instead, so it cannot reset paging.
-   */
-  load: (options?: BatchSelectionLoadOptions) => Promise<void>;
   /** Latest `load`, read through a ref so a running job reloads the list on screen. */
   loadRef: { current: (options?: BatchSelectionLoadOptions) => Promise<void> };
   /**
@@ -67,6 +61,8 @@ export interface BatchSelectionOptions {
   reconcileRef: { current: () => Promise<void> | void };
   /** Monotonic epoch of list loads; bumped to invalidate in-flight refreshes. */
   loadRequestRef: { current: number };
+  selectionEnabled: boolean;
+  listScopeKey: string;
   /**
    * Predicate-wide selection and the batch banner state live in App because
    * `load` (declared earlier) resets both on every full switch.
@@ -100,8 +96,6 @@ export interface BatchSelection {
    * explicit ids -- a manual refresh must not cost the user a selection -- and
    * drops only the predicate, which is scoped to the result set being replaced.
    *
-   * Silent loads never call this at all: they cannot change what the list is.
-   *
    * A batch's own state deliberately does NOT go with it: a delivery does not
    * stop when the list reloads, and the runner owns its deadlines and pins. The
    * only thing a full load used to disturb was the snapshot that kept the bar's
@@ -132,10 +126,11 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     view,
     attachmentKindFilter,
     dateBounds,
-    load,
     loadRef,
     reconcileRef,
     loadRequestRef,
+    selectionEnabled,
+    listScopeKey,
     selectAllPaged,
     setSelectAllPaged,
     pendingBatchDelete,
@@ -144,6 +139,8 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
 
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const currentListScopeRef = useRef(listScopeKey);
+  currentListScopeRef.current = listScopeKey;
   const [batchBusy, setBatchBusy] = useState(false);
   // Monotonic batch identity. Overlapping batches are legitimate; completion
   // handling compares against this so only the newest one retires shared state.
@@ -166,15 +163,8 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     return () => window.removeEventListener("keydown", closeOnEscape, true);
   }, [batchBusy, pendingBatchDelete, requestBatchDeleteConfirmClose]);
 
-  const toggleSelectionMode = useCallback(() => {
-    setSelectionMode((current) => {
-      const next = !current;
-      if (!next) setSelectedMessageIds(new Set());
-      return next;
-    });
-  }, []);
-
   const toggleMessageSelected = useCallback((id: string) => {
+    if (!selectionEnabled) return;
     // Any manual toggle (Ctrl/Shift click included) enters selection mode and
     // exits a predicate-wide selection back to explicit ids.
     setSelectionMode(true);
@@ -185,9 +175,10 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
       else next.add(id);
       return next;
     });
-  }, [setSelectAllPaged]);
+  }, [selectionEnabled, setSelectAllPaged]);
 
   const selectMessageRange = useCallback((ids: string[]) => {
+    if (!selectionEnabled) return;
     // Shift+click range: merge the whole span into the selection. Re-entering
     // selection mode is a no-op when it is already active.
     setSelectionMode(true);
@@ -198,15 +189,14 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
       for (const id of ids) next.add(id);
       return next;
     });
-  }, [setSelectAllPaged]);
+  }, [selectionEnabled, setSelectAllPaged]);
 
   const selectAllVisibleMessages = useCallback(() => {
+    if (!selectionEnabled) return;
     setSelectedMessageIds(new Set(filteredMessages.map((message) => message.id)));
-    // Gmail-style two-step select-all: once every loaded row is selected and
-    // more matches exist on the server, the next click upgrades to the whole
-    // matching view (handled server-side as a batch job).
+    // The server materializes the whole selection when more matches exist.
     if (!isDemo && loadedServerMessageCount < currentMessageTotal) setSelectAllPaged(true);
-  }, [currentMessageTotal, filteredMessages, isDemo, loadedServerMessageCount, setSelectAllPaged]);
+  }, [currentMessageTotal, filteredMessages, isDemo, loadedServerMessageCount, selectionEnabled, setSelectAllPaged]);
 
   const exitSelectionMode = useCallback(() => {
     setSelectionMode(false);
@@ -215,13 +205,19 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     setPendingBatchDelete(false);
   }, [setPendingBatchDelete, setSelectAllPaged]);
 
+  const exitSelectionInSubmittedScope = () => {
+    if (currentListScopeRef.current === listScopeKey) exitSelectionMode();
+  };
+
+  const toggleSelectionMode = useCallback(() => {
+    if (!selectionEnabled) return;
+    if (selectionMode) exitSelectionMode();
+    else setSelectionMode(true);
+  }, [exitSelectionMode, selectionEnabled, selectionMode]);
+
   const resetSelectionOnFullLoad = useCallback((scopeChanged: boolean) => {
-    // The predicate selection was scoped to the result set being replaced.
-    setSelectAllPaged(false);
-    // A different list is a different selection domain. Keeping ids chosen in
-    // the old view would leave them armed for a batch that acts on rows the
-    // user can no longer see.
     if (scopeChanged) exitSelectionMode();
+    else setSelectAllPaged(false);
   }, [exitSelectionMode, setSelectAllPaged]);
 
   // The current view expressed as a server-side filter scope for predicate
@@ -266,9 +262,8 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     t,
     reload: (opts) => loadRef.current(opts),
     reconcile: () => reconcileRef.current(),
-    exitSelectionMode,
     onBusy: setBatchBusy,
-  }), [exitSelectionMode, loadRef, reconcileRef, showToast, t]);
+  }), [loadRef, reconcileRef, showToast, t]);
 
   const startBatchJob = useCallback((payload: BatchJobCreatePayload, opts: BatchJobRunOptions) => {
     batchJobRunner.start(payload, opts);
@@ -283,6 +278,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
   }, [store]);
 
   const batchUpdateFlags = async (patch: { seen?: boolean; flagged?: boolean }, successKey: string) => {
+    if (!selectionEnabled) return;
     const ids = [...selectedMessageIds];
     if ((!ids.length && !selectAllPaged) || !Object.keys(patch).length) return;
     if (batchBusy) showToast(t("mail.action.queued"), "info");
@@ -318,7 +314,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
         successKey,
         // The action is done, so the selection has no further purpose; leaving
         // it armed means the next click on any row fires another batch.
-        exitOnSuccess: true,
+        onAccepted: exitSelectionInSubmittedScope,
         // Before the settling reload, not after it: the reload must be free to
         // show the server's rollback for rows whose push was refused. `unpin`
         // is holder-counted and idempotent, so an overlapping batch that still
@@ -394,7 +390,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
       if (!applied) unpin(ids);
       try {
         if (applied) await reconcileRef.current();
-        else await load({ silent: true });
+        else await loadRef.current({ silent: true });
       } catch {
         // The refresh handles its own errors; the pins still clear below.
       }
@@ -405,13 +401,14 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
       // can retry it. Both wait for the newest batch: an older one finishing
       // must not retire a selection its successor is still using.
       if (batchOperationRef.current === operationId) {
-        if (applied) exitSelectionMode();
+        if (applied) exitSelectionInSubmittedScope();
         setBatchBusy(false);
       }
     }
   };
 
   const batchMoveMessages = async (target: MoveTarget) => {
+    if (!selectionEnabled) return;
     const ids = [...selectedMessageIds];
     if (!ids.length && !selectAllPaged) return;
     if (batchBusy) showToast(t("mail.action.queued"), "info");
@@ -441,7 +438,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
       // reload — the reload that must see the restored rows.
       startBatchJob({ kind: "move", target, query: selectionJobQuery }, {
         successKey: moveActionKey(target, true),
-        exitOnSuccess: true,
+        onAccepted: exitSelectionInSubmittedScope,
         onDeliverySettled: () => store.unpinMovedAway(movedIds),
       });
       return;
@@ -500,7 +497,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
             // move must not take the selection away from a batch the user
             // started afterwards, which is why this is the one state write the
             // liveness check gates.
-            if (batchOperationRef.current === operationId) {
+            if (batchOperationRef.current === operationId && currentListScopeRef.current === listScopeKey) {
               setSelectionMode(true);
               setSelectedMessageIds(new Set(failedIds));
             }
@@ -561,7 +558,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
           // snapshot that still reports it at the old mailbox, so reloading
           // first would re-remove the very rows this rollback restored.
           store.unpinMovedAway([...unreconciled]);
-          await load({ silent: true });
+          await loadRef.current({ silent: true });
           showToast(mailErrorToastMessage(error, t("mail.error.move"), t), "error");
         }
       }

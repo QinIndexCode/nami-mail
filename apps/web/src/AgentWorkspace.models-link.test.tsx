@@ -202,6 +202,32 @@ describe("agent workspace model settings deep link", () => {
     expect(openModelSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("offers a subscription model through explicit selection in Chat mode", async () => {
+    const preview: AgentProviderSummary = {
+      ...h.cloud,
+      id: "provider-preview",
+      label: "Signed-in ChatGPT",
+      kind: "chatgpt-plan",
+      roles: ["interactive-chat"],
+      credentialId: "local-preview-credential",
+      apiKeyConfigured: false,
+    };
+    await render({ preloadedBootstrap: { ...h.bootstrap, providers: [preview], defaultProviderId: null, conversations: [] } });
+    expect(container.querySelector(".agent-composer-model")).toBeNull();
+
+    const chatTab = Array.from(container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"))
+      .find((button) => button.textContent?.includes(translate("zh-CN", "agent.mode.chat")));
+    expect(chatTab).toBeDefined();
+    click(chatTab!);
+    const picker = container.querySelector<HTMLButtonElement>(".agent-composer-model")!;
+    expect(picker.textContent).not.toContain(preview.label);
+    click(picker);
+    const option = container.querySelector<HTMLButtonElement>(".agent-model-option")!;
+    expect(option.textContent).toContain(preview.label);
+    click(option);
+    expect(picker.textContent).toContain(preview.label);
+  });
+
   it("refetches the provider list when App bumps providerListVersion and keeps a usable explicit choice", async () => {
     await render({ providerListVersion: 0 });
     expect(mockApi.agentProviders).not.toHaveBeenCalled();
