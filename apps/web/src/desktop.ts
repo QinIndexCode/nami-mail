@@ -372,6 +372,7 @@ export type DesktopBridge = {
   onComposeNew?: (listener: (mailtoUrl?: string) => void) => () => void;
   /** Desktop only: the tray's "inbox" entry asks the web app to open the inbox view. */
   onOpenInbox?: (listener: () => void) => () => void;
+  onHistoryNavigation?: (listener: (direction: "back" | "forward") => void) => () => void;
   onSettingsChanged: (listener: () => void) => () => void;
   onUpdateStatus: (listener: (snapshot: DesktopUpdateSnapshot) => void) => () => void;
   /** Desktop only: window-bar controls for the frameless window. */

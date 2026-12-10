@@ -24,11 +24,12 @@ test("the sandboxed preload and the agent module agree on the confirmation and p
   }
 });
 
-test("the preload window-control channels match the handlers registered in main.mts", async () => {
+test("the preload window-control and navigation channels match main.mts", async () => {
   const [preloadSource, mainSource] = await Promise.all([
     readFile(path.join(desktopRoot, "src", "preload.cts"), "utf8"),
     readFile(path.join(desktopRoot, "src", "main.mts"), "utf8"),
   ]);
+  assert.equal(extractChannelLiteral(preloadSource, "historyNavigationIpcChannel"), extractChannelLiteral(mainSource, "historyNavigationIpcChannel"));
   const windowControlsMatch = preloadSource.match(/const windowControlChannels = \{([\s\S]*?)\} as const;/);
   assert.ok(windowControlsMatch, "Expected a windowControlChannels declaration in the preload.");
   const windowControlsBody = windowControlsMatch[1];

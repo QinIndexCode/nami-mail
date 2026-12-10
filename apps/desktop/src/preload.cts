@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 const agentConfirmationIpcChannel = "nami:resolve-agent-confirmation";
 const externalPairingPromptIpcChannel = "nami:external-pairing-prompt";
 const externalPairingsChangedIpcChannel = "nami:external-pairings-changed";
+const historyNavigationIpcChannel = "nami:history-navigation";
 
 // The frameless window draws its own controls in the renderer; these channels
 // are pinned to the handlers in main.mts by tests/preload-channel-sync.test.ts.
@@ -455,6 +456,13 @@ if (contextBridge && ipcRenderer) {
       const wrapped = () => listener();
       ipcRenderer.on("nami:open-inbox", wrapped);
       return () => ipcRenderer.removeListener("nami:open-inbox", wrapped);
+    },
+    onHistoryNavigation: (listener: (direction: "back" | "forward") => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, direction: unknown) => {
+        if (direction === "back" || direction === "forward") listener(direction);
+      };
+      ipcRenderer.on(historyNavigationIpcChannel, wrapped);
+      return () => { ipcRenderer.removeListener(historyNavigationIpcChannel, wrapped); };
     },
     onSettingsChanged: (listener: () => void) => {
       const wrapped = () => listener();

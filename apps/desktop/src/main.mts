@@ -197,6 +197,7 @@ let rendererCacheCleanup: RendererCacheCleanupResult | undefined;
 let localApiCachePolicyInstalled = false;
 const appUserModelId = app.isPackaged ? "com.nami.mail" : "com.nami.mail.dev";
 const localApiAccessHeader = "x-nami-api-token";
+const historyNavigationIpcChannel = "nami:history-navigation";
 // Desktop-only behaviors (tray badge, login item, global shortcut) live in
 // desktop-behaviors.mjs; the platform-specific Electron wiring is applied
 // through adapters here so the policy layer stays unit-testable.
@@ -1092,6 +1093,14 @@ async function createMainWindowShell(): Promise<void> {
     openInBrowser,
     appOrigin: () => (localServer ? new URL(localServer.url).origin : undefined),
   });
+  // Native mouse side buttons arrive as app commands on Windows and Linux.
+  const { webContents } = mainWindow;
+  mainWindow.on("app-command", (event, command) => {
+    if (command !== "browser-backward" && command !== "browser-forward") return;
+    if (!isLocalAppUrl(webContents.getURL())) return;
+    event.preventDefault();
+    webContents.send(historyNavigationIpcChannel, command === "browser-backward" ? "back" : "forward");
+  });
   mainWindow.once("ready-to-show", () => {
     // Purely diagnostic since the shell shows itself at creation: the
     // renderer's first splash paint, however late the busy main process
@@ -1127,13 +1136,14 @@ function loadMainWindowApp(): Promise<void> {
 }
 
 async function runMainWindowAppLoad(): Promise<void> {
-  if (!mainWindow) throw new Error("Nami Mail window shell was not created.");
+  const window = mainWindow;
+  if (!window) throw new Error("Nami Mail window shell was not created.");
   if (!localServer) throw new Error("Nami Mail local service was not started.");
   // CSS image loads do not pass through the renderer's fetch wrapper. The
   // session-level injection covers those API resources without ever placing
   // the capability in a URL. It needs the listening server's origin and the
   // per-launch token, so it installs here rather than at shell creation.
-  installLocalApiHeaderInjection(mainWindow);
+  installLocalApiHeaderInjection(window);
   const appUrl = new URL(localServer.url);
   desktopDiagnostics.appendStartupLog("main-window-loadurl-start", desktopDiagnostics.elapsedMs, "main");
   appUrl.searchParams.set("desktop", "1");
@@ -1152,11 +1162,15 @@ async function runMainWindowAppLoad(): Promise<void> {
   // The listener must be attached before loadURL: the load event and
   // did-finish-load are the same navigation milestone, so a late once()
   // would miss it.
-  mainWindow.webContents.once("did-finish-load", () => {
+  const { webContents } = window;
+  webContents.once("did-finish-load", () => {
+    // Chromium's native traversal can see the startup document even when the
+    // renderer's same-origin history does not expose it.
+    if (isLocalAppUrl(webContents.getURL())) webContents.navigationHistory.clear();
     desktopDiagnostics.recordStartupTiming("window-did-finish-load");
     desktopDiagnostics.recordStartupTiming("window-first-paint");
   });
-  await mainWindow.loadURL(appUrl.toString());
+  await window.loadURL(appUrl.toString());
 }
 
 // Pairing flows can bring the window up on demand after the service is
@@ -1523,6 +1537,7 @@ async function boot(): Promise<void> {
       windowRestoreFailure: "throw",
     });
     if (desktopHostMode === "gui") {
+      const desktopStartupCanGoBack = smokeResultPath ? mainWindow?.webContents.navigationHistory.canGoBack() : undefined;
       const desktopUpdate = await startDesktopUpdaterIfNeeded();
       if (smokeResultPath) await writeDesktopSmokeProgress("notification-probe");
       const desktopNotificationTest = smokeResultPath ? await waitForDesktopSmokeNotification() : undefined;
@@ -1747,6 +1762,7 @@ async function boot(): Promise<void> {
       await writeSmokeResult({
         rendererUrl: mainWindow?.webContents.getURL(),
         title: mainWindow?.getTitle(),
+        desktopStartupCanGoBack,
         desktopWindowBar,
         desktopWindowBarBlend,
         desktopWindowBarLayout,

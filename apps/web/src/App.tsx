@@ -80,6 +80,7 @@ import { saveLocalePreference } from "./localePreference";
 import { getAccountDisplayName, hydrateAccountDisplayNames, useAccountDisplayNames } from "./accountDisplayNameStore";
 import { loadFolderDisplayMode, saveFolderDisplayMode, type FolderDisplayMode } from "./folderDisplayMode";
 import { shouldShowLoading, useSidebarLoading, type MailboxSelection } from "./folderNavigation";
+import { recordMailNavigation, useMailNavigationHistory } from "./app/mailNavigationHistory";
 import { createSettingsLoadCoordinator } from "./settingsLoadCoordinator";
 import { defaultAppSettings, type Account, type AppSettings, type AppSettingsPatch, type Message, type OutboundAttachment, type ProviderInfo } from "./types";
 import { useDialogFocus } from "./hooks/useDialogFocus";
@@ -294,6 +295,8 @@ export default function App() {
     };
   }, [accountsExpanded, selectedAccount, accounts.length]);
   const [selectedFolder, setSelectedFolder] = useState("");
+  const mailLocation = useMemo(() => ({ accountId: selectedAccount, folder: selectedFolder, view, messageId: selectedId }), [selectedAccount, selectedFolder, view, selectedId]);
+  const readerRestoreRequest = useRef(0);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   /** Search reach: within the current view, or every account and mailbox. */
@@ -1400,14 +1403,7 @@ export default function App() {
   // component scope has finished evaluating, so referencing the later-defined
   // chooseFolder here is safe.
   function openFolderNavTarget(target: { accountId: string; path: string }) {
-    if (target.accountId !== "all" && target.accountId !== selectedAccount) {
-      clearUnreadViewRecentlyRead();
-      setSelectedAccount(target.accountId);
-      setAccountsExpanded(false);
-      setSelectedId(null);
-      setRecipientDetailsOpen(false);
-    }
-    chooseFolder(target.path);
+    chooseFolder(target.path, target.accountId);
   }
   const selectedFolderRecord = selectedAccountRecord?.folders.find((folder) => folder.path === selectedFolder);
   // Folder display name shared by the column header and the empty state:
@@ -1501,7 +1497,8 @@ const emptyMessageList = useMemo(() => (query.trim()
     if (patch.changed) setThreadMemberRevision((value) => value + 1);
   }, [store, threadExtras]);
 
-  const openMessage = useCallback(async (message: Message) => {
+  const openMessage = useCallback(async (message: Message, replaceHistory = false) => {
+    readerRestoreRequest.current += 1;
     // The preview pane is rendered inside the reader, so it may only describe
     // the message currently open there — never reuse a previous one's preview.
     actions.pruneAttachmentPreviewFor(message.id);
@@ -1544,6 +1541,7 @@ const emptyMessageList = useMemo(() => (query.trim()
       });
       return;
     }
+    recordMailNavigation(mailLocation, { ...mailLocation, messageId: message.id }, replaceHistory);
     lastOpenedMessageIdRef.current = message.id;
     setSelectedId(message.id);
     setRecipientDetailsOpen(false);
@@ -1565,7 +1563,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         });
       }
     }
-  }, [accounts, actions, applyLocalSeenChange, requestRefresh, showToast, store, t, updateUnreadViewRecentlyRead]);
+  }, [accounts, actions, applyLocalSeenChange, mailLocation, requestRefresh, showToast, store, t, updateUnreadViewRecentlyRead]);
   // Stable identity for the agent transcript's "open referenced message" handler:
   // it reaches memoised AgentMessageRow, where a per-render arrow re-parses every historic message.
   const openMessageRef = useRef(openMessage);
@@ -1600,7 +1598,8 @@ const emptyMessageList = useMemo(() => (query.trim()
     void api.message(messageId).then((fetched) => openMessageRef.current(fetched)).catch((error: unknown) => showToast(mailErrorToastMessage(error, t("mail.error.openNew"), t), "error"));
   }, [closeAgentWorkspace, locale, setMessages, showToast, store, t]);
 
-  const closeReader = useCallback((restoreFocus = false) => {
+  const clearReader = useCallback((restoreFocus = false) => {
+    readerRestoreRequest.current += 1;
     const messageId = lastOpenedMessageIdRef.current;
     setSelectedId(null);
     setRecipientDetailsOpen(false);
@@ -1611,6 +1610,11 @@ const emptyMessageList = useMemo(() => (query.trim()
     if (!restoreFocus || !messageId) return;
     window.requestAnimationFrame(() => messageButtonRefs.current.get(messageId)?.focus());
   }, [actions]);
+
+  const closeReader = useCallback((restoreFocus = false) => {
+    recordMailNavigation(mailLocation, { ...mailLocation, messageId: null }, true);
+    clearReader(restoreFocus);
+  }, [clearReader, mailLocation]);
 
   // Eleven routes close the reader without closeReader (archive, star, view
   // and account switch, the draft branch, …); one effect covers them all.
@@ -2125,31 +2129,41 @@ const emptyMessageList = useMemo(() => (query.trim()
     }
   }, [openMessage, setMessages, showToast, t]);
 
-  /**
-   * Enter the loading phase for a sidebar navigation — but only when the target
-   * is a genuinely different list. One effect keyed on `load` drives the reload
-   * and only `load`'s finally clears the flag, so a click that does not move
-   * the selection raises one nothing can lower. See folderNavigation.ts. */
-  const beginNavigation = useCallback((next: MailboxSelection) => {
-    if (shouldShowLoading({ accountId: selectedAccount, folder: selectedFolder, view }, next)) setLoading(true);
-  }, [selectedAccount, selectedFolder, view]);
+  const applyMailboxSelection = useCallback((next: MailboxSelection, restoreFocus = false) => {
+    if (shouldShowLoading(mailLocation, next)) setLoading(true);
+    if (next.accountId !== selectedAccount) setAccountsExpanded(false);
+    viewRef.current = next.view;
+    clearUnreadViewRecentlyRead();
+    setView(next.view);
+    setSelectedAccount(next.accountId);
+    setSelectedFolder(next.folder);
+    clearReader(restoreFocus);
+    actions.closeMobileSidebar();
+  }, [actions, clearReader, clearUnreadViewRecentlyRead, mailLocation, selectedAccount]);
+
+  const navigateMailbox = useCallback((next: MailboxSelection) => {
+    recordMailNavigation(mailLocation, { ...next, messageId: null });
+    applyMailboxSelection(next);
+  }, [applyMailboxSelection, mailLocation]);
 
   const chooseView = useCallback((next: MailView) => {
-    viewRef.current = next;
-    clearUnreadViewRecentlyRead();
-    beginNavigation({ accountId: selectedAccount, folder: "", view: next });
-    setView(next);
-    setSelectedFolder("");
-    setSelectedId(null);
-    setRecipientDetailsOpen(false);
-    actions.closeMobileSidebar();
-  }, [actions, beginNavigation, clearUnreadViewRecentlyRead, selectedAccount]);
+    navigateMailbox({ accountId: selectedAccount, folder: "", view: next });
+  }, [navigateMailbox, selectedAccount]);
 
-  // Desktop-bridge subscriptions (new-mail toasts, notification clicks,
-  // compose/inbox deep links, auto-reply events) plus the mailto-document
-  // handler and the web-runtime auto-reply poll live in
-  // useDesktopBridgeHandlers; autoReplyNotices stays here because the toast
-  // stack below renders it.
+  useMailNavigationHistory({
+    accounts, readerOpen: selectedId !== null, readerRestoreRequest, applyMailboxSelection,
+    isDesktop, desktopPlatform, desktopNavigationBlocked: updatePromptOpen || state.anyModalOrSidebar,
+    readMessage: (id) => filteredMessages.find((message) => message.id === id) ?? threadStripMembersRef.current.get(id)
+      ?? (isDemo ? ensureDemoLoaded().then((demo) => demo.demoMessages.find((message) => message.id === id)) : api.message(id)),
+    showReader: (message) => {
+      // Restoring a location only displays the message. Opening it explicitly can mark it read or open a draft.
+      threadStripMembersRef.current = new Map([[message.id, message]]);
+      lastOpenedMessageIdRef.current = message.id;
+      setSelectedId(message.id);
+    },
+  });
+
+  // The bridge updates autoReplyNotices here so the shell can render the toast stack.
   useDesktopBridgeHandlers({
     isDemo,
     t,
@@ -2297,7 +2311,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         case "reply": openReply(); return;
         case "reply_all": openReplyAll(); return;
         case "forward": openForward(); return;
-        case "open_message": keyboardSelectionAnchorIdRef.current = null; void openMessage(decision.action.message); return;
+        case "open_message": keyboardSelectionAnchorIdRef.current = null; void openMessage(decision.action.message, event.repeat); return;
         case "select_range":
           keyboardSelectionAnchorIdRef.current = decision.action.ids.at(-1) ?? null;
           selectMessageRange(decision.action.ids);
@@ -2380,15 +2394,13 @@ const emptyMessageList = useMemo(() => (query.trim()
     }
   }, []);
 
-  const chooseFolder = (path: string) => {
-    viewRef.current = "inbox";
-    clearUnreadViewRecentlyRead();
-    beginNavigation({ accountId: selectedAccount, folder: path, view: "inbox" });
-    setSelectedFolder(path);
-    setView("inbox");
-    setSelectedId(null);
-    setRecipientDetailsOpen(false);
-    actions.closeMobileSidebar();
+  const chooseFolder = (path: string, accountId = selectedAccount) => {
+    navigateMailbox({ accountId, folder: path, view: "inbox" });
+  };
+
+  const chooseAccount = (accountId: string) => {
+    setAccountsExpanded(false);
+    navigateMailbox({ accountId, folder: "", view });
   };
 
   useEffect(() => {
@@ -2467,7 +2479,7 @@ const emptyMessageList = useMemo(() => (query.trim()
           <div className="accounts-heading"><span>{t("mail.accounts")}</span><span className="accounts-heading-actions"><IconButton label={folderDisplayMode === "tree" ? t("mail.folderMode.switchToFocused") : t("mail.folderMode.switchToTree")} onClick={() => setFolderDisplayMode(folderDisplayMode === "tree" ? "focused" : "tree")}><span className="folder-mode-icon" data-mode={folderDisplayMode} aria-hidden="true"><FolderTree size={16} className="folder-mode-tree" /><Focus size={16} className="folder-mode-focused" /></span></IconButton><IconButton label={t("account.add")} onClick={() => { actions.closeMobileSidebar(); actions.openAddAccount(); }}><Plus size={16} /></IconButton></span></div>
 
           <div className="account-list" data-folder-mode={folderDisplayMode} ref={accountListRef}>
-            <button aria-pressed={selectedAccount === "all"} className={selectedAccount === "all" ? "active" : ""} onClick={() => { clearUnreadViewRecentlyRead(); beginNavigation({ accountId: "all", folder: "", view }); setSelectedAccount("all"); setAccountsExpanded(false); setSelectedFolder(""); setSelectedId(null); setRecipientDetailsOpen(false); actions.closeMobileSidebar(); }}><span className="account-avatar all"><Layers3 size={14} /></span><span className="account-copy"><strong>{t("mail.allAccounts")}</strong><small>{t("mail.accountCount", { count: accounts.length })}</small></span></button>
+            <button aria-pressed={selectedAccount === "all"} className={selectedAccount === "all" ? "active" : ""} onClick={() => chooseAccount("all")}><span className="account-avatar all"><Layers3 size={14} /></span><span className="account-copy"><strong>{t("mail.allAccounts")}</strong><small>{t("mail.accountCount", { count: accounts.length })}</small></span></button>
             {accounts.map((account) => {
               const issue = accountIssues.get(account.id);
               const providerName = localizedProviderName(account);
@@ -2481,14 +2493,7 @@ const emptyMessageList = useMemo(() => (query.trim()
               const collapsed = folderDisplayMode === "focused" && !accountsExpanded && selectedAccount !== "all" && selectedAccount !== account.id;
               const foldersOpen = folderDisplayMode === "tree" && expandedAccountIds.has(account.id) && account.folders.length > 0;
               const selectAccount = () => {
-                clearUnreadViewRecentlyRead();
-                beginNavigation({ accountId: account.id, folder: "", view });
-                setSelectedAccount(account.id);
-                setAccountsExpanded(false);
-                setSelectedFolder("");
-                setSelectedId(null);
-                setRecipientDetailsOpen(false);
-                actions.closeMobileSidebar();
+                chooseAccount(account.id);
                 // Selecting a *different* account in tree mode opens its
                 // folders as well; an already-selected row only resets to
                 // its inbox so a folded list stays folded. The disclosure
