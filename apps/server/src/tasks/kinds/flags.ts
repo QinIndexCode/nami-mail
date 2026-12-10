@@ -149,9 +149,9 @@ export type FlagsTaskAcceptance = {
  * `tasks/settlement.ts` is its one-store replacement). The legacy loop skipped it
  * for the same reason.
  *
- * The baseline CASE and the agent lease are ported verbatim, comment included:
- * the baseline only moves on the TRANSITION into pending, and the lease is taken
- * inside the transaction so agent listeners observe committed state.
+ * Acceptance captures the confirmed baseline only when entering pending.
+ * Settlement then advances that baseline as tasks are confirmed. The lease is
+ * taken inside the transaction so agent listeners observe committed state.
  */
 function applyPreparedFlagsLocally(
   db: DatabaseHandle,

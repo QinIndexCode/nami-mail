@@ -26,6 +26,8 @@ const baseSettings: ServerBridgeSettings = {
   closeBehavior: "ask",
   launchAtStartup: false,
   globalShortcutEnabled: false,
+  agentCliAccessLevel: "full-access",
+  agentMcpAccessLevel: "read-only",
 };
 
 /** Records what the host sends to main and lets a test inject main's replies. */

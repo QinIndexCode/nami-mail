@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import Fastify from "fastify";
 import { it, vi } from "vitest";
 import type { ProviderChatRequest } from "@nami/agent-contracts";
 import { AgentService } from "../src/agent-service.js";
@@ -7,9 +8,11 @@ import { agentT } from "../src/agent/agent-messages.js";
 import { estimateMessagesTokens } from "../src/agent/context-budget.js";
 import type { MailApplicationContext, MailApplicationService, MailListQuery } from "../src/agent/mail-application-service.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
+import { EncryptedAgentMemoryStore } from "../src/agent/memory.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
 import { openDatabase, type DatabaseHandle } from "../src/db.js";
+import { registerAgentRoutes } from "../src/routes/agent.js";
 
 const timestamp = "2026-07-27T12:00:00.000Z";
 
@@ -218,9 +221,157 @@ it("refuses to send when the conversation itself exceeds the window", async () =
       assert.equal(providerRequests, 0);
       assert.equal(errors.length, 1);
       assert.equal(errors[0]!.code, "CONTEXT_TOO_LARGE");
+      const persisted = value.service.getConversation(value.conversation.id).messages.at(-1);
+      assert.equal(persisted?.state, "error");
+      assert.equal(persisted?.error?.code, "CONTEXT_TOO_LARGE");
     } finally {
       await closeFixture(value);
     }
+});
+
+it("compacts older turns before the first budget gate rejects the request", async () => {
+  const value = fixture();
+  try {
+    const contextWindowTokens = 8_192;
+    const maxOutputTokens = 2_048;
+    const provider = value.service.createProvider({
+      label: "Smaller local model",
+      kind: "ollama",
+      endpoint: "http://127.0.0.1:11435/v1",
+      model: "test-model",
+      timeoutMs: 30_000,
+      allowCloudMailContent: false,
+      contextWindowTokens,
+      maxOutputTokens,
+    });
+    const requests: ProviderChatRequest[] = [];
+    vi.spyOn(internalRuntime(value.service).runtime, "streamChat").mockImplementation(async function* ({ chat }) {
+      requests.push(chat);
+      yield { type: "text_delta", delta: "ok" };
+      yield { type: "completed", reason: "stop" };
+    });
+
+    const currentQuestion = `${"补充".repeat(900)}请总结`;
+    for (const content of ["资料".repeat(1_000), "记录".repeat(1_000), currentQuestion]) {
+      for await (const event of value.service.streamMessage(value.conversation.id, {
+        content,
+        providerId: provider.id,
+        mode: "chat",
+        scope: value.conversation.scope,
+      })) {
+        assert.notEqual(event.type, "error");
+      }
+    }
+
+    assert.equal(requests.length, 3);
+    const latest = requests.at(-1)!;
+    assert.equal(latest.messages.at(-1)?.content, currentQuestion);
+    assert.ok(latest.messages.some((message) => message.role === "system" && String(message.content).includes("Earlier-turns summary")));
+    assert.ok(estimateMessagesTokens(latest.messages, latest.tools) + maxOutputTokens <= contextWindowTokens);
+    assert.equal(value.service.getConversation(value.conversation.id).messages.at(-1)?.content, "ok");
+  } finally {
+    await closeFixture(value);
+  }
+});
+
+it.each([
+  { mode: "agent" as const, content: "预算" },
+  { mode: "chat" as const, content: "预算".repeat(160) },
+])("keeps the input and output reserve inside a small window in $mode mode", async ({ mode, content }) => {
+  const value = fixture();
+  try {
+    const config = {
+      label: "Small-window model",
+      kind: "ollama" as const,
+      endpoint: "http://127.0.0.1:11435/v1",
+      model: "test-model",
+      timeoutMs: 30_000,
+      allowCloudMailContent: false,
+      contextWindowTokens: 2_000,
+      maxOutputTokens: 1_000,
+    };
+    const provider = value.service.createProvider(config);
+    const internals = internalRuntime(value.service);
+    vi.spyOn(internals.rag, "search").mockResolvedValue([]);
+    const requests: ProviderChatRequest[] = [];
+    vi.spyOn(internals.runtime, "streamChat").mockImplementation(async function* ({ chat }) {
+      requests.push(chat);
+      yield { type: "text_delta", delta: "ok" };
+      yield { type: "completed", reason: "stop" };
+    });
+    const send = async () => {
+      const conversation = value.service.createConversation({ providerId: provider.id, title: "Budget", scope: value.conversation.scope });
+      for await (const _event of value.service.streamMessage(conversation.id, {
+        content, providerId: provider.id, mode, scope: conversation.scope,
+      })) {
+        // Drain so the assistant turn is persisted.
+      }
+      return value.service.getConversation(conversation.id).messages.at(-1);
+    };
+
+    assert.equal((await send())?.content, "ok");
+    assert.equal(requests.length, 1);
+    const inputTokens = estimateMessagesTokens(requests[0]!.messages, requests[0]!.tools);
+    assert.ok(inputTokens <= 1_000 && inputTokens > 744);
+
+    value.service.updateProvider(provider.id, { ...config, contextWindowTokens: 1_000, maxOutputTokens: 256 });
+    const rejected = await send();
+    assert.equal(requests.length, 1);
+    assert.equal(rejected?.state, "error");
+    assert.equal(rejected?.error?.code, "CONTEXT_TOO_LARGE");
+  } finally {
+    await closeFixture(value);
+  }
+});
+
+it("retains omitted budget overrides and restores the defaults with null", async () => {
+  const value = fixture();
+  const app = Fastify({ logger: false });
+  registerAgentRoutes(app, {
+    context: { db: value.db, masterKey: value.masterKey },
+    agentService: value.service,
+    memoryStore: new EncryptedAgentMemoryStore(value.db, value.masterKey),
+  });
+  try {
+    const config = {
+      label: "Existing model",
+      kind: "ollama",
+      endpoint: "http://127.0.0.1:11435/v1",
+      model: "test-model",
+      timeoutMs: 30_000,
+      allowCloudMailContent: false,
+    };
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/agent/providers",
+      payload: { ...config, contextWindowTokens: 8_192, maxOutputTokens: 2_048 },
+    });
+    assert.equal(create.statusCode, 201);
+    const providerId = create.json().id as string;
+    const patch = async (fields: { contextWindowTokens?: null; maxOutputTokens?: null }) => {
+      const response = await app.inject({ method: "PATCH", url: `/api/agent/providers/${providerId}`, payload: { ...config, ...fields } });
+      assert.equal(response.statusCode, 200);
+      return response.json();
+    };
+
+    const kept = await patch({});
+    assert.equal(kept.contextWindowTokens, 8_192);
+    assert.equal(kept.maxOutputTokens, 2_048);
+    const resetWindow = await patch({ contextWindowTokens: null });
+    assert.equal(resetWindow.contextWindowTokens, undefined);
+    assert.equal(resetWindow.maxOutputTokens, 2_048);
+    await patch({ maxOutputTokens: null });
+
+    const listed = await app.inject({ method: "GET", url: "/api/agent/providers" });
+    assert.equal(listed.statusCode, 200);
+    const persisted = listed.json().items.find((item: { id: string }) => item.id === providerId);
+    assert.ok(persisted);
+    assert.equal(persisted.contextWindowTokens, undefined);
+    assert.equal(persisted.maxOutputTokens, undefined);
+  } finally {
+    await app.close();
+    await closeFixture(value);
+  }
 });
 
 it("exposes configured windows through capabilities and falls back to the transport default", async () => {

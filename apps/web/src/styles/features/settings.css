@@ -55,6 +55,68 @@ gap:8px;
 margin-top:20px;
 display:flex
 }
+.external-pairing-dialog
+{
+box-sizing:border-box;
+width:min(410px,calc(100% - 32px));
+margin:auto;
+color:var(--text);
+animation-fill-mode:backwards
+}
+.external-pairing-dialog::backdrop
+{
+background:var(--scrim-nested)
+}
+.external-pairing-details
+{
+margin:14px 0 0;
+font-size:13px
+}
+.external-pairing-details .setting-row
+{
+align-items:baseline;
+gap:12px;
+padding:10px 0
+}
+.external-pairing-details dt
+{
+flex:none;
+color:var(--text-soft)
+}
+.external-pairing-details dd
+{
+margin:0;
+min-width:0;
+text-align:end;
+overflow-wrap:anywhere
+}
+.external-pairing-details code
+{
+font-family:var(--font-mono);
+font-size:12px
+}
+.external-pairing-details ul
+{
+margin:0;
+padding:0;
+list-style:none;
+line-height:1.5;
+max-block-size:7.5em;
+overflow:auto
+}
+.external-pairing-dialog > .nami-tooltip
+{
+max-width:min(320px,calc(100vw - 64px))
+}
+.external-pairing-dialog .external-pairing-feedback
+{
+margin-top:12px
+}
+.external-pairing-dialog button[aria-disabled="true"]
+{
+opacity:.65;
+cursor:progress
+}
 .settings-alert-backdrop
 {
 z-index:70;
@@ -130,35 +192,38 @@ border-right:1px solid var(--line);
 flex:0 0 216px;
 width:216px;
 align-self:stretch;
-padding:16px 10px 24px 12px;
+padding:12px 10px 12px 12px;
+min-height:0;
+display:flex;
+flex-direction:column;
 background:color-mix(in srgb, var(--panel-muted) 32%, transparent)
 }
-.settings-nav-title,
 .settings-nav-group-label
 {
 color:var(--text-faint);
 letter-spacing:.05em;
 text-transform:uppercase;
-margin:0 0 5px;
+margin:0 0 3px;
 padding:0 10px;
 font-size:10px;
 font-weight:650
 }
 .settings-nav-group + .settings-nav-group
 {
-margin-top:16px
+margin-top:8px
 }
-.settings-nav-search { border:1px solid var(--line); background:var(--panel-solid); min-height:30px; color:var(--text-faint); border-radius:var(--radius-sm);corner-shape:var(--corner-shape); align-items:center; gap:6px; margin:0 0 10px; padding:3px 8px; display:flex; transition:border-color .14s,box-shadow .14s }
+.settings-nav-list { min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+.settings-nav-search { border:1px solid var(--line); background:var(--panel-solid); flex:none; min-height:32px; color:var(--text-faint); border-radius:var(--radius-sm);corner-shape:var(--corner-shape); align-items:center; gap:6px; margin:0 0 10px; padding:3px 8px; display:flex; transition:border-color .14s,box-shadow .14s }
 .settings-nav-search:focus-within { border-color:var(--focus-ring); box-shadow:0 0 0 3px var(--focus-ring-subtle) }
-.settings-nav-search input { min-width:0; color:var(--text); background:0 0; border:0; outline:none; flex:1; font-size:11px }
+.settings-nav-search input { min-width:0; color:var(--text); background:0 0; border:0; outline:none; flex:1; font-size:12px }
 .settings-nav-search input::placeholder { color:var(--text-faint) }
+.settings-nav-search input::-webkit-search-cancel-button { display:none }
 .settings-nav-search-clear { background:0 0; border:0; color:var(--text-faint); cursor:pointer; padding:2px; border-radius:var(--radius-xs); display:flex; align-items:center; justify-content:center }
 .settings-nav-search-clear:hover { color:var(--text); background:var(--hover) }
-.settings-nav-search-empty { padding:24px 8px; text-align:center; color:var(--text-faint); font-size:11px; display:flex; flex-direction:column; align-items:center; gap:8px }
-.settings-search-result-group { margin:1px 0 }
-.settings-search-match-tags { display:flex; flex-wrap:wrap; gap:3px; padding:2px 4px 6px 32px }
-.settings-search-match-tag { font-size:10px; color:var(--text-faint); background:var(--hover); border:0; padding:1px 6px; border-radius:var(--radius-xs); cursor:pointer; transition:color .12s,background .12s }
-.settings-search-match-tag:hover { color:var(--text); background:var(--line) }
+.settings-nav-search-empty { padding:8px 10px; color:var(--text-soft); font-size:12px; display:flex; align-items:center; gap:8px }
+.settings-search-result-group + .settings-search-result-group { margin-top:10px }
+.settings-search-target { scroll-margin:8px; border-radius:var(--radius-xs) }
+.settings-search-target:is(:focus,:disabled) { outline:2px solid var(--focus-ring); outline-offset:2px }
 .settings-nav-item
 {
 width:100%;
@@ -170,9 +235,9 @@ background:0 0;
 border:0;
 border-radius:var(--radius-sm);corner-shape:var(--corner-shape);
 align-items:center; gap:8px;
-margin:1px 0;
-padding:6px 10px;
-min-height:32px;
+margin:0;
+padding:5px 10px;
+min-height:28px;
 font-size:12px; font-weight:500;
 transition:background .14s,color .14s;
 display:flex
@@ -182,7 +247,8 @@ display:flex
 background:var(--hover);
 color:var(--text)
 }
-.settings-nav-item.active
+.settings-nav-item.active,
+.settings-search-option[aria-selected="true"]
 {
 background:var(--selected);
 color:var(--text);
@@ -222,44 +288,25 @@ animation:none
 }
 
 }
-/* Narrow window: the sidebar stays visible as a wrapping row above the panel
-   (it used to be display:none here, leaving narrow users without navigation). */
+/* Keep the field one line high and cap the navigation above the scrollable panel. */
 @media (width<=760px)
 {
-.settings-layout
-{
-flex-direction:column
-}
-
+.settings-layout { flex-direction:column }
 .settings-nav
 {
+flex:none;
 width:auto;
 border-right:0;
 border-bottom:1px solid var(--line);
-align-self:stretch;
-display:flex;
-flex-wrap:wrap;
-gap:2px;
-padding:10px 12px 12px
+padding:8px 12px
 }
-.settings-nav-search { width:100%; margin-bottom:6px }
-.settings-nav-title,.settings-nav-group-label
-{
-display:none
-}
-
-/* Group wrappers must not break the single wrapping row. */
-.settings-nav-group
-{
-display:contents
-}
-
-.settings-nav-item
-{
-width:auto;
-flex:none
-}
-
+.settings-nav-search { margin-bottom:6px }
+.settings-nav-list { max-height:min(28vh,168px) }
+.settings-category-list,.settings-category-list .settings-nav-group { display:flex; flex-wrap:wrap; align-content:flex-start }
+.settings-category-list { gap:4px 12px }
+.settings-category-list .settings-nav-group { gap:0 2px; margin:0 }
+.settings-category-list .settings-nav-group-label { width:100%; margin:0; padding:0 5px }
+.settings-category-list .settings-nav-item { width:auto; min-height:28px; padding:4px 6px }
 }
 .management-backdrop
 {
@@ -342,6 +389,9 @@ min-width:0;
 display:flex
 }
 .settings-section-title span { color:var(--text); font-size:16px; font-weight:650; letter-spacing:-.01em; line-height:1.2; display:inline-flex; align-items:center; gap:6px }
+.settings-section-title-with-actions { align-items:center; flex-wrap:wrap }
+.settings-section-title-with-actions>:is(.secondary-button,.settings-inline-actions) { margin-left:auto; margin-top:0 }
+.settings-privacy-description { margin:0 0 8px; color:var(--text-soft); font-size:12px; line-height:1.4 }
 .settings-section-title p
 {
 color:var(--text-soft);
@@ -821,9 +871,17 @@ margin-top:13px
 .settings-model-feedback.success { color:var(--success) }
 .settings-model-feedback .secondary-button { flex:none }
 .settings-model-delete-note { color:var(--warning); margin:8px 0 0; font-size:11px; line-height:1.45 }
-.settings-chatgpt-plan-consent { align-items:flex-start; gap:7px; margin-top:9px; font-size:12px; line-height:1.45; display:flex }
-.settings-chatgpt-plan-consent input { margin-top:2px }
-.settings-chatgpt-plan-consent small { color:var(--text-faint); margin-top:2px; font-size:11px; display:block }
+[data-models-card="chatgpt-plan"] .settings-section-title { align-items:center; flex-wrap:wrap }
+[data-models-card="chatgpt-plan"] .settings-section-title + .setting-row,
+[data-models-card="chatgpt-plan"] .settings-section-title + :is([data-chatgpt-plan-credential],[data-chatgpt-plan-quarantine]) > .setting-row:first-child { border-top:0; margin-top:0 }
+.chatgpt-plan-connect { margin-inline-start:auto }
+.chatgpt-plan-row { flex-wrap:wrap; gap:8px 12px; overflow-wrap:anywhere }
+.chatgpt-plan-row>div:first-child { flex-basis:150px }
+.chatgpt-plan-row>.chatgpt-plan-identity:first-child { flex-direction:row; flex-wrap:wrap; align-items:baseline; gap:3px 6px }
+.chatgpt-plan-identity>.settings-model-badge { margin-inline-start:0 }
+.chatgpt-plan-row>.settings-row-actions { flex-wrap:wrap; max-width:100% }
+.chatgpt-plan-row a.secondary-button { text-decoration:none }
+.chatgpt-plan-row .select-control { max-width:min(220px,100%) }
 .settings-model-delete-pending { border-color:var(--danger); color:var(--danger) }
 .settings-model-badge { border-radius:var(--radius-xs); align-items:center; padding:2px 7px; font-size:10px; font-weight:600; line-height:1.4; margin-left:6px; display:inline-flex; vertical-align:middle }
 .settings-model-badge.default { background:color-mix(in srgb,var(--focus-ring) 14%,transparent); color:var(--focus-ring) }
@@ -831,10 +889,7 @@ margin-top:13px
 .settings-model-badge.role { background:color-mix(in srgb,var(--info) 14%,transparent); color:var(--info) }
 .translation-settings-form
 {
-border-top:1px solid var(--line);
 gap:14px;
-margin-top:12px;
-padding-top:14px;
 display:grid
 }
 .translation-setting-field
@@ -1393,14 +1448,16 @@ display:flex
 .external-pairing-revoked .external-pairing-status { background:var(--panel-muted); color:var(--text-faint); border:1px solid var(--line) }
 .external-pairing-drift { color:var(--warning); flex:none; font-size:10px; font-weight:600 }
 .external-pairings-refresh { align-self:flex-start; margin-top:10px }
-.settings-modal .settings-section { border-bottom:0; padding-block:24px; padding-right:16px }
+.settings-modal .settings-section { border-bottom:0; padding-block:20px; padding-right:16px }
 .settings-modal .settings-section-title+* { margin-top:12px }
 .settings-modal .settings-section-title+.setting-row,.settings-modal .settings-section-title+.setting-select-row { border-top:none }
+.settings-modal .settings-section-title+.setting-subheading { border-top:0; padding-top:0 }
 /* Two state forms only: a text line (.settings-empty) and a bordered banner
    (.form-status). Banner space sits on the side facing the content. */
 .settings-section>.form-status:not(:last-child) { margin:0 0 12px }
 .settings-empty-inset { padding:32px 16px; text-align:center }
 @media (width>760px) and (width<=900px) { .settings-nav { flex-basis:184px; width:184px } }
+@media (width<=760px) { [data-model-row]>.settings-row-actions { flex-wrap:wrap; min-width:0 } }
 .number-stepper
 {
 border:1px solid var(--line-strong);

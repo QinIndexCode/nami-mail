@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { I18nProvider } from "./i18n";
 import SettingsModal from "./SettingsModal";
 import { defaultAppSettings } from "./types";
@@ -21,20 +21,23 @@ const matchMedia = (query: string): MediaQueryList => ({
 } as unknown as MediaQueryList);
 window.matchMedia = window.matchMedia ?? matchMedia;
 
-describe("settings language picker interaction", () => {
+describe("settings interactions", () => {
   let container: HTMLDivElement;
+  let root: Root;
 
   beforeEach(() => {
+    window.localStorage.clear();
     container = document.createElement("div");
     document.body.append(container);
+    root = createRoot(container);
   });
 
   afterEach(() => {
+    act(() => root.unmount());
     container.remove();
   });
 
   const renderSettings = (onSettingsChange: (next: unknown) => void) => {
-    const root = createRoot(container);
     act(() => {
       root.render(
         <I18nProvider>
@@ -77,5 +80,33 @@ describe("settings language picker interaction", () => {
     expect(onSettingsChange).toHaveBeenCalledWith(expect.objectContaining({ locale: "en-US" }));
     const triggerAfter = container.querySelector<HTMLButtonElement>("#interface-language");
     expect(triggerAfter!.textContent).toContain("English");
+  });
+
+  it.each([
+    ["CLI", "cli", "agentCliAccessLevel"],
+    ["MCP", "mcp", "agentMcpAccessLevel"],
+  ])("shows the %s full-access warning and changes only its setting after approval", async (entry, tab, field) => {
+    const onSettingsChange = vi.fn();
+    renderSettings(onSettingsChange);
+    await act(async () => { container.querySelector<HTMLButtonElement>("#settings-nav-connections")!.click(); });
+    if (tab === "cli") {
+      act(() => { container.querySelectorAll<HTMLButtonElement>('.connections-tabs [role="tab"]')[1]!.click(); });
+    }
+    act(() => { container.querySelector<HTMLButtonElement>(`#agent-${tab}-access-level-conn`)!.click(); });
+    const fullAccess = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((option) => option.textContent === "完全自动");
+    expect(fullAccess).toBeDefined();
+    act(() => { fullAccess!.click(); });
+    expect(container.querySelector("#settings-confirmation-title")?.textContent).toBe(`为 ${entry} 启用「完全自动」？`);
+    expect(container.querySelector("#settings-confirmation-description")?.textContent).toContain("发送邮件、移动邮件和删除草稿");
+    expect(onSettingsChange).not.toHaveBeenCalled();
+    const approve = [...container.querySelectorAll<HTMLButtonElement>('.confirmation-actions button')]
+      .find((button) => button.textContent === "启用完全自动");
+    await act(async () => { approve!.click(); });
+    expect(onSettingsChange).toHaveBeenCalledWith(expect.objectContaining({
+      agentCliAccessLevel: defaultAppSettings.agentCliAccessLevel,
+      agentMcpAccessLevel: defaultAppSettings.agentMcpAccessLevel,
+      [field]: "full-access",
+    }));
   });
 });

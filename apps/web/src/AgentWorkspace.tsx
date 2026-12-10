@@ -59,7 +59,7 @@ import { useDialogFocus } from "./hooks/useDialogFocus";
 import { announceDemoReady, readDemoPresentation } from "./demoPresentation";
 import { useDismissTransition } from "./hooks/useDismissTransition";
 import { ComposerMenus } from "./agent/ComposerMenus";
-import { configuredProviderId, resolveConversationProvider } from "./agent/agent-utils";
+import { resolveConversationProvider } from "./agent/agent-utils";
 import { AgentMessageRow } from "./agent/AgentMessageRow";
 import AgentTranscriptContextMenu from "./agent/AgentTranscriptContextMenu";
 
@@ -343,15 +343,15 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
 
   const scope = useMemo(() => agentScopeFor(scopeTarget, accounts), [accounts, scopeTarget]);
   const providers = useMemo(() => bootstrap?.providers ?? [], [bootstrap]);
-  // The composer is a text call site: a decision-only row must never appear in
-  // its picker even if it were somehow configured.
+  // Manual Chat also lists subscription models that cannot serve tool runs.
   const configuredProviders = useMemo(
-    () => providers.filter((provider) => provider.configured && provider.roles.includes("chat")),
-    [providers],
+    () => providers.filter((provider) => provider.configured
+      && (provider.roles.includes("chat") || (mode === "chat" && provider.roles.includes("interactive-chat")))),
+    [mode, providers],
   );
   const selectedProvider = configuredProviders.find((provider) => provider.id === providerId)
     ?? providers.find((provider) => provider.id === bootstrap?.defaultProviderId && provider.roles.includes("chat"))
-    ?? configuredProviders[0];
+    ?? configuredProviders.find((provider) => provider.roles.includes("chat"));
   // Sending still requires a ready provider; the composer may show an
   // unconfigured default model but must not claim it can send with it.
   const hasConfiguredProvider = Boolean(selectedProvider && selectedProvider.configured);
@@ -497,9 +497,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
     // An explicit choice survives a settings-side edit as long as that provider
     // is still configured and can chat; only a deleted, half-configured or
     // decision-only one falls back.
-    setProviderId((current) => (snapshot.items.some((provider) => provider.id === current && provider.configured && provider.roles.includes("chat"))
-      ? current
-      : configuredProviderId(snapshot.items, snapshot.defaultProviderId)));
+    setProviderId((current) => resolveConversationProvider(current, snapshot.items, snapshot.defaultProviderId));
   }, []);
 
   const loadBootstrap = useCallback(async () => {
@@ -552,10 +550,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       // Release the sidebar before the transcript restore below, which can sit
       // behind a busy server for a whole request timeout.
       setLoading(false);
-      setProviderId((current) => {
-        const currentProvider = value.providers.find((provider) => provider.id === current && provider.configured && provider.roles.includes("chat"));
-        return currentProvider?.id ?? configuredProviderId(value.providers, value.defaultProviderId);
-      });
+      setProviderId((current) => resolveConversationProvider(current, value.providers, value.defaultProviderId));
       // The empty state stays hidden while this second request is in flight.
       // Reader actions are about the mail in front of the user, not the chat
       // left open: skip the restore so the auto-send creates a conversation in
@@ -2239,10 +2234,10 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
               </div>
               <div className="agent-composer-bar-right">
                 {(streaming || ghostConversationId === active?.id) && <LoaderCircle size={13} className="spin agent-composer-loading" aria-label={t("agent.composer.stop")} />}
-                {hasConfiguredProvider && (
+                {configuredProviders.length > 0 && (
                   <div className="agent-composer-model-wrap" ref={modelPickerRef}>
                     <button type="button" className="agent-composer-model" onClick={() => setModelPickerOpen((open) => !open)} aria-expanded={modelPickerOpen} aria-haspopup="menu" aria-controls="agent-model-picker" aria-label={t("agent.provider.label")} disabled={streaming}>
-                      <span title={selectedProvider?.model} data-tooltip={selectedProvider?.model}>{selectedProvider ? selectedProvider.label : ""}</span>
+                      <span title={selectedProvider?.model} data-tooltip={selectedProvider?.model}>{selectedProvider?.label ?? t("agent.provider.label")}</span>
                       <ChevronDown size={11} className={`agent-model-chevron${modelPickerOpen ? " open" : ""}`} aria-hidden="true" />
                     </button>
                     {modelPopover.mounted && (

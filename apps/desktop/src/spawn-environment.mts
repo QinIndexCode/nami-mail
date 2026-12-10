@@ -34,3 +34,8 @@ export function minimalSpawnEnvironment(
   }
   return { ...environment, ...extra };
 }
+
+/** A Nami Mail relaunch must find the same single-instance lock and local data. */
+export function desktopRelaunchEnvironment(userDataPath: string): NodeJS.ProcessEnv {
+  return minimalSpawnEnvironment({ NAMI_MAIL_USER_DATA_DIR: userDataPath });
+}

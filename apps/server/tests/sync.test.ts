@@ -1593,7 +1593,7 @@ describe("IMAP message flag updates", () => {
     const allMail = { path: "[Gmail]/All Mail", name: "All Mail", listed: true, flags: new Set<string>(), specialUse: "\\All" };
     const inboxSource = Buffer.from("Subject: Inbox copy\r\n\r\nInbox body");
     const archivedSource = Buffer.from("Subject: Archived copy\r\n\r\nArchived body");
-    const fetch = vi.fn(async function* (_range: unknown, query: { source?: unknown }) {
+    const fetch = vi.fn(async function* (_range: unknown, query: { source?: unknown; flags?: boolean }) {
       if (query.source) {
         yield { uid: 5, emailId: "gmail-inbox-copy", flags: new Set(["\\Seen"]), labels: new Set(["\\Inbox"]), source: inboxSource };
         yield { uid: 6, emailId: "gmail-archived-copy", flags: new Set(["\\Seen"]), labels: new Set<string>(), source: archivedSource };
@@ -1639,25 +1639,29 @@ describe("IMAP message flag updates", () => {
       { uid: 11, remote_id_lookup: expect.stringMatching(/^h1\./), all_mail_archived: 0 },
     ]);
     expect(rows.map((row) => row.remote_id_lookup).join("\n")).not.toContain("gmail-");
-    // The window fetch (call #2, after the UID probe) is the labels-bearing one.
-    const windowCall = fetch.mock.calls.find(([range]) => typeof range === "string" && /^\d+:\*$/.test(range));
+    const windowCall = fetch.mock.calls.find(([, query]) => query.flags);
     expect(windowCall?.[1]).toMatchObject({ labels: true });
   });
 
-  it("anchors the rolling window in UID space off the mailbox's newest UID", async () => {
+  it.each([
+    { count: 11, limit: 200 },
+    { count: 26, limit: 20 },
+  ])("uses the latest actual UIDs after a mailbox reset ($count messages, limit $limit)", async ({ count, limit }) => {
     const inbox = { path: "INBOX", name: "Inbox", listed: true, flags: new Set<string>(), specialUse: "\\Inbox" };
-    // Sparse mailbox: 9,500 messages exist, but deletions left the newest
-    // UID at 10,000. A sequence-based floor (9,500 - 20 + 1 = 9,481) would
-    // slice the wrong window; the UID-anchored floor must win.
-    const windowUids = [9981, 9982, 9983, 10000];
-    const fetch = vi.fn(async function* (range: unknown, query: { source?: unknown }) {
-      if (range === "*") {
-        // The UID probe resolves the mailbox's newest UID.
-        yield { uid: 10000, emailId: "probe-latest", flags: new Set<string>() };
+    const remoteUids = Array.from({ length: count }, (_, index) => 1 + index * 100);
+    const windowUids = remoteUids.slice(-limit);
+    const arrivalUid = remoteUids.at(-1)! + 1;
+    db.prepare("UPDATE folders SET uid_validity = '1' WHERE account_id = 'account-1' AND path = 'INBOX'").run();
+    const fetch = vi.fn(async function* (range: unknown, query: { source?: unknown; flags?: boolean }, options?: { uid?: boolean }) {
+      if (!options?.uid) {
+        expect(query).toEqual({ uid: true });
+        expect(range).toBe(`${Math.max(1, count - limit + 1)}:*`);
+        for (const uid of windowUids) yield { uid };
         return;
       }
       if (query.source) {
-        for (const uid of windowUids) {
+        expect(Array.isArray(range)).toBe(true);
+        for (const uid of range as number[]) {
           const source = Buffer.from(`Subject: Window ${uid}\r\n\r\nBody ${uid}`);
           yield {
             uid,
@@ -1670,25 +1674,28 @@ describe("IMAP message flag updates", () => {
         }
         return;
       }
-      expect(range).toBe("9981:*");
-      for (const uid of windowUids) {
+      // A message arriving after discovery must wait for the next pass.
+      const [first, last] = String(range).split(":");
+      for (const uid of [...remoteUids, arrivalUid].filter((uid) => uid >= Number(first) && uid <= Number(last))) {
         yield { uid, emailId: `window-${uid}`, flags: new Set<string>() };
       }
     });
     Object.assign(client, {
-      mailbox: { exists: 9_500, uidValidity: 1n },
+      mailbox: { exists: count, uidValidity: 2n },
       list: vi.fn(async () => [inbox]),
-      status: vi.fn(async () => ({ messages: 9_500, unseen: 0 })),
+      status: vi.fn(async () => ({ messages: count, unseen: 0 })),
       fetch,
     });
 
-    await expect(syncAccount(db, masterKey, "account-1", 20)).resolves.toMatchObject({ folders: 1 });
-
-    expect(fetch).toHaveBeenCalledWith("*", { uid: true }, { uid: true });
-    expect(fetch).toHaveBeenCalledWith("9981:*", expect.objectContaining({ uid: true, flags: true }), { uid: true });
-    const rows = db.prepare("SELECT uid FROM messages WHERE account_id = ? AND mailbox = ? AND uid >= 9000 ORDER BY uid")
+    await expect(syncAccount(db, masterKey, "account-1", limit)).resolves.toMatchObject({
+      folders: 1, failedFolders: 0, synced: windowUids.length, limitReached: count > limit,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      `${windowUids[0]}:${windowUids.at(-1)}`, expect.objectContaining({ uid: true, flags: true }), { uid: true },
+    );
+    const rows = db.prepare("SELECT uid FROM messages WHERE account_id = ? AND mailbox = ? ORDER BY uid")
       .all("account-1", "INBOX") as Array<{ uid: number }>;
-    expect(rows.map((row) => row.uid)).toEqual(windowUids.slice().sort((a, b) => a - b));
+    expect(rows.map((row) => row.uid)).toEqual(windowUids);
   });
 
   it("verifies a sent submission only after an exact Message-ID match in the provider Sent mailbox", async () => {

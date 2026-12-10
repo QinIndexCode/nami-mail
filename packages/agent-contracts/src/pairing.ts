@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentAccessLevelSchema } from "./caller.js";
 import { timestampSchema } from "./primitives.js";
 
 /**
@@ -16,3 +17,19 @@ export const externalPairingSummarySchema = z.object({
 }).strict();
 
 export type ExternalPairingSummary = z.infer<typeof externalPairingSummarySchema>;
+
+export const externalPairingConfirmationPrefix = "external-pairing:";
+
+/** The desktop host's display snapshot. No credential or decision capability crosses into the renderer. */
+export const externalPairingPromptSchema = z.object({
+  confirmationId: z.string().startsWith(externalPairingConfirmationPrefix).max(128),
+  operation: z.enum(["pair", "revoke"]),
+  profile: z.string().min(1).max(64),
+  fingerprint: z.string().regex(/^[0-9A-F]{16}$/),
+  accountIds: z.array(z.string().min(1).max(128)),
+  accessLevels: z.object({ cli: agentAccessLevelSchema, mcp: agentAccessLevelSchema }).strict(),
+  expiresAt: timestampSchema,
+  reviewUpdated: z.boolean().optional(),
+}).strict();
+
+export type ExternalPairingPrompt = z.infer<typeof externalPairingPromptSchema>;

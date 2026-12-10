@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
-  CircleHelp,
   Cpu,
   LoaderCircle,
   Pencil,
@@ -12,18 +11,12 @@ import {
 } from "lucide-react";
 import type { AgentProviderList, AgentProviderSummary } from "../agentTypes";
 import type { Translate } from "../i18n";
+import { SettingsFieldHelp } from "./SettingsUIComponents";
 import { ModelFeedbackLine } from "./SettingsModelDialog";
 import SettingsChatGptPlanCard from "./SettingsChatGptPlanCard";
 import SettingsModelProviderDialog from "./SettingsModelProviderDialog";
 import { providerVisualState } from "./settings-models";
 import { useModelProviders } from "./useSettingsModels";
-
-/**
- * The ChatGPT plan credential surface is an internal foundation: credentials are
- * stored, but no provider or auto-reply path consumes them yet. Keep it out of
- * user builds until consent is enforced at request time.
- */
-const CHATGPT_PLAN_SETTINGS_ENABLED = false;
 
 export type SettingsModelsSectionProps = {
   t: Translate;
@@ -123,14 +116,7 @@ export default function SettingsModelsSection({
           <div>
             <span id="models-settings">
               {t("settings.nav.models.title")}
-              <span
-                className="field-help-icon"
-                data-tooltip={t("settings.nav.models.description")}
-                aria-label={t("settings.nav.models.description")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("settings.nav.models.description")} />
             </span>
           </div>
         </div>
@@ -164,34 +150,35 @@ export default function SettingsModelsSection({
 
   return (
     <>
-      {CHATGPT_PLAN_SETTINGS_ENABLED && !demoMode && <SettingsChatGptPlanCard t={t} />}
+      <SettingsChatGptPlanCard t={t} providers={providers.providers} onProvidersChanged={providers.retryList} />
       <section
         className="settings-section"
         data-settings-nav="models"
         data-models-card="providers"
         aria-labelledby="models-providers-title"
       >
-        <div className="settings-section-title">
+        <div className="settings-section-title settings-section-title-with-actions">
           <Cpu size={16} />
           <div>
             <span id="models-providers-title">
               {t("agent.providers.title")}
-              <span
-                className="field-help-icon"
-                data-tooltip={t("agent.providers.description")}
-                aria-label={t("agent.providers.description")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("agent.providers.description")} />
             </span>
+          </div>
+          <div className="settings-inline-actions">
+            <button className="secondary-button" type="button" disabled={providerBusy} onClick={providers.startCreate}>
+              <Plus size={15} aria-hidden="true" />{t("agent.providers.new")}
+            </button>
           </div>
         </div>
         {providers.loading && providers.providers.length === 0 && (
           <p className="settings-empty" role="status"><LoaderCircle className="spin" size={14} aria-hidden="true" />{t("agent.providers.loading")}</p>
         )}
-        {!providers.loading && providers.providers.length === 0 && (
-          <p className="settings-empty" role="status">{t("agent.providers.empty")}<br />{t("agent.providers.emptyDescription")}</p>
+        {!providers.loading && !providers.listError && providers.providers.length === 0 && (
+          <p className="settings-empty settings-empty-inset" role="status">
+            {t("agent.providers.empty")}
+            <SettingsFieldHelp text={t("agent.providers.emptyDescription")} />
+          </p>
         )}
         {providers.providers.map((provider) => {
           const isDefault = provider.id === providers.defaultProviderId;
@@ -201,7 +188,9 @@ export default function SettingsModelsSection({
           // offers nothing else: edit would echo the unknown kind back into a
           // schema this build rejects, and check has no adapter to probe with.
           const unsupported = !provider.supported;
-          const decisionOnly = !unsupported && !provider.roles.includes("chat");
+          const interactiveOnly = provider.roles.includes("interactive-chat");
+          const defaultEligible = provider.roles.includes("chat");
+          const decisionOnly = !unsupported && !defaultEligible && !interactiveOnly;
           return (
             <div
               key={provider.id}
@@ -216,13 +205,14 @@ export default function SettingsModelsSection({
                   {provider.label}
                   {isDefault && <span className="settings-model-badge default">{t("agent.providers.status.default")}</span>}
                   {decisionOnly && <span className="settings-model-badge role">{t("agent.providers.roleBadge.decision")}</span>}
+                  {interactiveOnly && <span className="settings-model-badge role">{t("agent.providers.roleBadge.interactiveChat")}</span>}
                   {unsupported && <span className="settings-model-badge disabled">{t("agent.providers.status.unsupported")}</span>}
                 </strong>
                 <span>{providerSummary(provider, t)}</span>
               </div>
               <div className="settings-row-actions">
                 <span className={`status-dot${unsupported ? " muted" : providerDotClass(provider)}`} aria-hidden="true" />
-                {!isDefault && !decisionOnly && !unsupported && (
+                {!isDefault && defaultEligible && !unsupported && (
                   <button
                     className="secondary-button"
                     type="button"
@@ -244,7 +234,7 @@ export default function SettingsModelsSection({
                 <button
                   className="secondary-button"
                   type="button"
-                  disabled={providerBusy || unsupported}
+                  disabled={providerBusy || unsupported || interactiveOnly}
                   data-tooltip={unsupported ? t("agent.providers.unsupportedEditHint") : undefined}
                   onClick={() => providers.startEdit(provider)}
                 >
@@ -263,13 +253,6 @@ export default function SettingsModelsSection({
           );
         })}
         {providers.deletePendingId !== null && <p className="settings-model-delete-note">{t("agent.providers.deletePrompt")}</p>}
-        <div className="settings-inline-actions">
-          <button className="secondary-button" type="button" disabled={providerBusy} onClick={providers.startCreate}>
-            <Plus size={15} />{t("agent.providers.new")}
-          </button>
-        </div>
-        {/* A list load failure retries the load; a row action's outcome stays in
-            its dialog, so only the closeable card shows anything here. */}
         {providers.listError && (
           <ModelFeedbackLine
             feedback={{ kind: "error", message: providers.listError, retry: () => providers.retryList() }}

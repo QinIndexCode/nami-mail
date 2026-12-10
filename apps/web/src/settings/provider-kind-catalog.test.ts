@@ -32,9 +32,10 @@ function expectKeyInBothLocales(key: string): void {
 }
 
 describe("provider kind catalog drift guard", () => {
-  it("form metadata covers exactly the kinds this build can write", () => {
-    expect(Object.keys(providerKindMetadata).sort()).toEqual([...agentProviderKinds].sort());
-    for (const kind of agentProviderKinds) {
+  const settingsKinds = agentProviderKinds.filter((kind) => kind !== "chatgpt-plan");
+  it("form metadata covers exactly the kinds saved by the ordinary model form", () => {
+    expect(Object.keys(providerKindMetadata).sort()).toEqual([...settingsKinds].sort());
+    for (const kind of settingsKinds) {
       const meta = providerKindMetadataFor(kind);
       expect(meta, `metadata missing for ${kind}`).toBeDefined();
       expect(meta?.endpointHintKey).toBeTruthy();
@@ -46,8 +47,8 @@ describe("provider kind catalog drift guard", () => {
     expect(isAgentProviderKind("brand-new-transport")).toBe(false);
   });
 
-  it("the dialog offers every writable kind with a localized label", () => {
-    expect(PROVIDER_KIND_OPTIONS.map((option) => option.kind).sort()).toEqual([...agentProviderKinds].sort());
+  it("the dialog offers every ordinary model kind with a localized label", () => {
+    expect(PROVIDER_KIND_OPTIONS.map((option) => option.kind).sort()).toEqual([...settingsKinds].sort());
     for (const option of PROVIDER_KIND_OPTIONS) {
       expectKeyInBothLocales(option.labelKey);
     }
@@ -57,6 +58,7 @@ describe("provider kind catalog drift guard", () => {
     for (const key of [
       "agent.providers.status.unsupported",
       "agent.providers.roleBadge.decision",
+      "agent.providers.roleBadge.interactiveChat",
       "agent.providers.unsupportedEditHint",
     ]) {
       expectKeyInBothLocales(key);

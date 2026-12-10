@@ -45,7 +45,7 @@ import { api, type MoveTarget } from "./api";
 import { calendarCache, contactsCache, templatesCache } from "./dialogPrefetch";
 import DatePicker from "./DatePicker";
 import { attachmentKinds, type AttachmentKind } from "./attachmentPresentation";
-import { FolderNavigationIcon, IconButton } from "./mailUi";
+import { FolderNavigationIcon, IconButton, SidebarCount } from "./mailUi";
 import { useCalendarReminders } from "./calendar/useCalendarReminders";
 import { useToastQueue } from "./notifications/useToastQueue";
 import { desktopBridge, type DesktopAutoReplyNotice } from "./desktop";
@@ -79,7 +79,7 @@ import { playNotificationSound, primeNotificationSound } from "./sounds";
 import { saveLocalePreference } from "./localePreference";
 import { getAccountDisplayName, hydrateAccountDisplayNames, useAccountDisplayNames } from "./accountDisplayNameStore";
 import { loadFolderDisplayMode, saveFolderDisplayMode, type FolderDisplayMode } from "./folderDisplayMode";
-import { shouldShowLoading, type MailboxSelection } from "./folderNavigation";
+import { shouldShowLoading, useSidebarLoading, type MailboxSelection } from "./folderNavigation";
 import { createSettingsLoadCoordinator } from "./settingsLoadCoordinator";
 import { defaultAppSettings, type Account, type AppSettings, type AppSettingsPatch, type Message, type OutboundAttachment, type ProviderInfo } from "./types";
 import { useDialogFocus } from "./hooks/useDialogFocus";
@@ -134,9 +134,6 @@ const AgentWorkspace = lazy(() => import("./AgentWorkspace"));
 const DemoSourceDialog = lazy(() => import("./DemoSourceDialog"));
 
 type MailView = MessageListQuery["messageView"];
-
-/** Sidebar spinner grace period: faster loads show no spinner at all. */
-const SIDEBAR_LOADING_SPINNER_DELAY_MS = 250;
 
 const isDemo = new URLSearchParams(window.location.search).get("demo") === "1";
 const demoPresentation = readDemoPresentation(window.location.search);
@@ -315,18 +312,7 @@ export default function App() {
   // view/account/folder/search switches). Silent refreshes merge in place and
   // never bump it.
   const [listSnapshotKey, setListSnapshotKey] = useState(0);
-  // Sidebar spinner: appears only when a load actually takes a beat — below
-  // the threshold a spinner would just flash in and out (the same flicker the
-  // list skeleton had). Both entrance and exit transition in CSS.
-  const [sidebarLoading, setSidebarLoading] = useState(false);
-  useEffect(() => {
-    if (!loading) {
-      setSidebarLoading(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setSidebarLoading(true), SIDEBAR_LOADING_SPINNER_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [loading]);
+  const sidebarLoading = useSidebarLoading(loading);
   const [syncing, setSyncing] = useState(false);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>("idle");
   const [agentProviderListVersion, setAgentProviderListVersion] = useState(0);
@@ -602,49 +588,28 @@ export default function App() {
     setPendingArchiveMoves(next);
   }, []);
 
-  // What a non-silent list load invalidates. The policy lives with the batch
-  // selection state machine, which is the only place that knows a job may be
-  // running (it must not be disarmed by a reload — see
-  // useBatchSelection.resetSelectionOnFullLoad). `load` is declared before that
-  // hook, so it reaches the policy through a ref. The scope key tells a
-  // navigation (a different list, where the old ids no longer mean anything)
-  // from a refresh of the same list (where the selection must survive).
+  const serverQuery = useMemo<Parameters<typeof buildMessageQuery>[0]>(() => ({
+    accountId: selectedAccount,
+    folder: selectedFolder,
+    search: debouncedQuery,
+    messageView: view,
+    searchScope,
+    attachmentKind: attachmentKindFilter,
+    after: dateBounds.after,
+    before: dateBounds.before,
+  }), [attachmentKindFilter, dateBounds, debouncedQuery, searchScope, selectedAccount, selectedFolder, view]);
+  const listScopeKey = mailListScopeKey({ ...serverQuery, scope: searchScope, attachmentKind: attachmentKindFilter });
   const loadedListScopeRef = useRef("");
   const fullLoadResetRef = useRef<(scopeChanged: boolean) => void>(() => {});
+  const activeListLoadRef = useRef<Promise<void> | null>(null);
 
-  const load = useCallback(async ({
-    silent = false,
-    accountId = selectedAccount,
-    folder = selectedFolder,
-    search = debouncedQuery,
-    messageView = view,
-    scope = searchScope,
-  }: {
-    silent?: boolean;
-    accountId?: string;
-    folder?: string;
-    search?: string;
-    messageView?: MailView;
-    scope?: "view" | "all";
-  } = {}) => {
+  const loadSnapshot = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     const requestId = ++loadRequestRef.current;
-    // Which list this load is for, and whether it differs from the one the UI is
-    // currently showing. Both are decided here but *committed* only once the
-    // snapshot is adopted: a request that fails or is superseded never becomes
-    // the list, so recording its scope would make the retry of that same scope
-    // look like a refresh and keep the previous list's selection.
-    const scopeKey = mailListScopeKey({
-      accountId, folder, search, messageView, scope, attachmentKind: attachmentKindFilter,
-      after: dateBounds.after, before: dateBounds.before,
-    });
-    const scopeChanged = loadedListScopeRef.current !== scopeKey;
+    const scopeChanged = loadedListScopeRef.current !== listScopeKey;
+    if (scopeChanged) fullLoadResetRef.current(true);
     const commitScope = () => {
-      // Silent loads (background reconcile, sync, pending-move verification)
-      // never change what the list is, so they must not touch the selection:
-      // doing so silently disarmed a predicate selection on every refresh.
-      if (silent) return;
-      loadedListScopeRef.current = scopeKey;
-      fullLoadResetRef.current(scopeChanged);
+      loadedListScopeRef.current = listScopeKey;
+      if (!silent && !scopeChanged) fullLoadResetRef.current(false);
     };
     try {
       if (!silent) setLoading(true);
@@ -655,20 +620,17 @@ export default function App() {
           await new Promise((resolve) => window.setTimeout(resolve, 140));
         }
         const demo = await ensureDemoLoaded();
+        if (requestId !== loadRequestRef.current) return;
         const demoAccounts = demo.createDemoAccounts(locale);
         const demoItems = demoLoadedRef.current && store.getMessages().length ? store.getMessages() : demo.demoMessages;
-        const demoTotal = demoMessageTotal(
-          demoItems,
-          demoAccounts,
-          { accountId, folder, search, messageView, searchScope: scope, attachmentKind: attachmentKindFilter, after: dateBounds.after, before: dateBounds.before },
-        );
+        const demoTotal = demoMessageTotal(demoItems, demoAccounts, serverQuery);
         demoLoadedRef.current = true;
         setProviders(demo.demoProviders);
         store.adoptSnapshot(
           { accounts: demoAccounts, stats: demo.demoStats, items: demoItems, total: demoTotal, nextCursor: null },
           {
-            query: { accountId, folder, search, messageView, searchScope: scope, attachmentKind: attachmentKindFilter, after: dateBounds.after, before: dateBounds.before },
-            view: messageView,
+            query: serverQuery,
+            view: serverQuery.messageView,
             recentlyReadIds: unreadViewRecentlyReadIdsRef.current,
             pendingArchiveMoves: pendingArchiveMovesRef.current,
           },
@@ -680,13 +642,13 @@ export default function App() {
         applyDemoSubmissions(sortSubmissions(demo.createDemoSubmissions(locale)), true);
         commitScope();
       } else {
-        const messageQuery = buildMessageQuery({ accountId, folder, search, messageView, searchScope: scope, attachmentKind: attachmentKindFilter, after: dateBounds.after, before: dateBounds.before });
+        const messageQuery = buildMessageQuery(serverQuery);
         const [nextAccounts, nextProviders, firstPage, nextStats] = await Promise.all([
           api.accounts(),
           api.providers(),
           api.messages(messageQuery),
           // The badge and the rows beneath it must describe one mailbox.
-          api.stats(messageQueryAccountScope(accountId, search, scope)),
+          api.stats(messageQueryAccountScope(serverQuery.accountId, serverQuery.search, serverQuery.searchScope)),
         ]);
         if (requestId !== loadRequestRef.current) return;
         // The merge section is the suspected renderer jank point on large
@@ -697,8 +659,8 @@ export default function App() {
         store.adoptSnapshot(
           { accounts: nextAccounts, stats: nextStats, items: firstPage.items, total: firstPage.total, nextCursor: firstPage.nextCursor },
           {
-            query: { accountId, folder, search, messageView, searchScope: scope, attachmentKind: attachmentKindFilter, after: dateBounds.after, before: dateBounds.before },
-            view: messageView,
+            query: serverQuery,
+            view: serverQuery.messageView,
             recentlyReadIds: unreadViewRecentlyReadIdsRef.current,
             pendingArchiveMoves: pendingArchiveMovesRef.current,
           },
@@ -733,8 +695,24 @@ export default function App() {
         setFatalError(presentMailError(error, t));
         reportSubmissionsLoadFailure(mailErrorToastMessage(error, t("sending.error.load"), t));
       }
+    }
+  }, [applyDemoSubmissions, listScopeKey, locale, refreshSubmissions, reportSubmissionsLoadFailure, serverQuery, store, t]);
+
+  const load = useCallback(async (options?: Parameters<typeof loadSnapshot>[0]): Promise<void> => {
+    // Navigation owns the next full snapshot. Follow-up work waits and reads the
+    // latest scope so it cannot replace the navigation with an older one.
+    const activeLoad = activeListLoadRef.current;
+    if (options?.silent && activeLoad) {
+      await activeLoad;
+      return loadRef.current(options);
+    }
+    const request = loadSnapshot(options);
+    activeListLoadRef.current = request;
+    try {
+      await request;
     } finally {
-      if (requestId === loadRequestRef.current) {
+      if (activeListLoadRef.current === request) {
+        activeListLoadRef.current = null;
         setLoading(false);
         if (!splashDataDoneRef.current) {
           splashDataDoneRef.current = true;
@@ -747,11 +725,7 @@ export default function App() {
         }
       }
     }
-  }, [applyDemoSubmissions, locale, selectedAccount, selectedFolder, debouncedQuery, refreshSubmissions, reportSubmissionsLoadFailure, searchScope, splashAgentDoneRef, splashAnimationDoneRef, splashDataDoneRef, splashDismissedRef, store, t, view, attachmentKindFilter, dateBounds.after, dateBounds.before]);
-  // A batch job's poll loop keeps the closure it started with for the whole run,
-  // so its final reconciliation reload would otherwise use the account/folder
-  // the job started in — yanking the user back there when the job ends. Reading
-  // `load` through a ref keeps that reload pointed at the list on screen now.
+  }, [loadSnapshot, splashAgentDoneRef, splashAnimationDoneRef, splashDataDoneRef, splashDismissedRef]);
   const loadRef = useRef(load);
   loadRef.current = load;
 
@@ -790,25 +764,6 @@ export default function App() {
     scrollAnchorRef.current = resolveScrollAnchor(measurableRows(), top, viewportTop);
   }, []);
 
-  // The two list predicates the UI runs, each defined once. They differ on
-  // purpose: the server query uses the debounced search (keystrokes must not
-  // hammer the API) while local filtering uses the live query so typing feels
-  // immediate. They used to be re-typed inline at a dozen call sites, where one
-  // drifting field would silently break the optimistic inclusion checks.
-  //
-  // The input shape is derived from a consumer rather than hand-declared, so
-  // these memos cannot drift from buildMessageQuery's signature.
-  type ListQueryInput = Parameters<typeof buildMessageQuery>[0];
-  const serverQuery = useMemo<ListQueryInput>(() => ({
-    accountId: selectedAccount,
-    folder: selectedFolder,
-    search: debouncedQuery,
-    messageView: view,
-    searchScope,
-    attachmentKind: attachmentKindFilter,
-    after: dateBounds.after,
-    before: dateBounds.before,
-  }), [attachmentKindFilter, dateBounds, debouncedQuery, searchScope, selectedAccount, selectedFolder, view]);
   // The local filter runs on a deferred copy of the query, NOT the debounced
   // one. Debouncing here would push the whole list 250ms behind every
   // keystroke, which is the exact lag the live-query rule above exists to
@@ -821,7 +776,7 @@ export default function App() {
   // settles on the live query within a frame or two, so typing reads as
   // immediate while a long list no longer blocks the input.
   const deferredQuery = useDeferredValue(query);
-  const filterQuery = useMemo<ListQueryInput>(() => ({ ...serverQuery, search: deferredQuery }), [deferredQuery, serverQuery]);
+  const filterQuery = useMemo(() => ({ ...serverQuery, search: deferredQuery }), [deferredQuery, serverQuery]);
   // What "in this view" means for local inclusion edits: a move that takes a
   // row out of the list must shift the total by the same predicate the list was
   // loaded with. Kept in the store so the row set and the count agree.
@@ -829,8 +784,15 @@ export default function App() {
     store.setQuery(serverQuery);
   }, [serverQuery, store]);
 
-  const silentRefresh = useCallback(async () => {
+  const silentRefresh = useCallback(async (): Promise<void> => {
     if (isDemo) return;
+    const activeLoad = activeListLoadRef.current;
+    if (activeLoad) {
+      await activeLoad;
+      return silentRefreshRef.current();
+    }
+    // Recover a failed navigation by replacing its snapshot before merging.
+    if (loadedListScopeRef.current !== listScopeKey) return loadRef.current();
     // Interval telemetry: refreshes fire from SSE events, the desktop new-mail
     // bridge and the poll fallback — a gap far below/above the norm (a burst
     // or a stalled feed) is exactly the race territory around batch jobs.
@@ -870,7 +832,7 @@ export default function App() {
     } catch {
       // Silent refresh must never disturb the current list; the next tick retries.
     }
-  }, [captureScrollAnchor, refreshSubmissions, serverQuery, store, view]);
+  }, [captureScrollAnchor, listScopeKey, refreshSubmissions, serverQuery, store, view]);
   // The store's reconcile entry point: a manual request is a full load (it
   // resets paging and the view), every background trigger is the silent merge.
   reconcileRunnerRef.current = (reason) => reason === "manual" ? load() : silentRefresh();
@@ -1019,7 +981,7 @@ export default function App() {
       if (resolvedIds.size) {
         setPendingMoveVerifications((current) => current.filter((id) => !resolvedIds.has(id)));
         replacePendingArchiveMoves(pendingArchiveMovesRef.current.filter((move) => !resolvedIds.has(move.id)));
-        void load({ silent: true });
+        void loadRef.current({ silent: true });
       }
       if (cancelled || resolvedIds.size === pendingIds.length) return;
       attempt += 1;
@@ -1028,7 +990,7 @@ export default function App() {
         // in-flight, then refresh silently so the server's truth wins.
         setPendingMoveVerifications((current) => current.filter((id) => !pendingIds.includes(id)));
         replacePendingArchiveMoves(pendingArchiveMovesRef.current.filter((move) => !pendingIds.includes(move.id)));
-        void load({ silent: true });
+        void loadRef.current({ silent: true });
         return;
       }
       const delay = Math.min(5_000, 750 * (2 ** Math.min(attempt, 3)));
@@ -1040,7 +1002,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [load, pendingMoveVerificationKey, replacePendingArchiveMoves]);
+  }, [pendingMoveVerificationKey, replacePendingArchiveMoves]);
   // Floating-UI tooltips: a single reused bubble positioned by
   // @floating-ui/dom. flip() turns the bubble over when there is no room on
   // the preferred side and shift() nudges it along the axis, with the app
@@ -1059,6 +1021,10 @@ export default function App() {
     let positionRequest = 0;
     const show = (host: HTMLElement) => {
       const request = ++positionRequest;
+      // A native modal sits above the document, including body-level tooltips.
+      const modal = host.closest("dialog:modal");
+      const surface = modal ?? document.body;
+      if (tooltip.parentElement !== surface) surface.appendChild(tooltip);
       tooltip.textContent = host.getAttribute("data-tooltip") ?? "";
       tooltip.classList.add("visible");
       const rawPlacement = host.getAttribute("data-tooltip-placement") as "top" | "bottom" | "left" | "right" | null;
@@ -1069,8 +1035,8 @@ export default function App() {
         placement,
         middleware: [
           offset(8),
-          flip({ boundary: frame, padding: 6 }),
-          shift({ boundary: frame, padding: 6 }),
+          flip({ boundary: modal ?? frame, padding: 6 }),
+          shift({ boundary: modal ?? frame, padding: 6 }),
         ],
       }).then(({ x, y }) => {
         if (request !== positionRequest) return; // a newer hover superseded us
@@ -1102,16 +1068,21 @@ export default function App() {
     // Clicking a tooltip host often removes it from the DOM (e.g. the reader
     // back button), and no mouseout fires for a removed element �?the bubble
     // would linger. Hiding on any pointer press is a cheap, reliable escape.
-    const press = () => {
+    const hideVisible = () => {
       if (tooltip.classList.contains("visible")) hide();
+    };
+    const beforeDialogToggle = (event: Event) => {
+      if (event.target instanceof HTMLDialogElement) hideVisible();
     };
     document.addEventListener("mouseover", over, true);
     document.addEventListener("mouseout", out, true);
-    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("pointerdown", hideVisible, true);
+    document.addEventListener("beforetoggle", beforeDialogToggle, true);
     return () => {
       document.removeEventListener("mouseover", over, true);
       document.removeEventListener("mouseout", out, true);
-      document.removeEventListener("pointerdown", press, true);
+      document.removeEventListener("pointerdown", hideVisible, true);
+      document.removeEventListener("beforetoggle", beforeDialogToggle, true);
       tooltip.remove();
     };
   }, []);
@@ -1165,10 +1136,10 @@ export default function App() {
   // a couple of scheduled refreshes pick up its folders/messages as the sync
   // lands, without waiting for the periodic refresh interval.
   const handleAccountAdded = useCallback(async () => {
-    await load();
+    await loadRef.current();
     window.setTimeout(() => requestRefresh(), 8_000);
     window.setTimeout(() => requestRefresh(), 30_000);
-  }, [load, requestRefresh]);
+  }, [requestRefresh]);
 
   const loadedServerMessageCount = useMemo(() => {
     if (isDemo) return filteredMessages.length;
@@ -1203,11 +1174,10 @@ export default function App() {
         ? t("mail.loaded", { loaded: loadedServerMessageCount, total: currentMessageTotal })
         : t("mail.recentlySynced");
 
-  // Multi-select + bulk operations live in useBatchSelection. The predicate-wide
-  // selection flag and the delete-confirmation flag stay up here because `load`
-  // (which reads the predicate flag) and useDialogRouting precede this call.
+  const selectionEnabled = !loading && !fatalError && loadedListScopeRef.current === listScopeKey
+    && query.trim() === debouncedQuery.trim() && deferredQuery.trim() === debouncedQuery.trim();
   const {
-    selectionMode,
+    selectionMode: hasSelectionMode,
     selectedMessageIds,
     batchBusy,
     batchDeleteConfirmClosing,
@@ -1239,15 +1209,17 @@ export default function App() {
     view,
     attachmentKindFilter,
     dateBounds,
-    load,
     loadRef,
     reconcileRef: silentRefreshRef,
     loadRequestRef,
+    selectionEnabled,
+    listScopeKey,
     selectAllPaged,
     setSelectAllPaged,
     pendingBatchDelete,
     setPendingBatchDelete,
   });
+  const selectionMode = hasSelectionMode && selectionEnabled;
   fullLoadResetRef.current = resetSelectionOnFullLoad;
 
   useEffect(() => {
@@ -1423,6 +1395,7 @@ export default function App() {
   const sentNavTarget = folderNavTarget("\\Sent", sentFolder?.path);
   const draftsNavActive = draftsNavTarget !== undefined && selectedFolder === draftsNavTarget.path && (draftsNavTarget.accountId === "all" ? selectedAccount === "all" : selectedAccount === draftsNavTarget.accountId);
   const sentNavActive = sentNavTarget !== undefined && selectedFolder === sentNavTarget.path && (sentNavTarget.accountId === "all" ? selectedAccount === "all" : selectedAccount === sentNavTarget.accountId);
+  const inboxNavActive = view === "inbox" && !selectedFolder;
   // Plain declaration (hoisted): the click handlers run long after this
   // component scope has finished evaluating, so referencing the later-defined
   // chooseFolder here is safe.
@@ -1582,7 +1555,7 @@ const emptyMessageList = useMemo(() => (query.trim()
       if (isDemo) {
         store.unpinFlags([message.id]);
       } else {
-        void api.markSeen(message.id, true).catch((error: unknown) => {
+        void api.markSeen(message.id, true).then(requestRefresh).catch((error: unknown) => {
           const readMessage = withSeenFlag(message, true);
           updateUnreadViewRecentlyRead(readMessage, false);
           applyLocalSeenChange(readMessage, false);
@@ -1592,7 +1565,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         });
       }
     }
-  }, [accounts, actions, applyLocalSeenChange, showToast, store, t, updateUnreadViewRecentlyRead]);
+  }, [accounts, actions, applyLocalSeenChange, requestRefresh, showToast, store, t, updateUnreadViewRecentlyRead]);
   // Stable identity for the agent transcript's "open referenced message" handler:
   // it reaches memoised AgentMessageRow, where a per-render arrow re-parses every historic message.
   const openMessageRef = useRef(openMessage);
@@ -1832,7 +1805,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         revert();
         setSelectedId(null);
         setPendingMoveVerifications((current) => current.includes(selected.id) ? current : [...current, selected.id]);
-        void load({ silent: true });
+        void loadRef.current({ silent: true });
         showToast(t("mail.action.moveChecking"), "info");
         return;
       }
@@ -1896,7 +1869,7 @@ const emptyMessageList = useMemo(() => (query.trim()
           : t(moveActionKey(target, false)),
         move.refreshPending || move.locationUnverified ? "info" : "success",
       );
-      if (!isDemo && !move.refreshPending) void load({ silent: true });
+      if (!isDemo) requestRefresh();
     } catch (error) {
       revert();
       showToast(mailErrorToastMessage(error, t("mail.error.move"), t), "error");
@@ -1929,7 +1902,10 @@ const emptyMessageList = useMemo(() => (query.trim()
     store.pinFlags([selected.id]);
     applyBatchFlaggedChange([selected.id], nextFlagged);
     try {
-      if (!isDemo) await api.updateMessageFlags(selected.id, { flagged: nextFlagged });
+      if (!isDemo) {
+        await api.updateMessageFlags(selected.id, { flagged: nextFlagged });
+        requestRefresh();
+      }
       if (view === "starred" && !nextFlagged) setSelectedId(null);
       showToast(nextFlagged ? t("mail.action.starred") : t("mail.action.unstarred"));
     } catch (error) {
@@ -1949,7 +1925,10 @@ const emptyMessageList = useMemo(() => (query.trim()
     updateUnreadViewRecentlyRead(selected, nextSeen);
     applyLocalSeenChange(selected, nextSeen);
     try {
-      if (!isDemo) await api.updateMessageFlags(selected.id, { seen: nextSeen });
+      if (!isDemo) {
+        await api.updateMessageFlags(selected.id, { seen: nextSeen });
+        requestRefresh();
+      }
       showToast(nextSeen ? t("mail.action.markedRead") : t("mail.action.markedUnread"));
     } catch (error) {
       const changedMessage = withSeenFlag(selected, nextSeen);
@@ -1997,8 +1976,8 @@ const emptyMessageList = useMemo(() => (query.trim()
     batchBusy,
     applyBatchFlaggedChange,
     loadRequestRef,
-    load,
-    reconcile: () => silentRefreshRef.current(),
+    load: (options) => loadRef.current(options),
+    reconcile: requestRefresh,
     applyLocalSeenChange,
     updateUnreadViewRecentlyRead,
     setSelectedId,
@@ -2046,11 +2025,7 @@ const emptyMessageList = useMemo(() => (query.trim()
     // together; the store owns all three so no reader can see a half-removed
     // account.
     store.removeAccount(accountId);
-    if (!isDemo) {
-      const nextAccountId = removesSelectedAccount ? "all" : selectedAccount;
-      const nextFolder = removesSelectedAccount ? "" : selectedFolder;
-      void load({ silent: true, accountId: nextAccountId, folder: nextFolder });
-    }
+    if (!isDemo && !removesSelectedAccount) void loadRef.current({ silent: true });
     if (removesSelectedAccount) {
       setSelectedAccount("all");
       setSelectedFolder("");
@@ -2059,7 +2034,7 @@ const emptyMessageList = useMemo(() => (query.trim()
       setSelectedId(null);
       setRecipientDetailsOpen(false);
     }
-  }, [load, messages, selectedAccount, selectedFolder, selectedId, store]);
+  }, [messages, selectedAccount, selectedId, store]);
 
   const updateAccountSignatureInState = useCallback((accountId: string, signature: string) => {
     setAccounts((items) => items.map((account) => account.id === accountId ? { ...account, signature } : account));
@@ -2146,9 +2121,9 @@ const emptyMessageList = useMemo(() => (query.trim()
       await openMessage(message);
     } catch (error) {
       showToast(mailErrorToastMessage(error, t("mail.error.openNew"), t), "error");
-      void load({ silent: true });
+      void loadRef.current({ silent: true });
     }
-  }, [load, openMessage, setMessages, showToast, t]);
+  }, [openMessage, setMessages, showToast, t]);
 
   /**
    * Enter the loading phase for a sidebar navigation — but only when the target
@@ -2352,7 +2327,7 @@ const emptyMessageList = useMemo(() => (query.trim()
     try {
       if (!isDemo) {
         const settled = await Promise.allSettled(targets.map((account) => api.sync(account.id)));
-        await load({ silent: true });
+        await loadRef.current({ silent: true });
         refreshed = true;
         const results = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
         const failedAccounts = settled.length - results.length;
@@ -2398,12 +2373,12 @@ const emptyMessageList = useMemo(() => (query.trim()
     } finally {
       // A failed sync persists a new health code on the server. Refresh it before the caller shows the recovery path.
       try {
-        await load({ silent: true });
+        await loadRef.current({ silent: true });
       } catch {
         // The sync result remains the primary outcome; load already owns its non-blocking fatal state.
       }
     }
-  }, [load]);
+  }, []);
 
   const chooseFolder = (path: string) => {
     viewRef.current = "inbox";
@@ -2455,26 +2430,38 @@ const emptyMessageList = useMemo(() => (query.trim()
 
           <div className="sidebar-content">
           <nav className={`nav-section${selectedAccount === "all" && !accountsExpanded ? "" : " collapsed"}`} aria-label={t("navigation.mailViews")}>
-            {/* Loading indicator: the spinner and the count share ONE fixed
-                18px end slot on the ACTIVE entry — the count fades out while
-                the spinner fades in, so the two can never overlap, the label
-                is never squeezed into a re-ellipsis, and the column width
-                never jumps. Below the 250ms grace nothing changes. */}
-            {(() => {
-              const loadingEnd = sidebarLoading;
-              return (
-                <>
-                  <button aria-pressed={view === "inbox" && !selectedFolder} className={view === "inbox" && !selectedFolder ? "active" : ""} onClick={() => chooseView("inbox")}><Inbox size={18} /><span>{t("mail.unifiedInbox")}</span><span className={`sidebar-end${loadingEnd && view === "inbox" && !selectedFolder ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className="sidebar-count" data-tooltip={t("mail.inboxCountTooltip")}>{sidebarCounts.inbox || ""}</em></span></button>
-                  <button aria-pressed={view === "unread"} className={view === "unread" ? "active" : ""} onClick={() => chooseView("unread")}><Mail size={18} /><span>{t("mail.unread")}</span><span className={`sidebar-end${loadingEnd && view === "unread" ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className="sidebar-count" data-tooltip={t("mail.unreadCountTooltip")}>{sidebarCounts.unread || ""}</em></span></button>
-                  <button aria-pressed={view === "starred"} className={view === "starred" ? "active" : ""} onClick={() => chooseView("starred")}><Star size={18} /><span>{t("mail.starred")}</span><span className={`sidebar-end${loadingEnd && view === "starred" ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className="sidebar-count">{sidebarCounts.starred || ""}</em></span></button>
-                  <button aria-pressed={view === "archived"} className={view === "archived" ? "active" : ""} onClick={() => chooseView("archived")}><Archive size={18} /><span>{t("mail.action.archive")}</span><span className={`sidebar-end${loadingEnd && view === "archived" ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span></span></button>
-                  <button aria-pressed={view === "snoozed"} className={view === "snoozed" ? "active" : ""} onClick={() => chooseView("snoozed")}><Clock size={18} /><span>{t("mail.snoozed")}</span><span className={`sidebar-end${loadingEnd && view === "snoozed" ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className="sidebar-count">{sidebarCounts.snoozed || ""}</em></span></button>
-                  <button aria-pressed={view === "attachments"} className={view === "attachments" ? "active" : ""} onClick={() => chooseView("attachments")}><Paperclip size={18} /><span>{t("mail.attachments")}</span><span className={`sidebar-end${loadingEnd && view === "attachments" ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className="sidebar-count">{sidebarCounts.attachments || ""}</em></span></button>
-                  <button className={draftsNavActive ? "active" : ""} disabled={!draftsNavTarget} onClick={() => draftsNavTarget && openFolderNavTarget(draftsNavTarget)}><FilePenLine size={18} /><span>{t("mail.drafts")}</span><span className={`sidebar-end${loadingEnd && draftsNavActive ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em>{draftsCount || ""}</em></span></button>
-                  <button className={sentNavActive ? "active" : ""} disabled={!sentNavTarget} onClick={() => sentNavTarget && openFolderNavTarget(sentNavTarget)}><Send size={18} /><span>{t("mail.sent")}</span><span className={`sidebar-end${loadingEnd && sentNavActive ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em>{sentCount || ""}</em></span></button>
-                </>
-              );
-            })()}
+            <button aria-pressed={inboxNavActive} className={inboxNavActive ? "active" : ""} onClick={() => chooseView("inbox")}>
+              <Inbox size={18} /><span>{t("mail.unifiedInbox")}</span>
+              <SidebarCount count={sidebarCounts.inbox} loading={sidebarLoading && inboxNavActive} className="sidebar-count" tooltip={t("mail.inboxCountTooltip")} />
+            </button>
+            <button aria-pressed={view === "unread"} className={view === "unread" ? "active" : ""} onClick={() => chooseView("unread")}>
+              <Mail size={18} /><span>{t("mail.unread")}</span>
+              <SidebarCount count={sidebarCounts.unread} loading={sidebarLoading && view === "unread"} className="sidebar-count" tooltip={t("mail.unreadCountTooltip")} />
+            </button>
+            <button aria-pressed={view === "starred"} className={view === "starred" ? "active" : ""} onClick={() => chooseView("starred")}>
+              <Star size={18} /><span>{t("mail.starred")}</span>
+              <SidebarCount count={sidebarCounts.starred} loading={sidebarLoading && view === "starred"} className="sidebar-count" />
+            </button>
+            <button aria-pressed={view === "archived"} className={view === "archived" ? "active" : ""} onClick={() => chooseView("archived")}>
+              <Archive size={18} /><span>{t("mail.action.archive")}</span>
+              <SidebarCount loading={sidebarLoading && view === "archived"} />
+            </button>
+            <button aria-pressed={view === "snoozed"} className={view === "snoozed" ? "active" : ""} onClick={() => chooseView("snoozed")}>
+              <Clock size={18} /><span>{t("mail.snoozed")}</span>
+              <SidebarCount count={sidebarCounts.snoozed} loading={sidebarLoading && view === "snoozed"} className="sidebar-count" />
+            </button>
+            <button aria-pressed={view === "attachments"} className={view === "attachments" ? "active" : ""} onClick={() => chooseView("attachments")}>
+              <Paperclip size={18} /><span>{t("mail.attachments")}</span>
+              <SidebarCount count={sidebarCounts.attachments} loading={sidebarLoading && view === "attachments"} className="sidebar-count" />
+            </button>
+            <button className={draftsNavActive ? "active" : ""} disabled={!draftsNavTarget} onClick={() => draftsNavTarget && openFolderNavTarget(draftsNavTarget)}>
+              <FilePenLine size={18} /><span>{t("mail.drafts")}</span>
+              <SidebarCount count={draftsCount} loading={sidebarLoading && draftsNavActive} />
+            </button>
+            <button className={sentNavActive ? "active" : ""} disabled={!sentNavTarget} onClick={() => sentNavTarget && openFolderNavTarget(sentNavTarget)}>
+              <Send size={18} /><span>{t("mail.sent")}</span>
+              <SidebarCount count={sentCount} loading={sidebarLoading && sentNavActive} />
+            </button>
           </nav>
 
           <div className="accounts-heading"><span>{t("mail.accounts")}</span><span className="accounts-heading-actions"><IconButton label={folderDisplayMode === "tree" ? t("mail.folderMode.switchToFocused") : t("mail.folderMode.switchToTree")} onClick={() => setFolderDisplayMode(folderDisplayMode === "tree" ? "focused" : "tree")}><span className="folder-mode-icon" data-mode={folderDisplayMode} aria-hidden="true"><FolderTree size={16} className="folder-mode-tree" /><Focus size={16} className="folder-mode-focused" /></span></IconButton><IconButton label={t("account.add")} onClick={() => { actions.closeMobileSidebar(); actions.openAddAccount(); }}><Plus size={16} /></IconButton></span></div>
@@ -2542,7 +2529,10 @@ const emptyMessageList = useMemo(() => (query.trim()
                           {account.folders.map((folder) => {
                             const folderActive = selectedAccount === account.id && selectedFolder === folder.path;
                             return (
-                              <button key={folder.path} className={folderActive ? "active" : ""} aria-pressed={folderActive} onClick={() => openFolderNavTarget({ accountId: account.id, path: folder.path })}><FolderNavigationIcon specialUse={folder.specialUse} name={folder.name} /><span>{folder.name}</span><span className={`sidebar-end${sidebarLoading && folderActive ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className={folder.unseen ? "folder-unseen" : ""}>{folder.unseen || folder.total || ""}</em></span></button>
+                              <button key={folder.path} className={folderActive ? "active" : ""} aria-pressed={folderActive} onClick={() => openFolderNavTarget({ accountId: account.id, path: folder.path })}>
+                                <FolderNavigationIcon specialUse={folder.specialUse} name={folder.name} /><span>{folder.name}</span>
+                                <SidebarCount count={folder.unseen || folder.total} loading={sidebarLoading && folderActive} className={folder.unseen ? "folder-unseen" : undefined} />
+                              </button>
                             );
                           })}
                         </div>
@@ -2567,7 +2557,10 @@ const emptyMessageList = useMemo(() => (query.trim()
                   <>
                     <span className="folder-title">{t("mail.folders")}</span>
                     {selectedAccountRecord.folders.map((folder) => (
-                      <button key={folder.path} className={selectedFolder === folder.path ? "active" : ""} aria-pressed={selectedFolder === folder.path} onClick={() => chooseFolder(folder.path)}><FolderNavigationIcon specialUse={folder.specialUse} name={folder.name} /><span>{folder.name}</span><span className={`sidebar-end${sidebarLoading && selectedFolder === folder.path ? " loading" : ""}`}><span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span><em className={folder.unseen ? "folder-unseen" : ""}>{folder.unseen || folder.total || ""}</em></span></button>
+                      <button key={folder.path} className={selectedFolder === folder.path ? "active" : ""} aria-pressed={selectedFolder === folder.path} onClick={() => chooseFolder(folder.path)}>
+                        <FolderNavigationIcon specialUse={folder.specialUse} name={folder.name} /><span>{folder.name}</span>
+                        <SidebarCount count={folder.unseen || folder.total} loading={sidebarLoading && selectedFolder === folder.path} className={folder.unseen ? "folder-unseen" : undefined} />
+                      </button>
                     ))}
                   </>
                 )}
@@ -2647,7 +2640,7 @@ const emptyMessageList = useMemo(() => (query.trim()
                 </div>
               )}
             </div>
-            <div className="header-actions"><span className="message-count" aria-label={messageCountDescription} data-tooltip={messageCountDescription}>{currentMessageTotal}</span><IconButton label={selectionMode ? t("mail.selection.done") : t("mail.selection.select")} className={selectionMode ? "selection-toggle active" : "selection-toggle"} onClick={toggleSelectionMode} disabled={!accounts.length}><SquareCheckBig size={17} /></IconButton><IconButton label={t("mail.compose")} className="mobile-only mobile-compose-action" onClick={() => accounts.length ? actions.openCompose() : actions.openAddAccount()}><PenLine size={17} /></IconButton>{isDesktop && <IconButton label={theme === "light" ? t("app.switchDark") : t("app.switchLight")} onClick={toggleTheme}>{theme === "light" ? <Moon size={17} /> : <Sun size={17} />}</IconButton>}<IconButton label={t("mail.sync.action")} onClick={() => void sync()} disabled={syncing || !accounts.length}><RefreshCw className={syncing ? "spin" : ""} size={17} /></IconButton>{!demoPresentation && <button ref={agentLaunchButtonRef} className="agent-launch-button" type="button" onClick={() => openAgentWorkspace()} aria-label={t("agent.open")} data-tooltip={t("agent.open")}><span className="agent-launch-mark" aria-hidden="true"><AgentMark size={19} /></span><span>{t("agent.launch")}</span></button>}</div>
+            <div className="header-actions"><span className="message-count" aria-label={messageCountDescription} data-tooltip={messageCountDescription}>{currentMessageTotal}</span><IconButton label={selectionMode ? t("mail.selection.done") : t("mail.selection.select")} className={selectionMode ? "selection-toggle active" : "selection-toggle"} onClick={toggleSelectionMode} disabled={!accounts.length || !selectionEnabled}><SquareCheckBig size={17} /></IconButton><IconButton label={t("mail.compose")} className="mobile-only mobile-compose-action" onClick={() => accounts.length ? actions.openCompose() : actions.openAddAccount()}><PenLine size={17} /></IconButton>{isDesktop && <IconButton label={theme === "light" ? t("app.switchDark") : t("app.switchLight")} onClick={toggleTheme}>{theme === "light" ? <Moon size={17} /> : <Sun size={17} />}</IconButton>}<IconButton label={t("mail.sync.action")} onClick={() => void sync()} disabled={syncing || !accounts.length}><RefreshCw className={syncing ? "spin" : ""} size={17} /></IconButton>{!demoPresentation && <button ref={agentLaunchButtonRef} className="agent-launch-button" type="button" onClick={() => openAgentWorkspace()} aria-label={t("agent.open")} data-tooltip={t("agent.open")}><span className="agent-launch-mark" aria-hidden="true"><AgentMark size={19} /></span><span>{t("agent.launch")}</span></button>}</div>
           </header>
 
           {healthAlert && healthAlert.until > Date.now() && (
@@ -2860,7 +2853,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         showToast={showToast}
         dismissToast={dismissToast}
         handleAccountAdded={handleAccountAdded}
-        load={load}
+        requestRefresh={requestRefresh}
         setMessages={setMessages}
         setSelectedId={setSelectedId}
         applySettings={applySettings}

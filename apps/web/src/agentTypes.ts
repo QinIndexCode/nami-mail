@@ -26,6 +26,7 @@ export type AgentProviderInput = {
   kind: AgentProviderKind;
   endpoint: string;
   model: string;
+  credentialId?: string;
   /** Tolerated for older records; retrieval no longer uses embeddings. */
   embeddingModel?: string;
   apiKey?: string;
@@ -33,8 +34,9 @@ export type AgentProviderInput = {
   timeoutMs: number;
   allowCloudMailContent: boolean;
   makeDefault?: boolean;
-  contextWindowTokens?: number;
-  maxOutputTokens?: number;
+  /** Omission retains the override on update. Null restores the default. */
+  contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
   modalities?: ModelInputModalities;
 };
 

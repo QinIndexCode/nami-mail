@@ -8,7 +8,6 @@ import {
 } from "./credential-store.js";
 
 export const SIWC_ISSUER = "https://auth.openai.com";
-export const SIWC_DISCOVERY_URL = `${SIWC_ISSUER}/.well-known/openid-configuration`;
 export const SIWC_AUTHORIZE_ENDPOINT = `${SIWC_ISSUER}/api/accounts/authorize`;
 export const SIWC_RESOURCE = "https://api.openai.com/v1";
 export const SIWC_DYNAMIC_CLIENT_ID = "dynamic_agent_client";
@@ -34,6 +33,8 @@ export type SiwcOAuthErrorCode =
   | "identity_mismatch"
   | "plan_not_granted"
   | "credential_not_found"
+  | "credential_changed"
+  | "background_consent_required"
   | "no_refresh_token"
   | "reauth_required"
   | "refresh_failed";
@@ -110,6 +111,8 @@ export type StartChatGptPlanConnectInput = {
   redirectUri: string;
   credentialId?: string | null;
 };
+
+type DisconnectResult = { revokedRemote: boolean; item?: ChatGptPlanCredentialSummary };
 
 function randomToken(): string {
   return randomBytes(32).toString("base64url");
@@ -202,7 +205,8 @@ export function buildSiwcAuthorizationUrl(input: {
 export class ChatGptPlanOAuthService {
   private readonly attempts = new Map<string, Attempt>();
   private readonly attemptsByState = new Map<string, Attempt>();
-  private readonly refreshesInFlight = new Map<string, Promise<ChatGptPlanCredentialSummary>>();
+  private readonly refreshesInFlight = new Map<string, { controller: AbortController; result: Promise<ChatGptPlanCredentialSummary> }>();
+  private readonly disconnectsInFlight = new Map<string, { controller: AbortController; result: Promise<DisconnectResult> }>();
 
   constructor(
     private readonly store: ChatGptPlanCredentialStore,
@@ -225,8 +229,8 @@ export class ChatGptPlanOAuthService {
       nonce,
       codeChallenge: codeChallengeFor(codeVerifier),
       hostId,
-      agentNameHint: existing ? null : SIWC_AGENT_NAME,
-      idTokenHint: existing?.idToken ?? null,
+      agentNameHint: clientId === SIWC_DYNAMIC_CLIENT_ID ? SIWC_AGENT_NAME : null,
+      idTokenHint: clientId === SIWC_DYNAMIC_CLIENT_ID ? null : existing?.idToken ?? null,
       loginHint: existing?.email ?? null,
     });
     const createdAt = this.now().getTime();
@@ -308,7 +312,15 @@ export class ChatGptPlanOAuthService {
 
     // On the first sign-in the callback carries the client_id issued to this
     // registration. Later sign-ins reuse the stored one.
-    const issuedClientId = url.searchParams.get("client_id") ?? attempt.clientId;
+    const callbackClientId = url.searchParams.get("client_id")?.trim();
+    const registering = attempt.clientId === SIWC_DYNAMIC_CLIENT_ID;
+    if ((registering && (!callbackClientId || callbackClientId === SIWC_DYNAMIC_CLIENT_ID))
+      || (!registering && callbackClientId && callbackClientId !== attempt.clientId)) {
+      const message = "The ChatGPT callback did not identify the expected client registration.";
+      this.fail(attempt, "identity_invalid", message);
+      throw new SiwcOAuthError("identity_invalid", message);
+    }
+    const issuedClientId = callbackClientId || attempt.clientId;
 
     let exchanged: SiwcExchangeResult;
     try {
@@ -366,6 +378,8 @@ export class ChatGptPlanOAuthService {
           expiresAt: exchanged.expiresAt,
           earliestRefreshAt: exchanged.earliestRefreshAt,
           scopes: exchanged.scopes,
+          reauthorized: true,
+          clientId: issuedClientId,
         })
         : this.store.create({
           email: exchanged.email,
@@ -381,6 +395,16 @@ export class ChatGptPlanOAuthService {
           expiresAt: exchanged.expiresAt,
           earliestRefreshAt: exchanged.earliestRefreshAt,
         });
+      const pendingDisconnect = this.disconnectsInFlight.get(credential.id);
+      if (pendingDisconnect) {
+        pendingDisconnect.controller.abort(new SiwcOAuthError("credential_changed", "The ChatGPT account was reconnected during disconnect."));
+        this.disconnectsInFlight.delete(credential.id);
+      }
+      const pendingRefresh = this.refreshesInFlight.get(credential.id);
+      if (pendingRefresh) {
+        pendingRefresh.controller.abort(new SiwcOAuthError("credential_changed", "The ChatGPT account was reconnected during refresh."));
+        this.refreshesInFlight.delete(credential.id);
+      }
       attempt.result = { status: "completed", credentialId: credential.id, email: credential.email };
       return { credentialId: credential.id, email: credential.email };
     } catch (error) {
@@ -397,13 +421,14 @@ export class ChatGptPlanOAuthService {
    */
   async refresh(credentialId: string): Promise<ChatGptPlanCredentialSummary> {
     const pending = this.refreshesInFlight.get(credentialId);
-    if (pending) return pending;
-    const operation = this.performRefresh(credentialId);
+    if (pending) return pending.result;
+    const controller = new AbortController();
+    const operation = { controller, result: this.performRefresh(credentialId, controller.signal) };
     this.refreshesInFlight.set(credentialId, operation);
     try {
-      return await operation;
+      return await operation.result;
     } finally {
-      this.refreshesInFlight.delete(credentialId);
+      if (this.refreshesInFlight.get(credentialId) === operation) this.refreshesInFlight.delete(credentialId);
     }
   }
 
@@ -427,7 +452,38 @@ export class ChatGptPlanOAuthService {
     return this.refresh(credentialId);
   }
 
-  private async performRefresh(credentialId: string): Promise<ChatGptPlanCredentialSummary> {
+  /** Resolves a credential for a server-side request to the fixed OpenAI endpoint. */
+  async accessTokenForRequest(credentialId: string, mode: "interactive" | "background"): Promise<string> {
+    const credential = this.requireRequestCredential(credentialId, mode);
+    if (credential.refreshToken) {
+      try {
+        await this.refreshIfDue(credentialId);
+      } catch (error) {
+        // A temporary transport failure can leave a still-valid token usable.
+        if (!(error instanceof SiwcOAuthError && error.code === "refresh_failed"
+          && Date.parse(credential.expiresAt) > this.now().getTime())) throw error;
+      }
+    }
+    const active = this.requireRequestCredential(credentialId, mode);
+    if (Date.parse(active.expiresAt) <= this.now().getTime()) {
+      if (!active.refreshToken) this.store.markReauthRequired(credentialId, "no_refresh_token", "Reconnect to refresh this ChatGPT account.");
+      throw new SiwcOAuthError("reauth_required", "The ChatGPT access token has expired. Reconnect or try again after refresh.");
+    }
+    return active.accessToken;
+  }
+
+  private requireRequestCredential(credentialId: string, mode: "interactive" | "background") {
+    const credential = this.requireCredential(credentialId);
+    if (credential.status === "reauth_required" || credential.status === "disconnecting" || credential.clientId === SIWC_DYNAMIC_CLIENT_ID) {
+      throw new SiwcOAuthError("reauth_required", "Reconnect this ChatGPT account before using it.");
+    }
+    if (mode === "background" && !credential.backgroundAutoReplyConsentAt) {
+      throw new SiwcOAuthError("background_consent_required", "Background use requires consent for this ChatGPT account.");
+    }
+    return credential;
+  }
+
+  private async performRefresh(credentialId: string, signal: AbortSignal): Promise<ChatGptPlanCredentialSummary> {
     const credential = this.requireCredential(credentialId);
     if (credential.status === "disconnecting") {
       throw new SiwcOAuthError("reauth_required", "The ChatGPT credential is being disconnected.", false);
@@ -444,6 +500,7 @@ export class ChatGptPlanOAuthService {
         hostId: credential.hostId,
       });
     } catch (error) {
+      signal.throwIfAborted();
       const message = error instanceof Error ? error.message : "The ChatGPT token refresh failed.";
       if (requiresReauthorization(error)) {
         this.store.markReauthRequired(credentialId, "reauth_required", message);
@@ -454,6 +511,7 @@ export class ChatGptPlanOAuthService {
       this.store.recordRetryableFailure(credentialId, "refresh_failed", message);
       throw new SiwcOAuthError("refresh_failed", message, true);
     }
+    signal.throwIfAborted();
     if (refreshed.scopes.length > 0 && !hasPlanScope(refreshed.scopes)) {
       this.store.markReauthRequired(credentialId, "plan_not_granted", "This ChatGPT account no longer grants plan usage.");
       throw new SiwcOAuthError("plan_not_granted", "This ChatGPT account no longer grants plan usage.");
@@ -474,24 +532,48 @@ export class ChatGptPlanOAuthService {
    * call; if revocation fails, the row stays marked so the operation can be
    * retried and the UI can report `revokedRemote: false`.
    */
-  async disconnect(credentialId: string): Promise<{ revokedRemote: boolean; item?: ChatGptPlanCredentialSummary }> {
-    const credential = this.store.get(credentialId);
-    if (!credential) throw new SiwcOAuthError("credential_not_found", "The ChatGPT credential was not found.");
+  async disconnect(credentialId: string): Promise<DisconnectResult> {
+    const pending = this.disconnectsInFlight.get(credentialId);
+    if (pending) return pending.result;
+    const controller = new AbortController();
+    const result = this.performDisconnect(credentialId, controller.signal);
+    this.disconnectsInFlight.set(credentialId, { controller, result });
+    try {
+      return await result;
+    } finally {
+      if (this.disconnectsInFlight.get(credentialId)?.controller === controller) {
+        this.disconnectsInFlight.delete(credentialId);
+      }
+    }
+  }
+
+  private async performDisconnect(credentialId: string, signal: AbortSignal): Promise<DisconnectResult> {
+    let credential = this.requireCredential(credentialId);
+    this.store.markDisconnecting(credentialId);
+    const pendingRefresh = this.refreshesInFlight.get(credentialId);
+    if (pendingRefresh) {
+      // A refresh already sent may rotate the token. Revoke the stored token
+      // after it settles, while keeping the credential unusable locally.
+      await pendingRefresh.result.catch(() => undefined);
+      signal.throwIfAborted();
+      credential = this.requireCredential(credentialId);
+    }
     if (!credential.refreshToken) {
       // Nothing exists remotely that this installation could revoke.
       this.store.delete(credentialId);
       return { revokedRemote: true };
     }
-    this.store.markDisconnecting(credentialId);
     try {
       await this.transport.revoke({ clientId: credential.clientId, refreshToken: credential.refreshToken });
-      this.store.delete(credentialId);
-      return { revokedRemote: true };
     } catch (error) {
+      signal.throwIfAborted();
       const message = error instanceof Error ? error.message : "The remote ChatGPT token revocation failed.";
       const item = this.store.markRevocationFailed(credentialId, "revoke_failed", message);
       return { revokedRemote: false, item };
     }
+    signal.throwIfAborted();
+    this.store.delete(credentialId);
+    return { revokedRemote: true };
   }
 
   /** Deletes a row this build cannot read; healthy credentials use disconnect. */
@@ -550,9 +632,7 @@ function tokenResult(tokens: oauth.TokenEndpointResponse, now: Date): SiwcTokenR
 
 /**
  * Production transport. Discovery, token exchange and ID-token validation are
- * delegated to oauth4webapi. This path is not exercised by unit tests because
- * the available ChatGPT account is a free plan; the fake transport covers the
- * service behaviour instead.
+ * delegated to oauth4webapi. Tests can inject fetch without a ChatGPT account.
  */
 export function createOAuth4WebApiTransport(input: {
   fetchImpl?: typeof fetch;
@@ -564,8 +644,13 @@ export function createOAuth4WebApiTransport(input: {
   let metadataPromise: Promise<oauth.AuthorizationServer> | undefined;
 
   const metadata = (): Promise<oauth.AuthorizationServer> => {
-    metadataPromise ??= oauth.discoveryRequest(new URL(SIWC_DISCOVERY_URL), httpOptions)
-      .then((response) => oauth.processDiscoveryResponse(new URL(SIWC_ISSUER), response));
+    const issuer = new URL(SIWC_ISSUER);
+    metadataPromise ??= oauth.discoveryRequest(issuer, httpOptions)
+      .then((response) => oauth.processDiscoveryResponse(issuer, response))
+      .catch((error: unknown) => {
+        metadataPromise = undefined;
+        throw error;
+      });
     return metadataPromise;
   };
 

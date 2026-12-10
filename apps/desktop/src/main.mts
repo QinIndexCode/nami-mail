@@ -1,13 +1,14 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, Notification, powerMonitor, safeStorage, session, shell, type NativeImage } from "electron";
 import { parse as parseDotenv } from "dotenv";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { externalPairingConfirmationPrefix } from "@nami/agent-contracts";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { desktopLocalConfigurationFiles } from "./local-configuration.mjs";
-import { minimalSpawnEnvironment } from "./spawn-environment.mjs";
+import { desktopRelaunchEnvironment } from "./spawn-environment.mjs";
 import {
   clearLegacyRendererMailCache,
   isLocalApiRequestUrl,
@@ -60,18 +61,16 @@ import type { DesktopUpdateSnapshot } from "./update-status.mjs";
 import { DesktopUpdater } from "./updater.mjs";
 import {
   AgentHostUpdateDrainLifecycle,
+  readAgentPairingRequestIds,
   resolveDesktopAgentLaunch,
   type VerifiedAgentHost,
 } from "./agent/desktop-host-integration.mjs";
 import { DesktopAgentBrokerHost, probeDesktopBrokerLiveness } from "./agent/desktop-broker.mjs";
 import { BrokerRecoveryCoordinator, type BrokerRecoveryGateState } from "./agent/broker-recovery.mjs";
-import {
-  DesktopClientProfileStore,
-  clientProfilesPath,
-  readPairingRequest,
-  writePairingOutcome,
-} from "./agent/broker-state.mjs";
-import { runDesktopCli } from "./agent/cli-entry.mjs";
+import { PairingApproval } from "./agent/pairing-approval.mjs";
+import { externalPairingPromptIpcChannel, externalPairingsChangedIpcChannel } from "./agent/confirmation-channel.cjs";
+import { emitDesktopCliStartupFailure, prepareDesktopCliStartup, runDesktopCli } from "./agent/cli-entry.mjs";
+import { createWindowsPairingStorage } from "./agent/windows-pairing-storage.mjs";
 import {
   agentConfirmationIpcChannel,
   createAgentConfirmationIpcHandler,
@@ -213,9 +212,9 @@ const globalShortcutApi: GlobalShortcutApi = {
 const desktopCliArguments = readDesktopCliArguments(process.argv);
 const desktopAgentLaunch = resolveDesktopAgentLaunch(process.argv);
 const initialPairingRequestIds = readAgentPairingRequestIds(process.argv);
+const pairingProfileStorage = createWindowsPairingStorage(safeStorage);
 let desktopAgentBroker: DesktopAgentBrokerHost | undefined;
 let verifiedAgentHost: VerifiedAgentHost | undefined;
-let pairingRequestTail: Promise<void> = Promise.resolve();
 let desktopHostMode: "gui" | "service" = desktopAgentLaunch.kind === "service" ? "service" : "gui";
 let desktopAgentBrokerRecoveryGate: BrokerRecoveryGateState = "accepting";
 let desktopBootPromise: Promise<void> | undefined;
@@ -236,21 +235,6 @@ function readDesktopCliArguments(argv: readonly string[]): readonly string[] | u
   return argv.slice(index + 1);
 }
 
-function readAgentPairingRequestIds(argv: readonly string[]): string[] {
-  const requestIds: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    const value = token === "--agent-pair"
-      ? argv[index + 1]
-      : token?.startsWith("--agent-pair=")
-        ? token.slice("--agent-pair=".length)
-        : undefined;
-    if (value && /^[A-Za-z0-9_-]{16,160}$/.test(value)) requestIds.push(value);
-    if (token === "--agent-pair") index += 1;
-  }
-  return [...new Set(requestIds)];
-}
-
 function launchNamiMail(argumentsList: readonly string[]): Promise<void> {
   const argumentsForExecutable = app.isPackaged
     ? [...argumentsList]
@@ -259,9 +243,9 @@ function launchNamiMail(argumentsList: readonly string[]): Promise<void> {
     let child: ReturnType<typeof nodeSpawn>;
     try {
       child = nodeSpawn(process.execPath, argumentsForExecutable, {
-        // The CLI exits after launching; its independently managed host must survive it.
-        detached: process.platform === "win32" && argumentsList.length === 1 && argumentsList[0] === "--agent-host",
-        env: minimalSpawnEnvironment(),
+        // The desktop host has its own lifetime, including a cold launch for pairing.
+        detached: process.platform === "win32",
+        env: desktopRelaunchEnvironment(app.getPath("userData")),
         shell: false,
         stdio: "ignore",
         windowsHide: true,
@@ -271,8 +255,10 @@ function launchNamiMail(argumentsList: readonly string[]): Promise<void> {
       return;
     }
     child.once("error", reject);
-    child.unref();
-    setImmediate(resolve);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
   });
 }
 
@@ -280,10 +266,6 @@ function agentPipeScriptPath(): string {
   return app.isPackaged
     ? path.join(process.resourcesPath, "nami-agent-pipe.ps1")
     : path.join(app.getAppPath(), "apps", "desktop", "resources", "nami-agent-pipe.ps1");
-}
-
-function agentPairingFingerprint(publicKeyPem: string): string {
-  return createHash("sha256").update(publicKeyPem, "utf8").digest("hex").slice(0, 16).toUpperCase();
 }
 
 function verifiedDesktopBrokerHost(host: DesktopAgentBrokerHost): VerifiedAgentHost {
@@ -1185,131 +1167,32 @@ async function createMainWindow(): Promise<void> {
   await loadMainWindowApp();
 }
 
-async function ensureMainWindowForAgentPairing(): Promise<BrowserWindow | undefined> {
-  if (!mainWindow) {
+async function ensureMainWindowForAgentPairing(): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
     desktopHostMode = "gui";
     await createMainWindow();
     await startDesktopUpdaterIfNeeded();
   }
   trayController.focusWindow();
-  return mainWindow;
+  return Boolean(mainWindow && !mainWindow.isDestroyed());
 }
 
-async function recordPairingFailure(requestId: string): Promise<void> {
-  await writePairingOutcome(app.getPath("userData"), { requestId, status: "failed" }).catch(() => undefined);
+function sendExternalPairingEvent(channel: string, ...args: unknown[]): void {
+  const window = mainWindow;
+  if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, ...args);
 }
 
-async function processAgentPairingRequest(requestId: string): Promise<void> {
-  const request = await readPairingRequest(app.getPath("userData"), requestId);
-  const broker = desktopAgentBroker;
-  const server = localServer;
-  if (!request || !broker || !server) {
-    await recordPairingFailure(requestId);
-    return;
-  }
-  if (Date.now() - Date.parse(request.requestedAt) > 5 * 60_000) {
-    await recordPairingFailure(requestId);
-    return;
-  }
-  const profileStore = new DesktopClientProfileStore(clientProfilesPath(app.getPath("userData")), safeStorage);
-  const profile = await profileStore.read(request.profile).catch(() => undefined);
-  if (!profile || profile.clientId !== request.clientId || profile.publicKeyPem !== request.clientPublicKeyPem) {
-    await recordPairingFailure(requestId);
-    return;
-  }
-  const window = await ensureMainWindowForAgentPairing();
-  if (!window) {
-    await recordPairingFailure(requestId);
-    return;
-  }
-  const fingerprint = agentPairingFingerprint(request.clientPublicKeyPem);
-  const accountIds = await server.listExternalPairingAccountIds();
-  if (request.operation === "pair" && accountIds.length === 0) {
-    await dialog.showMessageBox(window, {
-      type: "info",
-      title: "NamiMail Agent",
-      message: nativeCopy("externalPairNoAccounts"),
-      buttons: ["OK"],
-    });
-    await recordPairingFailure(requestId);
-    return;
-  }
-  const isRevocation = request.operation === "revoke";
-  const decision = await dialog.showMessageBox(window, {
-    type: "question",
-    title: "NamiMail Agent",
-    message: nativeCopy(
-      isRevocation ? "externalPairRevokeMessage" : "externalPairAllowMessage",
-      { profile: request.profile },
-    ),
-    detail: isRevocation
-      ? [
-        nativeCopy("externalPairAllowFingerprint", { fingerprint }),
-        nativeCopy("externalPairRevokeEffect"),
-      ].join("\n\n")
-      : [
-        nativeCopy("externalPairAllowFingerprint", { fingerprint }),
-        nativeCopy("externalPairAllowAccounts", { count: accountIds.length }),
-        nativeCopy("externalPairAllowBoundary"),
-      ].join("\n\n"),
-    buttons: [
-      nativeCopy(isRevocation ? "externalPairRevokeButton" : "externalPairAllowButton"),
-      nativeCopy("externalPairCancel"),
-    ],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-  });
-  if (decision.response !== 0) {
-    await writePairingOutcome(app.getPath("userData"), { requestId, status: "rejected" });
-    return;
-  }
-  try {
-    if (isRevocation) {
-      const revoked = await broker.revokeReadOnlyPairing(request.clientId);
-      if (!revoked) throw new Error("Pairing record was not found.");
-      await profileStore.remove(request.profile);
-      const discovery = broker.getDiscovery();
-      if (!discovery) throw new Error("Agent Broker is not available.");
-      await writePairingOutcome(app.getPath("userData"), {
-        requestId,
-        status: "approved",
-        hostId: discovery.hostId,
-        hostPublicKeyPem: discovery.hostPublicKeyPem,
-      });
-      return;
-    }
-    const host = await broker.createReadOnlyPairing({
-      clientId: request.clientId,
-      clientPublicKeyPem: request.clientPublicKeyPem,
-      accountIds,
-    });
-    await profileStore.completePairing(request.profile, {
-      schemaVersion: 1,
-      requestId,
-      status: "approved",
-      completedAt: new Date().toISOString(),
-      hostId: host.hostId,
-      hostPublicKeyPem: host.hostPublicKeyPem,
-    });
-    await writePairingOutcome(app.getPath("userData"), {
-      requestId,
-      status: "approved",
-      hostId: host.hostId,
-      hostPublicKeyPem: host.hostPublicKeyPem,
-    });
-  } catch {
-    await recordPairingFailure(requestId);
-  }
-}
-
-function scheduleAgentPairingRequests(requestIds: readonly string[]): void {
-  for (const requestId of requestIds) {
-    pairingRequestTail = pairingRequestTail
-      .then(() => processAgentPairingRequest(requestId))
-      .catch(() => recordPairingFailure(requestId));
-  }
-}
+const pairingApproval = new PairingApproval({
+  getUserDataPath: () => app.getPath("userData"),
+  profileStorage: pairingProfileStorage,
+  waitForBoot: () => desktopBootPromise,
+  restoreWindow: ensureMainWindowForAgentPairing,
+  getService: () => localServer,
+  getBroker: () => desktopAgentBroker,
+  restoreBroker: startDesktopAgentBroker,
+  onPromptChanged: (prompt) => sendExternalPairingEvent(externalPairingPromptIpcChannel, prompt),
+  onPairingsChanged: () => sendExternalPairingEvent(externalPairingsChangedIpcChannel),
+});
 
 let pairingScopeDriftNotified = false;
 
@@ -1471,7 +1354,7 @@ async function startLocalServiceInUtilityProcess(options: {
       // the desktop-only bits that main owns.
       onSettingsChanged: () => applyDesktopSettingsFromServer(),
       listExternalPairings: () => (desktopAgentBroker ? desktopAgentBroker.describePairings() : Promise.resolve([])),
-      revokeExternalPairing: (clientId: string) => (desktopAgentBroker ? desktopAgentBroker.revokeReadOnlyPairing(clientId) : Promise.resolve(false)),
+      revokeExternalPairing: (clientId) => pairingApproval.revoke(clientId),
       requestExternalConfirmation: (input) => createExternalConfirmationBridge().request(input as ExternalConfirmationInput),
     });
 
@@ -1632,7 +1515,7 @@ async function boot(): Promise<void> {
         observeSplashDismissal();
       },
       onBrokerRestored: () => {
-        scheduleAgentPairingRequests(initialPairingRequestIds);
+        pairingApproval.schedule(initialPairingRequestIds);
         void warnExternalPairingScopeDrift().catch(() => undefined);
       },
       // A failed first load is fatal: boot's own catch tears the process down,
@@ -1903,23 +1786,17 @@ async function boot(): Promise<void> {
 }
 
 if (desktopCliArguments !== undefined) {
-  void app.whenReady()
+  const cliStreams = { argv: desktopCliArguments, version: app.getVersion(), output: process.stdout, error: process.stderr };
+  void prepareDesktopCliStartup(app)
     .then(() => runDesktopCli({
-      argv: desktopCliArguments,
-      version: app.getVersion(),
+      ...cliStreams,
       userDataPath: app.getPath("userData"),
-      safeStorage,
+      safeStorage: pairingProfileStorage,
       input: createReadStream("", { fd: 0 }),
-      output: process.stdout,
-      error: process.stderr,
       launchNamiMail,
     }))
     .then((exitCode) => app.exit(exitCode))
-    .catch((error) => {
-      const message = error instanceof Error ? error.message : "NamiMail CLI could not start.";
-      process.stderr.write(`HOST_UNAVAILABLE: ${message}\n`);
-      app.exit(3);
-    });
+    .catch(() => app.exit(emitDesktopCliStartupFailure(cliStreams)));
 } else if (desktopAgentLaunch.kind === "rejected") {
   console.error(`NamiMail Agent startup failed [${desktopAgentLaunch.error.code}]: ${desktopAgentLaunch.error.message}`);
   app.exit(1);
@@ -2032,10 +1909,13 @@ if (desktopCliArguments !== undefined) {
     getMainWindow: () => mainWindow,
     isLocalAppUrl,
     resolve: (confirmationId, decision) => {
-      const server = localServer;
-      return server?.resolveAgentConfirmation?.(confirmationId, decision);
+      if (confirmationId.startsWith(externalPairingConfirmationPrefix)) return pairingApproval.resolve(confirmationId, decision);
+      return localServer?.resolveAgentConfirmation?.(confirmationId, decision);
     },
   }));
+  ipcMain.handle(externalPairingPromptIpcChannel, (event) => {
+    if (isCurrentRenderer(event)) return pairingApproval.getPrompt();
+  });
   ipcMain.handle("nami:update-get-status", (event) => {
     if (!isCurrentRenderer(event)) return undefined;
     return desktopUpdater?.getSnapshot();
@@ -2075,18 +1955,7 @@ if (desktopCliArguments !== undefined) {
     }
     const pairingRequests = readAgentPairingRequestIds(commandLine);
     if (pairingRequests.length) {
-      desktopHostMode = "gui";
-      void (async () => {
-        try {
-          // Pairing may arrive before boot finished; ensureMainWindowForAgentPairing
-          // cannot create a window until the local service exists.
-          await desktopBootPromise;
-          await ensureMainWindowForAgentPairing();
-          scheduleAgentPairingRequests(pairingRequests);
-        } catch (error) {
-          console.error("Nami Mail could not open the window for an Agent pairing request.", error);
-        }
-      })();
+      pairingApproval.schedule(pairingRequests);
       return;
     }
     if (commandLine.includes("--agent-host")) {

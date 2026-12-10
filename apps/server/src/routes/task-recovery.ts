@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { RuntimeContext } from "../types.js";
 import type { TaskStarter } from "../tasks/index.js";
-import { taskRow } from "../tasks/index.js";
+import { hasActiveSendTask, taskRow } from "../tasks/index.js";
 import { dismissTask, retryTaskItems, taskRecoveryDetails } from "../tasks/recovery.js";
 import { submissionForId, submissionRequestForId } from "../outbox.js";
 import { createOutboundAttachment, outboundAttachmentDirectory, resolveOutboundAttachments } from "../outbound-attachments.js";
@@ -35,6 +35,10 @@ export function registerTaskRecoveryRoutes(app: FastifyInstance, context: Runtim
     const submission = submissionForId(context.db, context.masterKey, request.params.id);
     const original = submission && submissionRequestForId(context.db, context.masterKey, request.params.id);
     if (!submission || !original) return reply.code(404).send({ ok: false, code: ROUTE_ERROR_CODES.not_found, message: "Submission not found." });
+    // Older builds recorded individual refusals as failed during automatic retry.
+    if (submission.deliveryStatus === "failed" && hasActiveSendTask(context.db, submission.id)) {
+      return reply.code(409).send({ ok: false, code: ROUTE_ERROR_CODES.conflict, message: "The original submission is still being retried." });
+    }
     if (submission.deliveryStatus === "unknown_delivery" && !input.data.confirmUnknown) return reply.code(409).send({ ok: false, code: ROUTE_ERROR_CODES.conflict, message: "Check Sent and explicitly acknowledge the duplicate-delivery risk." });
     if (!["failed", "unknown_delivery"].includes(submission.deliveryStatus) && !submission.recipientDelivery?.rejected.length) return reply.code(409).send({ ok: false, code: ROUTE_ERROR_CODES.conflict, message: "This submission does not need a retry." });
     const rejected = submission.recipientDelivery?.rejected;

@@ -1,3 +1,4 @@
+import { BuiltinTranslationChain } from "./builtin-translation.js";
 import { decryptTextEnvelope, deriveEncryptionKey, encryptTextEnvelope } from "./crypto.js";
 import type { DatabaseHandle } from "./db.js";
 import { getAppSettings } from "./settings.js";
@@ -47,28 +48,27 @@ export type TranslationConfigurationPatch = {
   timeoutMs?: number;
   primary?: TranslationProviderId;
   backup?: TranslationProviderId;
-  /** True when the user wants to fall back to the built-in Google provider. */
+  /** Removes the local custom service. */
   clearEndpoint?: boolean;
 };
 
-type PersistedTranslationConfiguration = {
-  endpoint: string;
-  apiKey?: string;
-  timeoutMs: number;
+type ProviderPreferences = {
   primary: TranslationProviderId;
   backup: TranslationProviderId;
 };
+
+type CustomTranslationOptions = { endpoint: string; apiKey?: string; timeoutMs: number };
+type StoredCustomOptions = CustomTranslationOptions | { endpoint?: never };
+type PersistedTranslationConfiguration = ProviderPreferences & StoredCustomOptions;
 
 type StoredConfigurationRow = {
   translation_configuration: string | null;
   translation_configuration_version: number;
 };
 
-type ResolvedTranslationConfiguration = {
+type ResolvedTranslationConfiguration = ProviderPreferences & {
   source: TranslationConfigurationSource;
-  options?: TranslationServiceOptions;
-  primary: TranslationProviderId;
-  backup: TranslationProviderId;
+  options?: CustomTranslationOptions;
   configurationError?: "invalid" | "unreadable";
 };
 
@@ -95,7 +95,7 @@ function timeoutValue(value: unknown): number | undefined {
     : undefined;
 }
 
-function normalizeOptions(options: TranslationServiceOptions): Omit<PersistedTranslationConfiguration, "primary" | "backup"> {
+function normalizeOptions(options: TranslationServiceOptions): CustomTranslationOptions {
   const endpoint = options.endpoint?.trim() ?? "";
   const apiKey = options.apiKey?.trim() || undefined;
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
@@ -119,10 +119,41 @@ function providerIdValue(value: unknown): TranslationProviderId | undefined {
   return value === "google" || value === "mymemory" || value === "custom" ? value : undefined;
 }
 
-function parsePersistedConfiguration(payload: string): PersistedTranslationConfiguration {
-  const value = JSON.parse(payload) as Partial<PersistedTranslationConfiguration>;
+function normalizedPreferences(preferences: Partial<ProviderPreferences>, hasCustom: boolean): ProviderPreferences {
+  const available = (id: TranslationProviderId | undefined): id is TranslationProviderId =>
+    id !== undefined && (id !== "custom" || hasCustom);
+  const primary = available(preferences.primary)
+    ? preferences.primary
+    : preferences.backup === "google" ? "mymemory" : "google";
+  const backup = available(preferences.backup) && preferences.backup !== primary
+    ? preferences.backup
+    : primary === "mymemory" ? "google" : "mymemory";
+  return { primary, backup };
+}
+
+function updatedPreferences(
+  current: ProviderPreferences, patch: TranslationConfigurationPatch, hasCustom: boolean,
+): ProviderPreferences {
+  const primary = patch.primary ?? current.primary;
+  const backup = patch.backup ?? current.backup;
+  if (primary === backup) {
+    throw new TranslationServiceError("translation_not_configured", "Translation providers must be distinct.");
+  }
+  if (!hasCustom && (primary === "custom" || backup === "custom")) {
+    throw new TranslationServiceError("translation_not_configured", "A custom translation provider requires an endpoint.");
+  }
+  return { primary, backup };
+}
+
+function parsePersistedConfiguration(payload: string): Partial<ProviderPreferences> & StoredCustomOptions {
+  const value = JSON.parse(payload) as Partial<ProviderPreferences & CustomTranslationOptions>;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Translation configuration is not an object.");
+  }
+  const preferences = { primary: providerIdValue(value.primary), backup: providerIdValue(value.backup) };
+  const hasPreferences = preferences.primary !== undefined || preferences.backup !== undefined;
+  if (hasPreferences && value.endpoint === undefined && value.timeoutMs === undefined && value.apiKey === undefined) {
+    return preferences;
   }
   if (typeof value.endpoint !== "string" || typeof value.timeoutMs !== "number") {
     throw new Error("Translation configuration is incomplete.");
@@ -130,15 +161,12 @@ function parsePersistedConfiguration(payload: string): PersistedTranslationConfi
   if (value.apiKey !== undefined && typeof value.apiKey !== "string") {
     throw new Error("Translation API key is invalid.");
   }
-  // Newer configs store primary/backup; older ones fall back to the built-ins.
-  const primary = providerIdValue(value.primary) ?? "google";
-  const backup = providerIdValue(value.backup) ?? "mymemory";
   const base = normalizeOptions({
     endpoint: value.endpoint,
     ...(value.apiKey ? { apiKey: value.apiKey } : {}),
     timeoutMs: value.timeoutMs,
   });
-  return { ...base, primary, backup };
+  return { ...base, ...preferences };
 }
 
 function publicSummary(resolved: ResolvedTranslationConfiguration): TranslationConfigurationSummary {
@@ -178,19 +206,18 @@ export class TranslationConfigurationStore {
     `).get() as StoredConfigurationRow;
   }
 
-  private environmentResolution(): ResolvedTranslationConfiguration {
+  private environmentResolution(preferences: Partial<ProviderPreferences> = {}): ResolvedTranslationConfiguration {
     if (!this.environmentOptions.endpoint?.trim()) {
-      return { source: "none", primary: "google", backup: "mymemory" };
+      return { source: "none", ...normalizedPreferences(preferences, false) };
     }
     try {
       return {
         source: "environment",
         options: normalizeOptions(this.environmentOptions),
-        primary: "google",
-        backup: "mymemory",
+        ...normalizedPreferences(preferences, true),
       };
     } catch {
-      return { source: "environment", configurationError: "invalid", primary: "google", backup: "mymemory" };
+      return { source: "environment", configurationError: "invalid", ...normalizedPreferences(preferences, false) };
     }
   }
 
@@ -204,7 +231,10 @@ export class TranslationConfigurationStore {
       const configuration = withConfigurationKey(this.masterKey, (key) =>
         parsePersistedConfiguration(decryptTextEnvelope(row.translation_configuration!, key, configurationAad)),
       );
-      return { source: "local", options: configuration, primary: configuration.primary, backup: configuration.backup };
+      const { primary, backup, ...options } = configuration;
+      const preferences = { primary, backup };
+      if (options.endpoint === undefined) return this.environmentResolution(preferences);
+      return { source: "local", options, ...normalizedPreferences(preferences, true) };
     } catch {
       return { source: "local", configurationError: "unreadable", primary: "google", backup: "mymemory" };
     }
@@ -218,52 +248,61 @@ export class TranslationConfigurationStore {
     return new TranslationService(this.resolve().options);
   }
 
+  createChain(): BuiltinTranslationChain {
+    const { primary, backup, options } = this.resolve();
+    return new BuiltinTranslationChain(primary, backup, options);
+  }
+
   clear(): TranslationConfigurationSummary {
-    getAppSettings(this.db);
-    this.db.prepare(`
-      UPDATE app_settings
-      SET translation_configuration = NULL, translation_configuration_version = 0
-      WHERE id = 1
-    `).run();
-    return this.summary();
+    return this.removeLocalService(this.resolve(), {});
+  }
+
+  private removeLocalService(
+    resolved: ResolvedTranslationConfiguration, patch: TranslationConfigurationPatch,
+  ): TranslationConfigurationSummary {
+    const environment = this.environmentResolution(resolved);
+    const preferences = updatedPreferences(environment, patch, Boolean(environment.options));
+    const useDefaultOrder = preferences.primary === "google" && preferences.backup === "mymemory";
+    return this.save(useDefaultOrder ? null : preferences);
   }
 
   update(patch: TranslationConfigurationPatch): TranslationConfigurationSummary {
     const resolved = this.resolve();
-    const current = resolved.options ?? this.environmentOptions;
-    // clearEndpoint resets to the built-in Google provider (no custom endpoint).
     if (patch.clearEndpoint) {
-      this.clear();
-      return this.summary();
-    }
-    const endpoint = patch.endpoint === undefined ? current.endpoint?.trim() ?? "" : patch.endpoint.trim();
-    if (!endpoint) {
-      throw new TranslationServiceError("translation_not_configured", "The translation endpoint is required.");
+      return this.removeLocalService(resolved, patch);
     }
 
+    const localOptions = resolved.source === "local" ? resolved.options : undefined;
+    const editsService = patch.endpoint !== undefined || patch.apiKey !== undefined
+      || patch.clearApiKey === true || patch.timeoutMs !== undefined;
+    if (!editsService) {
+      if (resolved.configurationError === "unreadable") {
+        throw new TranslationServiceError("translation_not_configured", "The local translation configuration is unreadable.");
+      }
+      const preferences = updatedPreferences(resolved, patch, Boolean(resolved.options));
+      return this.save(localOptions ? { ...localOptions, ...preferences } : preferences);
+    }
+
+    const current = resolved.options ?? this.environmentOptions;
+    const endpoint = patch.endpoint ?? current.endpoint;
+    // Environment credentials stay in the process even when local settings override the endpoint.
     const apiKey = patch.clearApiKey
       ? undefined
-      : patch.apiKey === undefined
-        // An environment key can enable an administrator-provided service,
-        // but a user editing an endpoint must never copy that process secret
-        // into database storage without explicitly entering a replacement.
-        ? resolved.source === "local" ? current.apiKey?.trim() || undefined : undefined
-        : patch.apiKey.trim() || undefined;
-    const timeoutMs = patch.timeoutMs ?? current.timeoutMs ?? defaultTimeoutMs;
-    const primary = providerIdValue(patch.primary) ?? resolved.primary ?? "google";
-    const backup = providerIdValue(patch.backup) ?? resolved.backup ?? "mymemory";
-    const base = normalizeOptions({ endpoint, apiKey, timeoutMs });
-    const configuration: PersistedTranslationConfiguration = { ...base, primary, backup };
-    const encrypted = withConfigurationKey(this.masterKey, (key) =>
+      : patch.apiKey ?? localOptions?.apiKey;
+    const options = normalizeOptions({ endpoint, apiKey, timeoutMs: patch.timeoutMs ?? current.timeoutMs });
+    const preferences = updatedPreferences(resolved, patch, true);
+    return this.save({ ...options, ...preferences });
+  }
+
+  private save(configuration: PersistedTranslationConfiguration | null): TranslationConfigurationSummary {
+    const encrypted = configuration && withConfigurationKey(this.masterKey, (key) =>
       encryptTextEnvelope(JSON.stringify(configuration), key, configurationAad),
     );
-
-    getAppSettings(this.db);
     this.db.prepare(`
       UPDATE app_settings
       SET translation_configuration = ?, translation_configuration_version = ?
       WHERE id = 1
-    `).run(encrypted, configurationCryptoVersion);
+    `).run(encrypted, configuration ? configurationCryptoVersion : 0);
     return this.summary();
   }
 }

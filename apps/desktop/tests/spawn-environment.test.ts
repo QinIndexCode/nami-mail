@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { minimalSpawnEnvironment } from "../src/spawn-environment.mts";
+import { desktopRelaunchEnvironment, minimalSpawnEnvironment } from "../src/spawn-environment.mts";
 
 test("allowlists only system variables and drops empty values", () => {
   process.env.PATH = "C:\\Windows\\System32";
@@ -26,6 +26,21 @@ test("extra variables override and are not filtered", () => {
   });
   assert.equal(environment.PATH, "/opt/custom/bin:/usr/bin");
   assert.equal(environment.NAMI_MAIL_SIGNATURE_TARGET, "C:\\Program Files\\Nami Mail\\Nami Mail.exe");
+});
+
+test("only a Nami Mail relaunch gets the resolved user-data directory", () => {
+  process.env.NAMI_MAIL_USER_DATA_DIR = "C:\\Profile from environment";
+  process.env.NAMI_MAIL_LOCAL_API_TOKEN = "fixture-local-token";
+  process.env.NAMI_MAIL_TRANSLATION_API_KEY = "fixture-translation-key";
+  const userDataPath = "D:\\Nami Mail Profiles\\Workbench";
+
+  const generic = minimalSpawnEnvironment();
+  const relaunch = desktopRelaunchEnvironment(userDataPath);
+
+  assert.equal(generic.NAMI_MAIL_USER_DATA_DIR, undefined);
+  assert.equal(relaunch.NAMI_MAIL_LOCAL_API_TOKEN, undefined);
+  assert.equal(relaunch.NAMI_MAIL_TRANSLATION_API_KEY, undefined);
+  assert.deepEqual(relaunch, { ...generic, NAMI_MAIL_USER_DATA_DIR: userDataPath });
 });
 
 test("missing variables are simply absent", () => {

@@ -125,11 +125,8 @@ export function providerServesChat(
 
 /**
  * The provider the composer should start on: the server's default, else the
- * first fully configured one, else whatever exists. Shared by the workspace
- * and the settings models panel so both agree on the same fallback order.
- * Only chat-capable providers are eligible: the composer cannot talk to a
- * decision-only row, and the last-resort `providers[0]` keeps the current
- * "show something unconfigured rather than nothing" behaviour.
+ * first fully configured chat provider, then an existing row for setup.
+ * Subscription providers become active through explicit selection.
  */
 export function configuredProviderId(
   providers: readonly { id: string; configured: boolean; roles?: readonly string[] }[],
@@ -138,7 +135,7 @@ export function configuredProviderId(
   const chatProviders = providers.filter(providerServesChat);
   return chatProviders.find((provider) => provider.id === defaultProviderId)?.id
     ?? chatProviders[0]?.id
-    ?? providers[0]?.id
+    ?? providers.find((provider) => !provider.roles?.includes("interactive-chat"))?.id
     ?? "";
 }
 
@@ -153,7 +150,8 @@ export function resolveConversationProvider(
   providers: readonly { id: string; configured: boolean; roles?: readonly string[] }[],
   defaultProviderId: string | null,
 ): string {
-  const recorded = conversationProviderId && providers.some((provider) => provider.id === conversationProviderId && providerServesChat(provider))
+  const recorded = conversationProviderId && providers.some((provider) => provider.id === conversationProviderId
+    && (providerServesChat(provider) || (provider.configured && provider.roles?.includes("interactive-chat"))))
     ? conversationProviderId
     : null;
   return recorded ?? configuredProviderId(providers, defaultProviderId);

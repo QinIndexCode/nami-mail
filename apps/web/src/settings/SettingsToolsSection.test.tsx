@@ -249,8 +249,8 @@ describe("SettingsToolsSection", () => {
     expect(onSelectCategory).toHaveBeenCalledWith("agent");
   });
 
-  it("switches to MCP tab and renders data-models-card='mcp'", () => {
-    renderSection();
+  it("switches to the MCP server settings", async () => {
+    await renderLoadedMcp();
 
     const mcpTab = container.querySelector<HTMLButtonElement>("#tab-tools-mcp");
     expect(mcpTab).not.toBeNull();
@@ -261,6 +261,24 @@ describe("SettingsToolsSection", () => {
 
     expect(container.querySelector('[data-models-card="mcp"]')).not.toBeNull();
     expect(container.textContent).toContain(t("agent.mcpServers.new"));
+  });
+
+  it("opens a requested tab and applies a repeated request after manual navigation", () => {
+    const firstRequest = { tab: "mcp" } as const;
+    renderSection({ tabRequest: firstRequest });
+
+    expect(query("#panel-tools-mcp").getAttribute("aria-labelledby")).toBe("tab-tools-mcp");
+    expect(container.textContent).toContain(t("agent.demo.mcpUnavailable"));
+    expect(container.textContent).not.toContain(t("agent.mcpServers.new"));
+    expect(mockApi.agentMcpServers).not.toHaveBeenCalled();
+
+    click(query("#tab-tools-builtin"));
+    act(() => root!.render(<SettingsToolsSection t={t} demoMode tabRequest={firstRequest} />));
+    expect(container.querySelector("#panel-tools-builtin")).not.toBeNull();
+
+    act(() => root!.render(<SettingsToolsSection t={t} demoMode tabRequest={{ tab: "mcp" }} />));
+    expect(query("#tab-tools-mcp").getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("#panel-tools-mcp")).not.toBeNull();
   });
 
   it("creates and checks an MCP server through its own card", async () => {

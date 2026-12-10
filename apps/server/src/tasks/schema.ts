@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   completed_at        INTEGER,
+  flags_reconciled    INTEGER,
   FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
   UNIQUE (account_id, idempotency_key)
 );`;

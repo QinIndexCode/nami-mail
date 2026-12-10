@@ -73,11 +73,11 @@ it("renders evidence only for the immediately preceding assistant turn", () => {
   const plainAssistant = message({ id: "a2", role: "assistant", content: "you're welcome" });
   const currentUser = message({ id: "u3", role: "user", content: "what about the second one?" });
 
-  const immediate = buildProviderHistory({
+  const { messages: immediate } = buildProviderHistory({
     messages: [user1, assistantWithTools],
     currentUserMessage: currentUser,
     currentUserContent: currentUser.content,
-    resolvedReferences: new Map(),
+    resolveReferences: () => new Map(),
     allowMailContext: true,
   });
   const renderedAssistant = immediate.find((entry) => entry.role === "assistant");
@@ -86,11 +86,11 @@ it("renders evidence only for the immediately preceding assistant turn", () => {
   assert.match(String(renderedAssistant.content), /Previous-turn tool evidence/);
   assert.match(String(renderedAssistant.content), /messages\.list x1 completed/);
 
-  const older = buildProviderHistory({
+  const { messages: older } = buildProviderHistory({
     messages: [user1, assistantWithTools, user2, plainAssistant],
     currentUserMessage: currentUser,
     currentUserContent: currentUser.content,
-    resolvedReferences: new Map(),
+    resolveReferences: () => new Map(),
     allowMailContext: true,
   });
   assert.ok(!JSON.stringify(older).includes("Previous-turn tool evidence"));
@@ -100,20 +100,20 @@ it("does not render evidence from revoked turns or when mail content is not auth
   const user1 = message({ id: "u1", role: "user", content: "find mail" });
   const currentUser = message({ id: "u2", role: "user", content: "continue" });
 
-  const revoked = buildProviderHistory({
+  const { messages: revoked } = buildProviderHistory({
     messages: [user1, message({ id: "a1", role: "assistant", content: "found it", toolEvidence: evidence(), revoked: true })],
     currentUserMessage: currentUser,
     currentUserContent: currentUser.content,
-    resolvedReferences: new Map(),
+    resolveReferences: () => new Map(),
     allowMailContext: true,
   });
   assert.ok(!JSON.stringify(revoked).includes("Previous-turn tool evidence"));
 
-  const unauthorized = buildProviderHistory({
+  const { messages: unauthorized } = buildProviderHistory({
     messages: [user1, message({ id: "a1", role: "assistant", content: "found it", toolEvidence: evidence(), mailContextIncluded: true })],
     currentUserMessage: currentUser,
     currentUserContent: currentUser.content,
-    resolvedReferences: new Map(),
+    resolveReferences: () => { throw new Error("Unconsented history must not resolve references"); },
     allowMailContext: false,
   });
   assert.ok(!JSON.stringify(unauthorized).includes("Previous-turn tool evidence"));

@@ -39,19 +39,23 @@ describe("settings connections copy buttons", () => {
     container.remove();
     document.body.innerHTML = "";
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  async function renderSection() {
+  const t = (k: string, p?: Parameters<typeof translate>[2]) => translate("zh-CN", k, p);
+
+  async function renderSection(demoMode = true, tabRequest?: React.ComponentProps<typeof SettingsConnectionsSection>["tabRequest"]) {
     await act(async () => {
       root.render(
         <I18nProvider>
           <SettingsConnectionsSection
-            t={(k, p) => translate("zh-CN", k, p)}
+            t={t}
+            tabRequest={tabRequest}
             formatDate={(v) => v}
             overlayHostRef={{ current: null }}
             currentSettings={mockSettings}
             controlsBusy={false}
-            demoMode
+            demoMode={demoMode}
             accounts={[]}
             applyOptimisticSettings={() => Promise.resolve()}
             requestAccessLevelChange={() => undefined}
@@ -61,13 +65,33 @@ describe("settings connections copy buttons", () => {
     });
   }
 
+  it("reveals a requested panel and lets a later search select the same tab again", async () => {
+    const firstRequest = { tab: "cli" } as const;
+    await renderSection(true, firstRequest);
+
+    const cliPanel = container.querySelector("#connections-cli-panel");
+    expect(cliPanel?.getAttribute("aria-labelledby")).toBe("connections-cli-tab");
+    expect(cliPanel?.querySelector("#agent-cli-access-level-conn")).not.toBeNull();
+
+    await act(async () => container.querySelector<HTMLButtonElement>("#connections-mcp-tab")?.click());
+    await renderSection(true, firstRequest);
+    expect(container.querySelector("#connections-mcp-panel #agent-mcp-access-level-conn")).not.toBeNull();
+
+    await renderSection(true, { tab: "cli" });
+    expect(container.querySelector("#connections-cli-tab")?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("#connections-cli-panel")).not.toBeNull();
+
+    await renderSection(true, { tab: "pairings" });
+    expect(container.querySelector("#connections-pairings-panel")?.getAttribute("aria-labelledby")).toBe("connections-pairings-tab");
+  });
+
   it("copies namimail pair command with transition, checkmark, and 1500ms reset", async () => {
     vi.useFakeTimers();
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     await renderSection();
 
-    const pairBtn = container.querySelector<HTMLButtonElement>(".connections-inline-copy");
+    const pairBtn = container.querySelector<HTMLButtonElement>(".connections-step-pill .connections-inline-copy");
     expect(pairBtn).not.toBeNull();
     expect(pairBtn?.classList.contains("settings-copy-btn")).toBe(true);
     expect(pairBtn?.classList.contains("copied")).toBe(false);
@@ -80,7 +104,7 @@ describe("settings connections copy buttons", () => {
     expect(writeText).toHaveBeenCalledWith("namimail pair");
     expect(pairBtn?.classList.contains("copied")).toBe(true);
     expect(pairBtn?.querySelector(".lucide-check")).not.toBeNull();
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(translate("zh-CN", "settings.connections.mcp.copiedCommand"));
+    expect(pairBtn?.parentElement?.querySelector('[role="status"]')?.textContent).toBe(t("settings.connections.mcp.copiedCommand"));
 
     // Advance 1400ms: still copied
     act(() => {
@@ -96,6 +120,24 @@ describe("settings connections copy buttons", () => {
     expect(pairBtn?.classList.contains("copied")).toBe(false);
     expect(pairBtn?.querySelector(".lucide-copy")).not.toBeNull();
     vi.useRealTimers();
+  });
+
+  it.each([
+    [false, "settings.connections.mcp.checkConnectionOnHost"],
+    [true, "settings.connections.mcp.checkConnection"],
+  ])("offers a terminal status check with the correct host context (desktop=%s)", async (desktop, labelKey) => {
+    if (desktop) vi.stubGlobal("namiDesktop", {});
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await renderSection(false);
+
+    const guide = container.querySelector(".connections-guide-banner");
+    expect(guide?.querySelector(".connections-guide-check-label")?.textContent).toBe(t(labelKey));
+    expect(guide?.querySelector(".status-dot")).toBeNull();
+    const button = guide?.querySelector<HTMLButtonElement>(".connections-guide-check button");
+    expect(button?.getAttribute("aria-label")).toBe(t("settings.connections.mcp.copyStatusCommand"));
+    await act(async () => button?.click());
+    expect(writeText).toHaveBeenCalledWith("namimail status");
   });
 
   it("copies IDE path and json configuration with transition and checkmark", async () => {
@@ -145,25 +187,7 @@ describe("settings connections copy buttons", () => {
         status: "active",
       }],
     });
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <SettingsConnectionsSection
-            t={(k, p) => translate("zh-CN", k, p)}
-            formatDate={(v) => v}
-            overlayHostRef={{ current: null }}
-            currentSettings={mockSettings}
-            controlsBusy={false}
-            demoMode={false}
-            accounts={[]}
-            applyOptimisticSettings={() => Promise.resolve()}
-            requestAccessLevelChange={() => undefined}
-          />
-        </I18nProvider>,
-      );
-    });
-    // Flush the pairings load.
-    await act(async () => { await Promise.resolve(); });
+    await renderSection(false);
 
     const pill = container.querySelector(".connections-step-pill");
     expect(pill).not.toBeNull();
@@ -175,5 +199,33 @@ describe("settings connections copy buttons", () => {
     expect(pill?.querySelector(".connections-step-title")?.textContent).toBe(translate("zh-CN", "settings.connections.mcp.step1Title"));
     expect(pill?.querySelector<HTMLButtonElement>(".connections-inline-copy")).not.toBeNull();
     expect(pill?.textContent).toContain("namimail pair");
+  });
+
+  it("refreshes the visible authorized-client list and count after pairing", async () => {
+    let publishChange: () => void = () => undefined;
+    const unsubscribe = vi.fn();
+    vi.stubGlobal("namiDesktop", {
+      onExternalPairingsChanged: (listener: () => void) => {
+        publishChange = listener;
+        return unsubscribe;
+      },
+    });
+    const { api } = await import("../api");
+    const agentPairings = vi.mocked(api.agentPairings);
+    let resolveInitial!: (value: Awaited<ReturnType<typeof api.agentPairings>>) => void;
+    agentPairings.mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    agentPairings.mockResolvedValueOnce({
+      pairings: [{ clientId: "new-client", createdAt: "2026-12-07T00:00:00.000Z", accountIds: [], status: "active" }],
+    });
+    await renderSection(false);
+    await act(async () => { container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[2]?.click(); });
+    expect(container.querySelector(".external-pairing-row")).toBeNull();
+
+    await act(async () => publishChange());
+    expect(container.querySelector(".external-pairing-row")?.textContent).toContain("new-client");
+    expect(container.querySelector(".connections-tab-count")?.textContent).toBe("1");
+    await act(async () => resolveInitial({ pairings: [] }));
+    expect(container.querySelector(".external-pairing-row")?.textContent).toContain("new-client");
+    expect(unsubscribe).not.toHaveBeenCalled();
   });
 });

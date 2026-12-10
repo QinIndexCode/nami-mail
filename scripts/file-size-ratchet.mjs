@@ -22,9 +22,9 @@
  * governed by review and by the architectural tests that own their boundary.
  */
 export const monolithRatchets = [
-  ["apps/server/src/agent/run-engine.ts", 1863],
+  ["apps/server/src/agent/run-engine.ts", 1708],
   ["apps/server/src/agent-rag-worker.ts", 1486],
-  ["apps/server/src/sync.ts", 1195],
+  ["apps/server/src/sync.ts", 1187],
   ["apps/server/src/agent/mail-tools.ts", 1015],
   ["apps/server/src/sync-moves.ts", 665],
   ["apps/server/src/routes/messages.ts", 928],
@@ -32,10 +32,10 @@ export const monolithRatchets = [
   ["apps/server/src/db.ts", 188],
   ["apps/server/src/agent/schema.ts", 644],
   ["apps/server/src/agent/sqlite-mail-application-service.ts", 762],
-  ["apps/server/src/outbox.ts", 805],
+  ["apps/server/src/outbox.ts", 804],
   ["apps/server/src/agent/openai-compatible-provider.ts", 472],
   ["apps/web/src/AddAccountModal.tsx", 1868],
-  ["apps/web/src/SettingsModal.tsx", 1226],
+  ["apps/web/src/SettingsModal.tsx", 1032],
   ["apps/web/src/demoProviderCatalog.ts", 1103],
   ["apps/web/src/agent/useAgentSession.ts", 1037],
   ["apps/web/src/CalendarDialog.tsx", 971],

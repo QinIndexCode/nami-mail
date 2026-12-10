@@ -70,10 +70,9 @@ export const NO_FLAGS_INTENT_SQL = `pending_flags_push IS NOT 1`;
  *
  * `flags_json` is updated by the local-first commit along with the
  * `pending_flags_push` marker, so while that marker is set it is the user's
- * TARGET, not the server's state; `pending_flags_base_json` holds the value
- * from before the row first went pending. Once the marker is cleared the two
- * cannot diverge — the settlement hook only clears it after the push behind the
- * row has finished — so both spellings select the same rows for a settled row.
+ * TARGET. `pending_flags_base_json` starts with the pre-push flags and advances
+ * as each task's flag deltas are confirmed. When the last pending push settles,
+ * the resulting flags become the local and confirmed view together.
  */
 export const CONFIRMED_FLAGS_SQL = `(CASE WHEN ${FLAGS_INTENT_MARKER_SQL} THEN COALESCE(pending_flags_base_json, flags_json) ELSE flags_json END)`;
 

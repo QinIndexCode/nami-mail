@@ -1,5 +1,5 @@
 import type { AgentAccessLevel, AgentToolDescriptor, ProviderChatMessage } from "@nami/agent-contracts";
-import { estimateMessagesTokens } from "./context-budget.js";
+import { compressContextHistory, estimateMessagesTokens } from "./context-budget.js";
 
 /**
  * Tool-set budgeting for one provider request.
@@ -156,12 +156,22 @@ export function planToolBudget(options: {
   renderMessages: (toolNames: readonly string[]) => ProviderChatMessage[];
 }): ToolBudgetPlan | undefined {
   const { requestBudget, visibleTools, externalToolNames = new Set(), renderMessages } = options;
-  // Estimate with an empty tool list first, so a long tool-name list is never
-  // misreported as an un-sendable conversation.
-  if (estimateMessagesTokens(renderMessages([])) >= requestBudget) return undefined;
+  // Try the same history compression as a later tool round before rejecting
+  // the conversation. Estimate without tool names first, since those can be
+  // removed independently when their schemas do not fit.
+  const baseMessages = renderMessages([]);
+  const needsCompaction = estimateMessagesTokens(baseMessages) > requestBudget;
+  const projectForBudget = (projected: ProviderChatMessage[]) => needsCompaction
+    ? compressContextHistory(projected, Math.floor(requestBudget * 0.8), requestBudget)
+    : projected;
+  const baseForBudget = projectForBudget(baseMessages);
+  if (estimateMessagesTokens(baseForBudget) > requestBudget) return undefined;
+  const renderForBudget = (tools: readonly AgentToolDescriptor[]) => tools.length
+    ? projectForBudget(renderMessages(tools.map((tool) => tool.name)))
+    : baseForBudget;
 
   let activeTools = [...visibleTools];
-  let messages = renderMessages(activeTools.map((tool) => tool.name));
+  let messages = renderForBudget(activeTools);
   // Bounded defensively; the subset invariant above always terminates.
   for (let budgetPass = 0; budgetPass <= visibleTools.length + 1; budgetPass += 1) {
     const toolBudget = requestBudget - estimateMessagesTokens(messages) - TOOL_NAME_RESERVE_TOKENS;
@@ -170,7 +180,7 @@ export function planToolBudget(options: {
       : selectToolsWithinBudget(activeTools, toolBudget, externalToolNames);
     if (nextTools.length === activeTools.length) break;
     activeTools = nextTools;
-    messages = renderMessages(activeTools.map((tool) => tool.name));
+    messages = renderForBudget(activeTools);
   }
   return { activeTools, messages };
 }

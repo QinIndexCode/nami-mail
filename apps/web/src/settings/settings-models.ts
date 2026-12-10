@@ -32,8 +32,14 @@ type ProviderKindMetadata = {
   modelPlaceholder: string;
 };
 
+export type SettingsProviderKind = Exclude<AgentProviderKind, "chatgpt-plan">;
+
+function isSettingsProviderKind(kind: string): kind is SettingsProviderKind {
+  return kind !== "chatgpt-plan" && isAgentProviderKind(kind);
+}
+
 /** Per-protocol defaults shown in the provider form (placeholders and pre-fill). */
-export const providerKindMetadata: Record<AgentProviderKind, ProviderKindMetadata> = {
+export const providerKindMetadata: Record<SettingsProviderKind, ProviderKindMetadata> = {
   "openai-compatible": {
     endpointSuggestion: "",
     endpointHintKey: "agent.providers.fields.endpointHint",
@@ -72,7 +78,7 @@ export const providerKindMetadata: Record<AgentProviderKind, ProviderKindMetadat
  * `undefined`'s crash-prone indexed access; callers show their own fallback.
  */
 export function providerKindMetadataFor(kind: string): ProviderKindMetadata | undefined {
-  return isAgentProviderKind(kind) ? providerKindMetadata[kind] : undefined;
+  return isSettingsProviderKind(kind) ? providerKindMetadata[kind] : undefined;
 }
 
 /**
@@ -89,7 +95,7 @@ export type ModelFeedback = {
 
 export type ProviderForm = {
   label: string;
-  kind: AgentProviderKind;
+  kind: SettingsProviderKind;
   endpoint: string;
   model: string;
   apiKey: string;
@@ -114,7 +120,7 @@ export function providerFormFor(provider: AgentProviderSummary | null, defaultPr
       timeoutMs: "45000",
       allowCloudMailContent: false,
       makeDefault: defaultProviderId === null,
-      // Empty means "leave it to the model capability". Pre-filling 8192/2048
+      // Empty means "use the configured provider type's defaults". Pre-filling 8192/2048
       // wrote a hardcoded window back into the saved configuration on every
       // create, which bypassed the configured ∪ capability budget resolver.
       contextWindowTokens: "",
@@ -127,7 +133,7 @@ export function providerFormFor(provider: AgentProviderSummary | null, defaultPr
     // Unsupported kinds (a row from a newer build) never reach the edit form —
     // the row only offers delete — so this fallback is a type-safety net, not a
     // silent rewrite path.
-    kind: isAgentProviderKind(provider.kind) ? provider.kind : "openai-compatible",
+    kind: isSettingsProviderKind(provider.kind) ? provider.kind : "openai-compatible",
     endpoint: provider.endpoint,
     model: provider.model,
     apiKey: "",
@@ -200,7 +206,9 @@ export function providerValidationMessage(form: ProviderForm, t: Translate): str
 }
 
 /** The write-only key is omitted unless typed, so saving never clears a stored one by accident. */
-export function providerInputFor(form: ProviderForm): AgentProviderInput {
+export function providerInputFor(form: ProviderForm, previous?: AgentProviderSummary | null): AgentProviderInput {
+  const contextWindow = form.contextWindowTokens.trim();
+  const maxOutput = form.maxOutputTokens.trim();
   return {
     label: form.label.trim(),
     kind: form.kind,
@@ -212,11 +220,11 @@ export function providerInputFor(form: ProviderForm): AgentProviderInput {
     ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
     ...(form.clearApiKey ? { clearApiKey: true } : {}),
     ...(form.makeDefault && providerKindIsChatCapable(form.kind) ? { makeDefault: true } : {}),
-    ...(form.contextWindowTokens.trim() && Number(form.contextWindowTokens) > 0
-      ? { contextWindowTokens: Number(form.contextWindowTokens) }
+    ...(contextWindow || previous?.contextWindowTokens !== undefined
+      ? { contextWindowTokens: contextWindow ? Number(contextWindow) : null }
       : {}),
-    ...(form.maxOutputTokens.trim() && Number(form.maxOutputTokens) > 0
-      ? { maxOutputTokens: Number(form.maxOutputTokens) }
+    ...(maxOutput || previous?.maxOutputTokens !== undefined
+      ? { maxOutputTokens: maxOutput ? Number(maxOutput) : null }
       : {}),
   };
 }

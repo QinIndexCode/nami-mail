@@ -69,11 +69,11 @@ describe("settings model provider entry", () => {
     expect(markup).not.toContain(zh("agent.providers.configure"));
   });
 
-  it("offers a dedicated link card to external connections from the agent panel", () => {
+  it("offers an external connections shortcut alongside the assistant permissions", () => {
     const markup = renderSettings(false);
 
-    expect(markup).toContain(zh("settings.connections.agentLink.title"));
-    expect(markup).toContain(zh("settings.connections.agentLink.banner"));
+    expect(markup).toContain(zh("settings.connections.title"));
+    expect(markup).toContain(`data-tooltip="${zh("settings.connections.agentLink.banner")}"`);
     expect(markup).toContain(zh("settings.connections.agentLink.action"));
   });
 

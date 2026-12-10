@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import {
   AgentHostUpdateDrainLifecycle,
   agentHostServiceStartupFailureExitCode,
   formatAgentHostStartupFailure,
+  readAgentPairingRequestIds,
   resolveDesktopAgentLaunch,
   startupErrorForDesktopAgentLaunch,
   type AgentHostSnapshot,
@@ -50,6 +51,15 @@ function createController(events: string[], snapshot: AgentHostSnapshot = active
     },
   };
 }
+
+test("Agent pairing reads the compound and legacy launch arguments before the separator", () => {
+  const requestId = "test-pairing-request-id";
+  const legacyRequestId = "legacy-pairing-request-id";
+  assert.deepEqual(readAgentPairingRequestIds([
+    "NamiMail.exe", "--agent-pair", legacyRequestId, `--agent-pair=${requestId}`,
+    "--other-switch", `--agent-pair=${requestId}`, "--agent-pair=short", "--", "--agent-pair=another-request-id",
+  ]), [legacyRequestId, requestId]);
+});
 
 test("Agent host launch accepts only one exact flag before the option separator", () => {
   assert.deepEqual(resolveDesktopAgentLaunch(["NamiMail.exe"]), { kind: "gui" });
@@ -227,6 +237,43 @@ test("preload capture handler invokes once and publishes only the result", async
   assert.deepEqual(results, [{ confirmationId, decision: "reject", ok: true }]);
   detach();
   assert.equal(removedListener, clickListener);
+});
+
+test("the pairing dialog owns Escape and leaves native keyboard activation available", async () => {
+  const confirmationId = "external-pairing:001";
+  const dialog = { getAttribute: () => confirmationId, closest: () => null };
+  const target = {
+    getAttribute: () => null,
+    closest: (selector: string) => selector === "dialog[open][data-nami-external-pairing-dialog]" ? dialog : null,
+  };
+  const makeKey = (key: string, isTrusted: boolean) => ({
+    target,
+    key,
+    isTrusted,
+    preventDefault: mock.fn(),
+    stopImmediatePropagation: mock.fn(),
+  });
+  let dispatchKey: ((event: ReturnType<typeof makeKey>) => void) | undefined;
+  const invoke = mock.fn(async (_channel: string, ..._args: unknown[]) => ({ ok: true }));
+  const detach = installTrustedDesktopAgentConfirmationClickHandler(undefined, invoke, () => undefined, {
+    addEventListener: (_type, listener) => { dispatchKey = listener; },
+    removeEventListener: () => { dispatchKey = undefined; },
+  });
+
+  const untrusted = makeKey("Escape", false);
+  dispatchKey?.(untrusted);
+  assert.equal(untrusted.stopImmediatePropagation.mock.callCount(), 0);
+  const tab = makeKey("Tab", true);
+  dispatchKey?.(tab);
+  assert.equal(tab.stopImmediatePropagation.mock.callCount(), 1);
+  assert.equal(tab.preventDefault.mock.callCount(), 0);
+  assert.equal(invoke.mock.callCount(), 0);
+  const escape = makeKey("Escape", true);
+  dispatchKey?.(escape);
+  assert.equal(escape.stopImmediatePropagation.mock.callCount(), 1);
+  assert.equal(escape.preventDefault.mock.callCount(), 1);
+  assert.deepEqual(invoke.mock.calls[0]?.arguments, [agentConfirmationIpcChannel, confirmationId, "reject"]);
+  detach();
 });
 
 test("desktop confirmation IPC rejects non-main and non-local renderers before forwarding a valid decision", async () => {

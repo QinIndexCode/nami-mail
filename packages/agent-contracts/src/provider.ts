@@ -9,6 +9,7 @@ export const providerKinds = [
   "anthropic",
   "gemini",
   "ollama",
+  "chatgpt-plan",
   "custom",
 ] as const;
 
@@ -140,6 +141,7 @@ export const agentProviderKinds = [
   "anthropic",
   "gemini",
   "openai-responses",
+  "chatgpt-plan",
   "system-one",
 ] as const;
 
@@ -158,7 +160,7 @@ export function isAgentProviderKind(value: string): value is AgentProviderKind {
  * return a label or probability instead of prose. A provider can hold both.
  * Only `chat` providers may be the global default model.
  */
-export const agentProviderRoles = ["chat", "decision"] as const;
+export const agentProviderRoles = ["chat", "decision", "interactive-chat"] as const;
 export const agentProviderRoleSchema = z.enum(agentProviderRoles);
 export type AgentProviderRole = z.infer<typeof agentProviderRoleSchema>;
 
@@ -173,6 +175,7 @@ export const agentProviderKindRoles: Record<AgentProviderKind, readonly AgentPro
   "anthropic": ["chat"],
   "gemini": ["chat"],
   "ollama": ["chat"],
+  "chatgpt-plan": ["interactive-chat"],
   "system-one": ["decision"],
 };
 
@@ -249,6 +252,8 @@ export const agentProviderSummarySchema = z.object({
   supported: z.boolean(),
   endpoint: z.string(),
   model: z.string(),
+  /** Local account binding for ChatGPT-plan access. This is an identifier, not a token. */
+  credentialId: z.string().optional(),
   /** Tolerated for older records; retrieval no longer uses embeddings. */
   embeddingModel: z.string().optional(),
   timeoutMs: z.number(),
@@ -296,9 +301,13 @@ export type AgentProviderSummary = z.infer<typeof agentProviderSummarySchema>;
 export type EmbeddingRequest = z.infer<typeof embeddingRequestSchema>;
 export type EmbeddingResponse = z.infer<typeof embeddingResponseSchema>;
 
+export type ProviderCallMode = "interactive" | "background";
+
 export type ProviderCallOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Set by the host runtime, never taken from the model request body. */
+  mode?: ProviderCallMode;
 };
 
 export interface LlmProvider {

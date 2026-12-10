@@ -294,7 +294,7 @@ async function drainWithSettlementObligations(db: DatabaseHandle, taskId: string
     db,
     masterKey: MASTER_KEY,
     registry,
-    hooks: createTaskHooks({ db }),
+    hooks: createTaskHooks({ db, masterKey: MASTER_KEY }),
     dueTickMs: 60_000,
     retryBaseMs: 1,
     retryMaxMs: 1,
@@ -716,29 +716,15 @@ describe("task flags runner: per-item outcomes for recovery", () => {
     db.prepare("UPDATE messages SET mailbox = 'Archive', remote_id_lookup = 'stable-msg-2' WHERE id = 'msg-2'").run();
 
     // INBOX kept generation 10; Archive was rebuilt (cache 123, provider 456).
-    const taskId = recordTask(db, MASTER_KEY, {
-      accountId: ACCOUNT,
-      kind: "flags",
-      total: 2,
-      items: [
-        { messageId: "msg-1", changed: true },
-        { messageId: "msg-2", changed: true },
-      ],
-      payload: {
-        accountId: ACCOUNT,
-        entries: [
-          { id: "msg-1", mailbox: MAILBOX, uid: 1, uidValidity: "10", add: [SEEN], remove: [] },
-          { id: "msg-2", mailbox: "Archive", uid: 5, uidValidity: "123", add: [SEEN], remove: [] },
-        ],
-      } satisfies FrozenFlagsPayload,
-    });
     db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = ? AND path = ?").run(ACCOUNT, MAILBOX);
+    const { deps } = acceptanceDeps(db);
+    const taskId = acceptFlagsTask(deps, { messageIds: ["msg-1", "msg-2"], patch: { seen: true } }).handles[0]!.id;
     client.getMailboxLock.mockImplementation(async (mailbox: string) => {
       client.mailbox = { uidValidity: mailbox === MAILBOX ? 10n : 456n };
       return lock;
     });
 
-    await drain(db, taskId);
+    await drainWithSettlementObligations(db, taskId);
 
     // One delivered, one refused: the totals alone cannot say which.
     expect(taskRow(db, taskId)).toMatchObject({ status: "completed", total: 2, updated: 1, failed: 1 });
@@ -747,6 +733,8 @@ describe("task flags runner: per-item outcomes for recovery", () => {
       ["msg-1", 0],
       ["msg-2", 1],
     ]);
+    expect(flagState(db, "msg-1")).toMatchObject({ flags_json: JSON.stringify([SEEN]), pending_flags_push: 0 });
+    expect(flagState(db, "msg-2")).toMatchObject({ flags_json: "[]", pending_flags_push: 0 });
 
     const details = taskRecoveryDetails(db, MASTER_KEY, taskId)!;
     const byId = new Map(details.items.map((item) => [item.id, item]));
@@ -808,7 +796,7 @@ describe("task flags runner: per-item outcomes for recovery", () => {
       db,
       masterKey: MASTER_KEY,
       registry,
-      hooks: createTaskHooks({ db }),
+      hooks: createTaskHooks({ db, masterKey: MASTER_KEY }),
       dueTickMs: 60_000,
       retryBaseMs: 1,
       retryMaxMs: 1,

@@ -8,6 +8,7 @@ import ThemedSelect from "./ThemedSelect";
 import { FormNotice, type Notice } from "./FormNotice";
 import { useDialogFocus } from "./hooks/useDialogFocus";
 import { useDismissTransition } from "./hooks/useDismissTransition";
+import { SettingsFieldHelp } from "./settings/SettingsUIComponents";
 import type {
   Account,
   FilterRule,
@@ -220,14 +221,7 @@ export default function FilterRulesSection({
           <div>
             <span id="filter-rules-settings">
               {t("settings.filterRules.title")}
-              <span
-                className="field-help-icon"
-                data-tooltip={t("settings.filterRules.description")}
-                aria-label={t("settings.filterRules.description")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("settings.filterRules.description")} />
             </span>
           </div>
         </div>
@@ -562,14 +556,7 @@ export default function FilterRulesSection({
           <div>
             <span id="filter-rules-settings">
               {t("settings.filterRules.title")}
-              <span
-                className="field-help-icon"
-                data-tooltip={t("settings.filterRules.description")}
-                aria-label={t("settings.filterRules.description")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("settings.filterRules.description")} />
             </span>
           </div>
         </div>
@@ -587,6 +574,20 @@ export default function FilterRulesSection({
           </div>
         ) : (
           <>
+            <div className="settings-inline-actions">
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={Boolean(busyRuleId)}
+                onClick={() => {
+                  setArmedDeleteId(null);
+                  setModalNotice(null);
+                  setDraft(emptyDraft());
+                }}
+              >
+                <Plus size={15} />{t("settings.filterRules.addRule")}
+              </button>
+            </div>
             {rules.length === 0 ? (
               <p className="settings-empty">{t("settings.filterRules.empty")}</p>
             ) : (
@@ -652,20 +653,6 @@ export default function FilterRulesSection({
             </div>
           )}
 
-          <div className="settings-inline-actions">
-            <button
-              className="secondary-button"
-              type="button"
-              disabled={Boolean(busyRuleId)}
-              onClick={() => {
-                setArmedDeleteId(null);
-                setModalNotice(null);
-                setDraft(emptyDraft());
-              }}
-            >
-              <Plus size={15} />{t("settings.filterRules.addRule")}
-            </button>
-          </div>
         </>
       )}
     </section>

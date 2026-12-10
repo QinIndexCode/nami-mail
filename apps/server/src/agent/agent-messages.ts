@@ -484,6 +484,10 @@ export const agentMessageCatalog = {
     "zh-CN": "模型配置在连接检查期间已更新，请重新检查。",
     "en-US": "Model configuration was updated during the connection check; please re-check.",
   },
+  "error.provider_interactive_chat_only": {
+    "zh-CN": "此模型仅支持手动聊天。请切换到聊天模式。",
+    "en-US": "This model is available for manual chat. Switch to Chat mode to use it.",
+  },
   "error.config_not_found": {
     "zh-CN": "模型配置不存在。",
     "en-US": "Model configuration does not exist.",

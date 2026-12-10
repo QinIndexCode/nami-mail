@@ -6,18 +6,18 @@ import type {
 } from "./agentTypes";
 
 type RequestFn = <T>(path: string, init?: RequestInit) => Promise<T>;
+export type ChatGptPlanModel = { slug: string; displayName: string };
 
 /**
  * ChatGPT plan account endpoints live here so `api.ts` stays inside its
  * file-size ratchet. The factory takes `request` explicitly: the module does not
  * import back from `api.ts`, so the request layer remains acyclic.
- *
- * The settings surface is hidden until these credentials are wired into the
- * provider layer; see the PR #262 review for the enforcement boundary.
  */
 export function createChatGptPlanApi(request: RequestFn) {
   return {
     chatGptPlanCredentials: () => request<ChatGptPlanCredentialList>("/api/agent/chatgpt-plan/credentials"),
+    chatGptPlanModels: (credentialId: string) =>
+      request<{ ok: true; items: ChatGptPlanModel[] }>(`/api/agent/chatgpt-plan/credentials/${encodeURIComponent(credentialId)}/models`),
     startChatGptPlanConnect: (credentialId?: string) =>
       request<ChatGptPlanConnectStart>("/api/agent/chatgpt-plan/connect/start", {
         method: "POST",

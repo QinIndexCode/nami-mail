@@ -318,6 +318,103 @@ describe("selected message translation route", () => {
     expect(row.translation_configuration).toBeNull();
   });
 
+  it("saves built-in provider order and uses it immediately and after restarting", async () => {
+    await app.close();
+    const context = {
+      db,
+      masterKey: Buffer.alloc(32, 9),
+      outboundAttachmentDirectory: outboundDirectory,
+    };
+    const builtinFetch = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      responseData: { translatedText: "Translated with MyMemory." },
+    }));
+    vi.stubGlobal("fetch", builtinFetch);
+    try {
+      app = await buildApp(context);
+      const url = "/api/translation/configuration";
+      const order = { primary: "mymemory", backup: "google" };
+      const saved = await app.inject({ method: "PUT", url, payload: order });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json()).toMatchObject({ ok: true, ...order, enabled: false, endpoint: "", source: "none" });
+      expect((await app.inject("/api/translation/status")).json()).toEqual({ enabled: true, mode: "builtin" });
+
+      const translate = () => app.inject({
+        method: "POST",
+        url: "/api/messages/message-translation/translate",
+        payload: { targetLocale: "zh-CN" },
+      });
+      expect((await translate()).json()).toMatchObject({ ok: true, translatedText: "Translated with MyMemory." });
+      expect(String(builtinFetch.mock.calls[0]?.[0])).toContain("api.mymemory.translated.net");
+      expect(builtinFetch).toHaveBeenCalledTimes(1);
+
+      await app.close();
+      app = await buildApp(context);
+      expect((await app.inject(url)).json()).toMatchObject({ ok: true, ...order, source: "none" });
+      expect((await translate()).json()).toMatchObject({ ok: true, translatedText: "Translated with MyMemory." });
+      expect(String(builtinFetch.mock.calls[1]?.[0])).toContain("api.mymemory.translated.net");
+      expect(builtinFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses the saved API key when a preference-only patch selects a configured custom provider", async () => {
+    await app.close();
+    const context = {
+      db,
+      masterKey: Buffer.alloc(32, 9),
+      outboundAttachmentDirectory: outboundDirectory,
+    };
+    const customFetch = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+      translatedText: "Translated with the custom service.",
+    }));
+    vi.stubGlobal("fetch", customFetch);
+    try {
+      app = await buildApp(context);
+      const url = "/api/translation/configuration";
+      const endpoint = "https://translate.example.test/translate";
+      const apiKey = `reader-secret-${randomBytes(12).toString("hex")}`;
+      expect((await app.inject({ method: "PUT", url, payload: { endpoint, apiKey } })).statusCode).toBe(200);
+      const saved = await app.inject({ method: "PUT", url, payload: { primary: "custom", backup: "mymemory" } });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json()).toMatchObject({ endpoint, source: "local", apiKeyConfigured: true, primary: "custom" });
+      expect(saved.body).not.toContain(apiKey);
+
+      await app.close();
+      app = await buildApp(context);
+      const translated = await app.inject({
+        method: "POST",
+        url: "/api/messages/message-translation/translate",
+        payload: { targetLocale: "zh-CN" },
+      });
+      expect(translated.json()).toMatchObject({ ok: true, translatedText: "Translated with the custom service." });
+      expect(customFetch).toHaveBeenCalledTimes(1);
+      expect(String(customFetch.mock.calls[0]?.[0])).toBe(endpoint);
+      expect(JSON.parse(String(customFetch.mock.calls[0]?.[1]?.body))).toMatchObject({ api_key: apiKey });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects duplicate and unavailable provider choices without changing the saved order", async () => {
+    await app.close();
+    app = await buildApp({ db, masterKey: Buffer.alloc(32, 9), outboundAttachmentDirectory: outboundDirectory });
+    const url = "/api/translation/configuration";
+    const order = { primary: "mymemory", backup: "google" };
+    expect((await app.inject({ method: "PUT", url, payload: order })).statusCode).toBe(200);
+    for (const payload of [
+      { primary: "mymemory", backup: "mymemory" },
+      { primary: "google" },
+      { primary: "custom", backup: "mymemory" },
+      { primary: "mymemory", backup: "custom" },
+    ]) {
+      const rejected = await app.inject({ method: "PUT", url, payload });
+      expect(rejected.statusCode).toBe(400);
+      expect(rejected.json()).toMatchObject({ ok: false, code: "translation_configuration_invalid" });
+    }
+    expect((await app.inject(url)).json()).toMatchObject(order);
+  });
+
   it("returns a classified transport failure without exposing the selected mail body", async () => {
     const fetchError = Object.assign(new TypeError("fetch failed"), {
       cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),

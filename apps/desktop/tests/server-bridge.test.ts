@@ -21,6 +21,8 @@ const testSettings: ServerBridgeSettings = {
   closeBehavior: "ask",
   launchAtStartup: false,
   globalShortcutEnabled: false,
+  agentCliAccessLevel: "full-access",
+  agentMcpAccessLevel: "send-confirmed",
 };
 
 function startParams(): ServerStartParams {

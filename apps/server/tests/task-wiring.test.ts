@@ -59,7 +59,7 @@ import { writePendingSentRow } from "../src/pending-sent.js";
 import { acceptFlagsTask } from "../src/tasks/kinds/flags.js";
 import { createTaskRegistry } from "../src/tasks/registry.js";
 import { startTaskScheduler } from "../src/tasks/scheduler.js";
-import { openTaskPayload, recordTask, reportTaskProgress, taskItems, taskRow } from "../src/tasks/store.js";
+import { openTaskPayload, recordTask, reportTaskProgress, settleTask, taskItems, taskRow } from "../src/tasks/store.js";
 import type { TaskHooks, TaskRow, TaskScheduler, TaskSpec } from "../src/tasks/types.js";
 import { createTaskExecution, createTaskHooks, registerTaskRunners } from "../src/tasks/wiring.js";
 
@@ -226,11 +226,12 @@ function recordUndoTask(db: DatabaseHandle, ids: readonly string[]): string {
 // ---------------------------------------------------------------------------
 
 /** The hooks as production builds them, with one clock. */
-const hooksOf = (db: DatabaseHandle) => createTaskHooks({ db, now: () => FIXED_NOW });
+const hooksOf = (db: DatabaseHandle) => createTaskHooks({ db, masterKey: MASTER_KEY, now: () => FIXED_NOW });
 
 /** One settlement, called the way the scheduler calls it: the row with its
  * terminal status already set, and the payload already decrypted. */
 function settle(db: DatabaseHandle, taskId: string, status: "completed" | "failed" | "cancelled"): void {
+  settleTask(db, taskId, status, null, FIXED_NOW);
   const task = taskRow(db, taskId) as TaskRow;
   hooksOf(db).onTaskSettled!({ ...task, status }, openTaskPayload(MASTER_KEY, task));
 }
@@ -364,7 +365,7 @@ describe("task wiring: the flags settlement", () => {
     expect(folderUnseen(db)).toBe(3);
   });
 
-  it("leaves a target a newer push still holds", () => {
+  it("reverts only the refused flag while leaving an unrelated newer target pending", () => {
     const world = fixture(3);
     db = world.db;
     const first = acceptFlags(db, ["msg-1"]);
@@ -378,13 +379,27 @@ describe("task wiring: the flags settlement", () => {
 
     settle(db, first, "failed");
 
-    // The newer push supersedes this one, so both its target and its marker stay:
-    // clearing the marker would let `flags_json` be read as the server's state
-    // while the second push is still in flight (`CONFIRMED_FLAGS_SQL`,
-    // `message-flag-indexes.ts:62`), and restoring this one's baseline would
-    // overwrite a decision the user has since made.
-    expect(flagState(db, "msg-1")).toEqual(held);
+    expect(flagState(db, "msg-1")).toEqual({
+      flags_json: JSON.stringify(["\\Flagged"]), pending_flags_push: 1, pending_flags_base_json: "[]",
+    });
     expect(second).not.toBe(first);
+    settle(db, second, "completed");
+    expect(flagState(db, "msg-1")).toMatchObject({ flags_json: JSON.stringify(["\\Flagged"]), pending_flags_push: 0 });
+  });
+
+  it("does not undo a delivered read status when a later star update fails", () => {
+    db = fixture(1).db;
+    const read = acceptFlags(db, ["msg-1"]);
+    const star = acceptFlags(db, ["msg-1"], { flagged: true });
+
+    settle(db, read, "completed");
+    expect(flagState(db, "msg-1")).toEqual({
+      flags_json: JSON.stringify([SEEN, "\\Flagged"]), pending_flags_push: 1, pending_flags_base_json: JSON.stringify([SEEN]),
+    });
+    settle(db, star, "failed");
+    expect(flagState(db, "msg-1")).toEqual({
+      flags_json: JSON.stringify([SEEN]), pending_flags_push: 0, pending_flags_base_json: null,
+    });
   });
 
   it("leaves a target whose baseline is missing, and drops the marker", () => {
@@ -656,7 +671,7 @@ describe("task wiring: a real scheduler", () => {
     const bus = new ServerEventBus();
     const events: ServerEvent[] = [];
     bus.subscribe((event) => events.push(event));
-    const hooks = createTaskHooks({ db, serverEvents: bus });
+    const hooks = createTaskHooks({ db, masterKey: MASTER_KEY, serverEvents: bus });
 
     reportTaskProgress(db, taskId, { updated: 1 }, FIXED_NOW);
     hooks.onTaskProgress!(taskRow(db, taskId) as TaskRow);

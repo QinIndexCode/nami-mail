@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isLoopbackHostname } from "../endpoint-guard.js";
 import {
   agentProviderKindRoles,
+  createAgentError,
   isAgentProviderKind,
   modelInputModalitiesSchema,
   providerHealthSchema,
@@ -22,6 +23,8 @@ import { OpenAiResponsesProvider } from "./openai-responses-provider.js";
 import { SystemOneProvider } from "./system-one-provider.js";
 import { AgentServiceError, now, requiredText } from "./agent-shared.js";
 import { resolveContextBudget } from "./context-budget.js";
+import { SiwcInferenceError, SiwcInferenceProvider } from "./siwc/inference.js";
+import { SIWC_DYNAMIC_CLIENT_ID, SIWC_RESOURCE, type ChatGptPlanOAuthService } from "./siwc/oauth.js";
 
 export const providerConfigurationVersion = 1;
 const defaultProviderRecordId = "agent-provider-default";
@@ -58,14 +61,16 @@ export type AgentProviderInput = {
   kind: AgentProviderKind;
   endpoint: string;
   model: string;
+  credentialId?: string;
   embeddingModel?: string;
   apiKey?: string;
   clearApiKey?: boolean;
   timeoutMs: number;
   allowCloudMailContent: boolean;
   makeDefault?: boolean;
-  contextWindowTokens?: number;
-  maxOutputTokens?: number;
+  /** Omission retains the override on update. Null restores the default. */
+  contextWindowTokens?: number | null;
+  maxOutputTokens?: number | null;
   modalities?: ModelInputModalities;
 };
 
@@ -94,6 +99,7 @@ export type ProviderConfiguration = {
   kind: string;
   endpoint: string;
   model: string;
+  credentialId?: string;
   embeddingModel?: string;
   apiKey?: string;
   timeoutMs: number;
@@ -154,14 +160,15 @@ function validateMaxOutput(value: number): number {
   return value;
 }
 
-export function providerSummary(configuration: ProviderConfiguration): AgentProviderSummary {
+export function providerSummary(configuration: ProviderConfiguration, credentialAvailable = Boolean(configuration.credentialId)): AgentProviderSummary {
   const cloud = normalizeEndpoint(configuration.endpoint).cloud;
-  const apiKeyConfigured = Boolean(configuration.apiKey);
+  const plan = configuration.kind === "chatgpt-plan";
+  const apiKeyConfigured = !plan && Boolean(configuration.apiKey);
   const supported = providerKindSupported(configuration.kind);
   // A kind this build cannot speak to is never "configured": every call site
   // gates on this flag, and a silent chat request to a decision endpoint is
   // exactly the failure this prevents.
-  const configured = supported && Boolean(configuration.model && configuration.endpoint && (!cloud || apiKeyConfigured));
+  const configured = supported && Boolean(configuration.model && configuration.endpoint && (plan ? credentialAvailable : !cloud || apiKeyConfigured));
   const modalities = configuration.modalities ?? defaultModalities;
   return {
     id: configuration.id,
@@ -171,6 +178,7 @@ export function providerSummary(configuration: ProviderConfiguration): AgentProv
     supported,
     endpoint: configuration.endpoint,
     model: configuration.model,
+    ...(plan && configuration.credentialId ? { credentialId: configuration.credentialId } : {}),
     ...(configuration.embeddingModel ? { embeddingModel: configuration.embeddingModel } : {}),
     timeoutMs: configuration.timeoutMs,
     apiKeyConfigured,
@@ -225,6 +233,9 @@ function parseProviderConfigurationV1(value: unknown, id: string): ProviderConfi
     || typeof input.label !== "string"
     || typeof input.endpoint !== "string"
     || typeof input.model !== "string"
+    || (input.kind === "chatgpt-plan" && (
+      typeof input.credentialId !== "string" || input.endpoint !== SIWC_RESOURCE || input.apiKey !== undefined
+    ))
     || (input.embeddingModel !== undefined && typeof input.embeddingModel !== "string")
     || typeof input.timeoutMs !== "number"
     || typeof input.allowCloudMailContent !== "boolean"
@@ -238,7 +249,7 @@ function parseProviderConfigurationV1(value: unknown, id: string): ProviderConfi
   const modalitiesResult = input.modalities !== undefined ? modelInputModalitiesSchema.safeParse(input.modalities) : undefined;
   if (modalitiesResult && !modalitiesResult.success) throw new AgentServiceError("INTERNAL", "模型配置格式无效。", 500);
   const modalities = modalitiesResult ? modalitiesResult.data : { ...defaultModalities };
-  const endpoint = normalizeEndpoint(input.endpoint).endpoint;
+  const endpoint = input.kind === "chatgpt-plan" ? SIWC_RESOURCE : normalizeEndpoint(input.endpoint).endpoint;
   return {
     version: providerConfigurationVersion,
     id,
@@ -246,6 +257,7 @@ function parseProviderConfigurationV1(value: unknown, id: string): ProviderConfi
     kind: input.kind.trim(),
     endpoint,
     model: requiredText(input.model, "模型标识", 256),
+    ...(input.kind === "chatgpt-plan" ? { credentialId: requiredText(input.credentialId ?? "", "ChatGPT 账户", 128) } : {}),
     ...(input.embeddingModel?.trim() ? { embeddingModel: input.embeddingModel.trim() } : {}),
     ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
     timeoutMs: validateTimeout(input.timeoutMs),
@@ -272,7 +284,11 @@ function validateTimeout(value: number): number {
 }
 
 class AgentProviderStore {
-  constructor(private readonly db: DatabaseHandle, private readonly masterKey: Buffer) {}
+  constructor(
+    private readonly db: DatabaseHandle,
+    private readonly masterKey: Buffer,
+    private readonly summarize: (configuration: ProviderConfiguration) => AgentProviderSummary,
+  ) {}
 
   private decrypt(id: string, encrypted: string): unknown {
     return JSON.parse(decryptRootAgentRecord(this.masterKey, "agent-provider-config", providerConfigRecordId(id), encrypted)) as unknown;
@@ -375,62 +391,53 @@ class AgentProviderStore {
     for (const row of rows) {
       const inspected = this.inspectRow(row);
       if (inspected.status === "ready") {
-        items.push(providerSummary(inspected.configuration));
+        items.push(this.summarize(inspected.configuration));
       } else {
         quarantined.push({ id: row.provider_id, reason: inspected.reason, version: inspected.version });
       }
     }
-    const configuredIds = new Set(items.map((item) => item.id));
     const storedDefaultId = this.defaultConfiguration().defaultProviderId;
-    // Report a default only when it still exists *and* can serve chat; a stored
-    // pointer at a decision-only provider would otherwise be handed to every
-    // text call site as if it were usable.
-    const defaultChatCapable = storedDefaultId !== null
-      && items.some((item) => item.id === storedDefaultId && item.roles.includes("chat"));
-    if (storedDefaultId !== null && !defaultChatCapable) {
-      // Heal the stale pointer instead of only hiding it: the pointer is what
-      // `save()` consults for the auto-claim, so a hidden-but-alive pointer at
-      // a decision-only row would keep the default slot vacant forever. The
-      // write is idempotent and runs once — afterwards the pointer is null.
+    const defaultProvider = items.find((item) => item.id === storedDefaultId);
+    const defaultChatCapable = defaultProvider?.roles.includes("chat");
+    const unavailableToThisBuild = defaultProvider?.supported === false
+      || quarantined.some((item) => item.id === storedDefaultId);
+    if (storedDefaultId !== null && !defaultChatCapable && !unavailableToThisBuild) {
+      // A missing or decision-only model should not prevent the next chat
+      // provider from becoming the default. A record this build can't use
+      // can still hold the user's choice for a newer build.
       this.setDefault(null);
     }
-    const defaultProviderId = defaultChatCapable ? storedDefaultId : null;
-    return { items, defaultProviderId: defaultProviderId && configuredIds.has(defaultProviderId) ? defaultProviderId : null, quarantined };
+    return { items, defaultProviderId: defaultChatCapable ? storedDefaultId : null, quarantined };
   }
 
   save(input: AgentProviderInput, id = `provider-${randomUUID()}`): AgentProviderSummary {
     const existing = this.get(id);
     const endpoint = normalizeEndpoint(input.endpoint);
     const apiKey = input.apiKey?.trim();
+    const plan = input.kind === "chatgpt-plan";
+    const contextWindowTokens = input.contextWindowTokens === undefined ? existing?.contextWindowTokens : input.contextWindowTokens ?? undefined;
+    const maxOutputTokens = input.maxOutputTokens === undefined ? existing?.maxOutputTokens : input.maxOutputTokens ?? undefined;
     const configuration: ProviderConfiguration = {
       version: providerConfigurationVersion,
       id,
       label: requiredText(input.label, "模型名称", 128),
       kind: input.kind,
-      endpoint: endpoint.endpoint,
+      endpoint: plan ? SIWC_RESOURCE : endpoint.endpoint,
       model: requiredText(input.model, "模型标识", 256),
-      ...(input.embeddingModel?.trim()
+      ...(plan ? { credentialId: requiredText(input.credentialId ?? "", "ChatGPT 账户", 128) } : input.embeddingModel?.trim()
         ? { embeddingModel: input.embeddingModel.trim() }
         : input.clearApiKey
           ? {}
           : existing?.embeddingModel
             ? { embeddingModel: existing.embeddingModel }
             : {}),
-      ...(apiKey ? { apiKey } : input.clearApiKey ? {} : existing?.apiKey ? { apiKey: existing.apiKey } : {}),
+      ...(!plan && (apiKey ? { apiKey } : input.clearApiKey ? {} : existing?.apiKey ? { apiKey: existing.apiKey } : {})),
       timeoutMs: validateTimeout(input.timeoutMs),
       allowCloudMailContent: endpoint.cloud && input.kind !== "ollama" && input.allowCloudMailContent,
-      streaming: providerRolesForKind(input.kind).includes("chat"),
-      modalities: input.modalities ?? existing?.modalities ?? { ...defaultModalities },
-      ...(input.contextWindowTokens !== undefined
-        ? { contextWindowTokens: validateContextWindow(input.contextWindowTokens) }
-        : existing?.contextWindowTokens !== undefined
-          ? { contextWindowTokens: existing.contextWindowTokens }
-          : {}),
-      ...(input.maxOutputTokens !== undefined
-        ? { maxOutputTokens: validateMaxOutput(input.maxOutputTokens) }
-        : existing?.maxOutputTokens !== undefined
-          ? { maxOutputTokens: existing.maxOutputTokens }
-          : {}),
+      streaming: plan || providerRolesForKind(input.kind).includes("chat"),
+      modalities: plan ? { ...defaultModalities } : input.modalities ?? existing?.modalities ?? { ...defaultModalities },
+      ...(contextWindowTokens !== undefined ? { contextWindowTokens: validateContextWindow(contextWindowTokens) } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens: validateMaxOutput(maxOutputTokens) } : {}),
     };
     const timestamp = now();
     // The default model is what every chat-shaped call site falls back to
@@ -453,7 +460,7 @@ class AgentProviderStore {
       if (input.makeDefault || (!currentDefault && chatCapable)) this.setDefault(id);
       else if (currentDefault === id && !chatCapable) this.setDefault(null);
     })();
-    return providerSummary(configuration);
+    return this.summarize(configuration);
   }
 
   saveHealth(id: string, expectedConnectionFingerprint: string, health: ProviderHealth): AgentProviderSummary {
@@ -470,7 +477,7 @@ class AgentProviderStore {
       WHERE provider_id = ? AND provider_id <> ?
     `).run(this.encrypt(id, configuration), timestamp, id, defaultProviderRecordId).changes;
     if (!changed) throw new AgentServiceError("NOT_FOUND", "模型配置不存在。", 404);
-    return providerSummary(configuration);
+    return this.summarize(configuration);
   }
 
   remove(id: string): boolean {
@@ -493,8 +500,17 @@ class AgentProviderStore {
 export class AgentProviderService {
   private readonly store: AgentProviderStore;
 
-  constructor(db: DatabaseHandle, masterKey: Buffer) {
-    this.store = new AgentProviderStore(db, masterKey);
+  constructor(
+    db: DatabaseHandle,
+    masterKey: Buffer,
+    private readonly siwc?: { oauth: ChatGptPlanOAuthService; fetchImpl?: typeof globalThis.fetch },
+  ) {
+    this.store = new AgentProviderStore(db, masterKey, (configuration) => this.summary(configuration));
+  }
+
+  summary(configuration: ProviderConfiguration): AgentProviderSummary {
+    if (configuration.kind !== "chatgpt-plan") return providerSummary(configuration);
+    return providerSummary(configuration, this.hasUsablePlanCredential(configuration.credentialId));
   }
 
   list(): AgentProviderList {
@@ -506,12 +522,30 @@ export class AgentProviderService {
   }
 
   save(input: AgentProviderInput, id = `provider-${randomUUID()}`): AgentProviderSummary {
+    this.validatePlanBinding(input);
     return this.store.save(input, id);
   }
 
   update(id: string, input: AgentProviderInput): AgentProviderSummary {
     if (!this.store.get(id)) throw new AgentServiceError("NOT_FOUND", "模型配置不存在。", 404);
-    return this.store.save(input, id);
+    return this.save(input, id);
+  }
+
+  private validatePlanBinding(input: AgentProviderInput): void {
+    if (input.kind !== "chatgpt-plan") return;
+    if (input.endpoint !== SIWC_RESOURCE || input.apiKey !== undefined || input.clearApiKey !== undefined || input.embeddingModel !== undefined) {
+      throw new AgentServiceError("INVALID_ARGUMENT", "ChatGPT 方案使用已连接账户与固定服务地址。", 400);
+    }
+    if (!this.hasUsablePlanCredential(input.credentialId)) {
+      throw new AgentServiceError("NOT_FOUND", "ChatGPT 账户不存在或需要重新连接。", 404);
+    }
+  }
+
+  private hasUsablePlanCredential(id: string | undefined): boolean {
+    if (!id) return false;
+    const credential = this.siwc?.oauth.list().find((item) => item.id === id);
+    return !!credential && credential.clientId !== SIWC_DYNAMIC_CLIENT_ID
+      && (credential.status === "ready" || credential.status === "expiring");
   }
 
   async check(id: string, signal?: AbortSignal): Promise<AgentProviderSummary> {
@@ -526,14 +560,17 @@ export class AgentProviderService {
     if (!adapter) {
       throw new AgentServiceError("NOT_SUPPORTED", "当前版本不支持该模型接入类型。", 422, false);
     }
-    if (!providerSummary(configuration).configured) {
-      throw new AgentServiceError("PROVIDER_AUTH_FAILED", "模型配置尚未完成。请检查地址、模型名称和 API Key。", 422, false);
+    if (!this.summary(configuration).configured) {
+      const message = configuration.kind === "chatgpt-plan"
+        ? "ChatGPT 账户不可用。请重新连接该账户。"
+        : "模型配置尚未完成。请检查地址、模型名称和 API Key。";
+      throw new AgentServiceError("PROVIDER_AUTH_FAILED", message, 422, false);
     }
     const fingerprint = providerConnectionFingerprint(configuration);
     // A connection probe only needs to confirm the service answers; cap the
     // wait like the MCP check does so a dead endpoint reports back quickly
     // instead of riding out the configured (up to 2 min) request timeout.
-    const health = await adapter.healthCheck({ signal, timeoutMs: Math.min(configuration.timeoutMs, 15_000) });
+    const health = await adapter.healthCheck({ signal, timeoutMs: Math.min(configuration.timeoutMs, 15_000), mode: "interactive" });
     if (signal?.aborted) throw new AgentServiceError("CANCELLED", "模型连接检查已取消。", 499, true);
     return this.store.saveHealth(configuration.id, fingerprint, health);
   }
@@ -584,6 +621,27 @@ export class AgentProviderService {
   }
 
   adapterFor(configuration: ProviderConfiguration): LlmProvider | undefined {
+    if (configuration.kind === "chatgpt-plan") {
+      const { credentialId } = configuration;
+      const siwc = this.siwc;
+      if (!credentialId || !siwc) return undefined;
+      return new SiwcInferenceProvider({
+        id: configuration.id,
+        timeoutMs: configuration.timeoutMs,
+        contextWindow: configuration.contextWindowTokens,
+        fetchImpl: siwc.fetchImpl,
+        getAccessToken: (_signal, mode) => {
+          if (mode !== "interactive") {
+            throw new SiwcInferenceError(createAgentError({
+              code: "PERMISSION_DENIED",
+              message: "This ChatGPT plan model is available for manual chat only.",
+              retryable: false,
+            }), 403);
+          }
+          return siwc.oauth.accessTokenForRequest(credentialId, mode);
+        },
+      });
+    }
     const options = {
       id: configuration.id,
       endpoint: configuration.endpoint,

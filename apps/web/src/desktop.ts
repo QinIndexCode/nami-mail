@@ -1,3 +1,4 @@
+import { externalPairingPromptSchema, type ExternalPairingPrompt } from "@nami/agent-contracts";
 import { translate, type Translate } from "./i18n";
 
 export type DesktopMailNotice = {
@@ -355,6 +356,9 @@ export type DesktopBridge = {
   /** Desktop only: enables/disables the global window-focus shortcut. */
   setGlobalShortcutEnabled?: (enabled: boolean) => void;
   onAgentConfirmationResult?: (listener: (result: DesktopAgentConfirmationResult) => void) => () => void;
+  getExternalPairingPrompt?: () => Promise<ExternalPairingPrompt | null | undefined>;
+  onExternalPairingPrompt?: (listener: (prompt: ExternalPairingPrompt | null) => void) => () => void;
+  onExternalPairingsChanged?: (listener: () => void) => () => void;
   getUpdateStatus: () => Promise<DesktopUpdateSnapshot | undefined>;
   checkForUpdates: () => Promise<DesktopUpdateSnapshot | undefined>;
   downloadUpdate: () => Promise<DesktopUpdateSnapshot | undefined>;
@@ -378,8 +382,10 @@ export type DesktopBridge = {
   onMaximizedChange?: (listener: (maximized: boolean) => void) => () => void;
 };
 
-type RawDesktopBridge = Omit<DesktopBridge, "onAgentConfirmationResult" | "onAutoReply"> & {
+type RawDesktopBridge = Omit<DesktopBridge, "onAgentConfirmationResult" | "getExternalPairingPrompt" | "onExternalPairingPrompt" | "onAutoReply"> & {
   onAgentConfirmationResult?: (listener: (result: unknown) => void) => () => void;
+  getExternalPairingPrompt?: () => Promise<unknown>;
+  onExternalPairingPrompt?: (listener: (prompt: unknown) => void) => () => void;
   onAutoReply?: (listener: (event: unknown) => void) => () => void;
 };
 
@@ -398,6 +404,19 @@ export function desktopBridge(): DesktopBridge | undefined {
       ? (listener) => bridge.onAgentConfirmationResult!((value) => {
         const result = normalizeDesktopAgentConfirmationResult(value);
         if (result) listener(result);
+      })
+      : undefined,
+    getExternalPairingPrompt: bridge.getExternalPairingPrompt
+      ? () => bridge.getExternalPairingPrompt!().then((value) => value === null ? null : externalPairingPromptSchema.safeParse(value).data)
+      : undefined,
+    onExternalPairingPrompt: bridge.onExternalPairingPrompt
+      ? (listener) => bridge.onExternalPairingPrompt!((value) => {
+        if (value === null) {
+          listener(null);
+        } else {
+          const parsed = externalPairingPromptSchema.safeParse(value);
+          if (parsed.success) listener(parsed.data);
+        }
       })
       : undefined,
     onAutoReply: bridge.onAutoReply

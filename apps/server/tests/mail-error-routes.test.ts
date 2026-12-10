@@ -134,29 +134,17 @@ describe("mail transport error API responses", () => {
     expect(accepted.body).not.toContain("ECONNREFUSED");
     expect(acceptedBody.taskId).toBeTruthy();
 
-    // The exit: `connection_refused` is on the known pre-acceptance list, so
-    // nothing was transferred and the correct attitude is a retry rather than a
-    // verdict the user has to act on. The classification lands on the ledger and
-    // the retry ladder belongs to the scheduler (pinned by its own test); what
-    // this route no longer does is put either on the wire.
-    //
-    // The retryable arm writes two renderable places, so both are checked. The
-    // ledger's message is not a column -- it lives encrypted in the details
-    // envelope and is only legible through the API -- so the ledger is read back
-    // the way a user would (`GET /api/submissions/:id`), while the task row's
-    // `error_message` is a genuine column the release-for-retry writes and
-    // `taskProgress` shows. On both, the code has to survive while the text is
-    // replaced: neither half alone would catch a regression, because a raw
-    // message still carries the code and a dropped code still has safe text.
+    // An automatic retry keeps the submission queued and records safe diagnostics
+    // on the task. Only an exhausted retry ladder makes a manual retry available.
     await vi.waitFor(() => {
       const ledger = db.prepare("SELECT status, error_code FROM outbound_submissions WHERE id = ?").get(acceptedBody.submission.id);
-      expect(ledger).toMatchObject({ status: "failed", error_code: "connection_refused" });
+      expect(ledger).toMatchObject({ status: "pending", error_code: null });
 
       // The task row is written a moment later, when the retryable throw has
       // reached the scheduler and it releases the row for another attempt.
-      const task = db.prepare("SELECT error_code, error_message FROM tasks WHERE id = ?").get(acceptedBody.taskId) as
-        | { error_code: string | null; error_message: string | null } | undefined;
-      expect(task?.error_code).toBe("connection_refused");
+      const task = db.prepare("SELECT status, error_code, error_message FROM tasks WHERE id = ?").get(acceptedBody.taskId) as
+        | { status: string; error_code: string | null; error_message: string | null } | undefined;
+      expect(task).toMatchObject({ status: "pending", error_code: "connection_refused" });
       // The empty string satisfies both `not.toContain` claims below, so the
       // non-emptiness has to be asserted: without this line a build that recorded
       // no message at all would pass the pair that exists to catch a leak.
@@ -170,10 +158,19 @@ describe("mail transport error API responses", () => {
       // machine is, and a timeout here is a false red.
     }, { timeout: 10_000 });
 
-    const lookup = await app.inject({ method: "GET", url: `/api/submissions/${acceptedBody.submission.id}` });
+    const url = `/api/submissions/${acceptedBody.submission.id}`;
+    const queued = await app.inject({ method: "GET", url });
+    expect(queued.json()).toMatchObject({ submission: { deliveryStatus: "pending", errorCode: null, errorMessage: null } });
+    db.prepare("UPDATE tasks SET max_attempts = attempt_count + 1 WHERE id = ?").run(acceptedBody.taskId);
+    await vi.waitFor(() => {
+      const task = db.prepare("SELECT status, error_code FROM tasks WHERE id = ?").get(acceptedBody.taskId);
+      expect(task).toMatchObject({ status: "failed", error_code: "connection_refused" });
+    }, { timeout: 10_000 });
+
+    const lookup = await app.inject({ method: "GET", url });
     expect(lookup.statusCode).toBe(200);
-    const reported = (lookup.json() as { submission: { errorCode: string | null; errorMessage: string | null } }).submission;
-    expect(reported.errorCode).toBe("connection_refused");
+    const reported = lookup.json().submission;
+    expect(reported).toMatchObject({ deliveryStatus: "failed", errorCode: "connection_refused" });
     expect(reported.errorMessage).toBeTruthy();
     expect(lookup.body).not.toContain(secret);
     expect(lookup.body).not.toContain("ECONNREFUSED");

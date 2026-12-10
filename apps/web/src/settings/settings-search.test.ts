@@ -1,188 +1,146 @@
 import { describe, expect, it } from "vitest";
+import { availableLocales, hasTranslation, translate } from "../i18n";
+import { SETTINGS_CATEGORY_IDS, settingsCategoryLabelKeys } from "./settings-categories";
 import { searchSettings, SETTINGS_SEARCH_INDEX } from "./settings-search";
 
-const mockT = (key: string) => {
-  const map: Record<string, string> = {
-    "language.title": "界面语言",
-    "language.label": "界面语言",
-    "settings.appearance.title": "外观",
-    "settings.theme.groupLabel": "主题",
-    "settings.density.title": "列表密度",
-    "settings.background.title": "背景",
-    "settings.avatars.gravatar.label": "发件人头像（Gravatar）",
-    "settings.notifications.title": "通知",
-    "settings.notifications.desktop.label": "桌面通知",
-    "settings.notifications.sound.label": "提示音",
-    "settings.desktop.title": "桌面",
-    "settings.desktop.startup.label": "开机自启",
-    "settings.desktop.closeBehavior.label": "窗口关闭行为",
-    "settings.desktop.updates.label": "软件更新",
-    "settings.sync.title": "同步",
-    "settings.sync.interval.label": "自动检查频率",
-    "settings.sync.realtime.label": "实时推送",
-    "settings.sync.cache.label": "每文件夹缓存上限",
-    "settings.nav.filters.title": "邮件过滤",
-    "settings.filterRules.title": "过滤规则",
-    "settings.nav.models.title": "语言模型",
-    "settings.nav.mcp.title": "MCP 工具",
-    "agent.launch": "AI 邮件助理",
-    "settings.agent.autoReplyGroup": "自动回复",
-    "settings.agent.memory": "记忆管理",
-    "settings.translation.title": "翻译服务",
-  };
-  return map[key] || key;
-};
+describe("settings search", () => {
+  it("indexes every category and uses real labels from all bundled locales", () => {
+    expect(new Set(SETTINGS_SEARCH_INDEX.map((item) => item.categoryId))).toEqual(new Set(SETTINGS_CATEGORY_IDS));
+    expect(SETTINGS_CATEGORY_IDS).toHaveLength(12);
+    expect(availableLocales.map(({ locale }) => locale)).toEqual(expect.arrayContaining(["en-US", "zh-CN"]));
 
-describe("settings-search", () => {
-  it("covers all categories in the search index", () => {
-    const categoriesInIndex = new Set(SETTINGS_SEARCH_INDEX.map((item) => item.categoryId));
-    expect(categoriesInIndex.size).toBe(12);
-    expect(categoriesInIndex.has("data")).toBe(true);
-    expect(categoriesInIndex.has("language")).toBe(true);
-    expect(categoriesInIndex.has("appearance")).toBe(true);
-    expect(categoriesInIndex.has("notifications")).toBe(true);
-    expect(categoriesInIndex.has("desktop")).toBe(true);
-    expect(categoriesInIndex.has("sync")).toBe(true);
-    expect(categoriesInIndex.has("filters")).toBe(true);
-    expect(categoriesInIndex.has("models")).toBe(true);
-    expect(categoriesInIndex.has("mcp")).toBe(true);
-    expect(categoriesInIndex.has("connections")).toBe(true);
-    expect(categoriesInIndex.has("agent")).toBe(true);
-    expect(categoriesInIndex.has("translation")).toBe(true);
+    for (const { locale } of availableLocales) {
+      for (const categoryId of SETTINGS_CATEGORY_IDS) {
+        const labelKey = settingsCategoryLabelKeys[categoryId];
+        expect(hasTranslation(locale, labelKey), `${locale}: ${labelKey}`).toBe(true);
+        expect(searchSettings(translate(locale, labelKey), locale, true)?.[0]?.categoryId).toBe(categoryId);
+      }
+      for (const item of SETTINGS_SEARCH_INDEX) {
+        expect(hasTranslation(locale, item.titleKey), `${locale}: ${item.titleKey}`).toBe(true);
+        for (const aliasKey of item.aliasKeys ?? []) {
+          expect(hasTranslation(locale, aliasKey), `${locale}: ${aliasKey}`).toBe(true);
+        }
+        const label = translate(locale, item.titleKey);
+        const result = searchSettings(label, locale, true)?.find(({ categoryId }) => categoryId === item.categoryId);
+        expect(result?.matchedItems, `${locale}: ${label}`).toContainEqual({
+          id: item.id,
+          title: label,
+          targetId: item.targetId,
+          tab: item.tab,
+        });
+      }
+    }
   });
 
-  it("returns null on empty or whitespace queries", () => {
-    expect(searchSettings("", mockT, true)).toBeNull();
-    expect(searchSettings("   ", mockT, true)).toBeNull();
+  it.each([
+    ["dark", "appearance", "settings-theme"],
+    ["暗色模式", "appearance", "settings-theme"],
+    ["壁纸", "appearance", "settings-wallpaper"],
+    ["BIMI", "appearance", "settings-sender-avatars"],
+    ["列表密度", "appearance", "list-density"],
+    ["中文", "language", "interface-language"],
+    ["铃声", "notifications", "settings-notification-sound"],
+    ["前台通知", "notifications", "settings-notification-focus"],
+    ["测试通知", "notifications", "settings-notification-test"],
+    ["开机自启", "desktop", "settings-desktop-startup"],
+    ["托盘", "desktop", "settings-desktop-close"],
+    ["最小化到托盘", "desktop", "settings-desktop-close"],
+    ["关闭窗口时隐藏到托盘", "desktop", "settings-desktop-close"],
+    ["hotkey", "desktop", "settings-desktop-shortcut"],
+    ["检查更新", "desktop", "settings-desktop-updates"],
+    ["轮询", "sync", "refresh-interval"],
+    ["缓存", "sync", "sync-message-limit"],
+    ["IMAP IDLE", "sync", "settings-sync-realtime"],
+    ["黑名单", "filters", "filter-rules-settings"],
+    ["邮件翻译", "translation", "translation-settings"],
+    ["DeepL", "translation", "settings-translation-engine"],
+    ["远程图片", "data", "image-policy-default"],
+    ["信任发件人", "data", "data-trusted-senders"],
+    ["加密备份", "data", "data-backup-export"],
+    ["恢复备份", "data", "data-backup-restore"],
+    ["DeepSeek", "models", "models-providers-title"],
+    ["SIWC", "models", "models-chatgpt-plan-title"],
+    ["ChatGPT订阅", "models", "models-chatgpt-plan-title"],
+    ["Sign in with ChatGPT", "models", "models-chatgpt-plan-title"],
+    ["连接 ChatGPT 账户", "models", "models-chatgpt-plan-title"],
+    ["manual chat", "models", "models-chatgpt-plan-title"],
+    ["智能体权限", "agent", "agent-access-level"],
+    ["助手", "agent", "agent-settings"],
+    ["推理轮数", "agent", "settings-agent-tool-round-limit"],
+    ["假期回复", "agent", "settings-agent-auto-reply"],
+    ["记忆管理", "agent", "settings-agent-memory"],
+  ])("routes %s to %s and its setting", (query, categoryId, targetId) => {
+    const firstResult = searchSettings(query, "zh-CN", true)?.[0];
+    expect(firstResult?.categoryId).toBe(categoryId);
+    expect(firstResult?.matchedItems[0]?.targetId).toBe(targetId);
   });
 
-  it("returns empty array for queries that do not match anything", () => {
-    const results = searchSettings("xyznonexistentfoo123", mockT, true);
-    expect(results).toEqual([]);
+  it.each([
+    ["内置工具", "mcp", "panel-tools-builtin", "builtin"],
+    ["stdio", "mcp", "panel-tools-mcp", "mcp"],
+    ["Cursor", "connections", "connections-mcp-panel", "mcp"],
+    ["MCP权限", "connections", "agent-mcp-access-level-conn", "mcp"],
+    ["namimail pair", "connections", "connections-cli-panel", "cli"],
+    ["CLI", "connections", "connections-cli-panel", "cli"],
+    ["CLI Access Level", "connections", "agent-cli-access-level-conn", "cli"],
+    ["撤销配对", "connections", "connections-pairings-panel", "pairings"],
+  ])("routes %s to %s and activates the matching tab", (query, categoryId, targetId, tab) => {
+    const firstResult = searchSettings(query, "en-US", true)?.[0];
+    expect(firstResult?.categoryId).toBe(categoryId);
+    expect(firstResult?.matchedItems[0]).toMatchObject({ targetId, tab });
   });
 
-  it("performs semantic matching for theme & appearance keywords", () => {
-    // Chinese synonym: 暗色 / 黑夜 / 深色
-    const r1 = searchSettings("暗色", mockT, true);
-    expect(r1).not.toBeNull();
-    expect(r1![0].categoryId).toBe("appearance");
-    expect(r1![0].matchedItems.some((it) => it.id === "theme")).toBe(true);
-
-    // English keyword: dark
-    const r2 = searchSettings("dark", mockT, true);
-    expect(r2![0].categoryId).toBe("appearance");
-
-    // Wallpaper
-    const r3 = searchSettings("壁纸", mockT, true);
-    expect(r3![0].categoryId).toBe("appearance");
-    expect(r3![0].matchedItems.some((it) => it.id === "wallpaper")).toBe(true);
+  it("uses the other locale's labels for matching and the current locale's text for display", () => {
+    expect(searchSettings("桌面行为", "en-US", true)?.[0]?.categoryId).toBe("desktop");
+    expect(searchSettings("Desktop behavior", "zh-CN", true)?.[0]?.categoryId).toBe("desktop");
+    expect(searchSettings("每文件夹缓存", "en-US", true)?.[0]?.matchedItems[0]?.title).toBe("Mail per folder");
+    expect(searchSettings("Mail per folder", "zh-CN", true)?.[0]?.matchedItems[0]?.title).toBe("每文件夹缓存");
   });
 
-  it("performs semantic matching for notifications and sounds", () => {
-    // Sound / chime / 铃声
-    const r1 = searchSettings("铃声", mockT, true);
-    expect(r1![0].categoryId).toBe("notifications");
-    expect(r1![0].matchedItems.some((it) => it.id === "sound")).toBe(true);
-
-    const r2 = searchSettings("chime", mockT, true);
-    expect(r2![0].categoryId).toBe("notifications");
+  it.each([
+    ["  ＣＨＡＴＧＰＴ，订阅！ ", "models-chatgpt-plan-title"],
+    ["ＭＣＰ：访问权限", "agent-mcp-access-level-conn"],
+    ["  ＮＡＭＩＭＡＩＬ：ＰＡＩＲ ", "connections-cli-panel"],
+    ["SHEN SE", "settings-theme"],
+    ["shēn sè", "settings-theme"],
+    ["shen1 se4", "settings-theme"],
+    ["notificaiton", "settings-desktop-notifications"],
+    ["dark 主题", "settings-theme"],
+    ["theme dark", "settings-theme"],
+    ["OpenAI endpoint", "models-providers-title"],
+  ])("normalizes %s and selects the relevant setting", (query, targetId) => {
+    expect(searchSettings(query, "en-US", true)?.[0]?.matchedItems[0]?.targetId).toBe(targetId);
   });
 
-  it("performs semantic matching for desktop features", () => {
-    // Startup
-    const r1 = searchSettings("开机自启", mockT, true);
-    expect(r1![0].categoryId).toBe("desktop");
-    expect(r1![0].matchedItems.some((it) => it.id === "startup")).toBe(true);
+  it("ranks specific whole words above matching prefixes within the same results", () => {
+    const cli = searchSettings("CLI", "en-US", true);
+    expect(cli?.[0]?.categoryId).toBe("connections");
+    expect(cli?.[0]?.matchedItems.slice(0, 2).map(({ id }) => id)).toEqual(["connections-cli", "connections-cli-permissions"]);
+    expect(cli?.[0]?.score).toBeGreaterThan(cli?.find(({ categoryId }) => categoryId === "desktop")?.score ?? 0);
 
-    // Close to tray
-    const r2 = searchSettings("托盘", mockT, true);
-    expect(r2![0].categoryId).toBe("desktop");
-    expect(r2![0].matchedItems.some((it) => it.id === "close-behavior")).toBe(true);
-
-    // Excludes desktop when isDesktopRuntime is false
-    const r3 = searchSettings("开机自启", mockT, false);
-    expect(r3?.some((r) => r.categoryId === "desktop")).toBe(false);
+    const sounds = searchSettings("notification sound", "en-US", true);
+    expect(sounds?.[0]?.matchedItems[0]?.targetId).toBe("settings-notification-sound");
+    expect(sounds?.[0]?.matchedItems.every(({ id }) => id !== "desktop-notifications")).toBe(true);
   });
 
-  it("performs semantic matching for mail sync and cache", () => {
-    const r1 = searchSettings("缓存", mockT, true);
-    expect(r1![0].categoryId).toBe("sync");
-    expect(r1![0].matchedItems.some((it) => it.id === "cache")).toBe(true);
+  it("respects web and demo availability while keeping general demo categories searchable", () => {
+    expect(searchSettings("开机自启", "zh-CN", false)).toEqual([]);
+    expect(searchSettings("Desktop behavior", "en-US", false)).toEqual([]);
+    expect(searchSettings("桌面通知", "zh-CN", false)?.[0]?.categoryId).toBe("notifications");
 
-    const r2 = searchSettings("IDLE", mockT, true);
-    expect(r2![0].categoryId).toBe("sync");
-    expect(r2![0].matchedItems.some((it) => it.id === "realtime")).toBe(true);
+    for (const query of ["SIWC", "ChatGPT subscription", "DeepSeek", "DeepL", "推理轮数", "假期回复", "记忆管理"]) {
+      expect(searchSettings(query, "en-US", true, true), query).toEqual([]);
+    }
+    for (const categoryId of ["models", "mcp", "agent", "connections", "translation"] as const) {
+      expect(searchSettings(translate("en-US", settingsCategoryLabelKeys[categoryId]), "en-US", false, true)?.[0]?.categoryId).toBe(categoryId);
+    }
   });
 
-  it("performs semantic matching for filter rules", () => {
-    const r1 = searchSettings("黑名单", mockT, true);
-    expect(r1![0].categoryId).toBe("filters");
-    expect(r1![0].matchedItems.some((it) => it.id === "filter-rules")).toBe(true);
-
-    const r2 = searchSettings("垃圾邮件", mockT, true);
-    expect(r2![0].categoryId).toBe("filters");
-  });
-
-  it("performs semantic matching for LLM models and API Keys", () => {
-    const r1 = searchSettings("OpenAI", mockT, true);
-    expect(r1![0].categoryId).toBe("models");
-
-    const r2 = searchSettings("DeepSeek", mockT, true);
-    expect(r2![0].categoryId).toBe("models");
-
-    // Token / 密钥 matches models
-    const r3 = searchSettings("密钥", mockT, true);
-    expect(r3!.some((r) => r.categoryId === "models")).toBe(true);
-    expect(r3!.some((r) => r.categoryId === "translation")).toBe(true);
-  });
-
-  it("performs semantic matching for MCP tools and connections", () => {
-    // Internal MCP tools
-    const r1 = searchSettings("stdio", mockT, true);
-    expect(r1![0].categoryId).toBe("mcp");
-
-    // Built-in tool catalog shares the page with the MCP extensions tab
-    const builtin = searchSettings("内置工具", mockT, true);
-    expect(builtin![0].categoryId).toBe("mcp");
-    expect(builtin![0].matchedItems.some((it) => it.id === "mcp-tools")).toBe(true);
-
-    // External IDE connection: Cursor / Claude / namimail
-    const r2 = searchSettings("Cursor", mockT, true);
-    expect(r2![0].categoryId).toBe("connections");
-
-    // CLI connection: namimail pair
-    const r3 = searchSettings("namimail pair", mockT, true);
-    expect(r3![0].categoryId).toBe("connections");
-  });
-
-  it("points the agent-tools result at the heading the section actually renders", () => {
-    // `models-settings` belongs to the language-model panel; the tools page was
-    // split out, so a stale anchor would silently scroll nowhere.
-    const entry = SETTINGS_SEARCH_INDEX.find((item) => item.id === "mcp-tools");
-    expect(entry?.targetId).toBe("tools-settings-title");
-  });
-
-  it("performs semantic matching for AI Assistant features", () => {
-    // Auto-reply
-    const r1 = searchSettings("自动回复", mockT, true);
-    expect(r1![0].categoryId).toBe("agent");
-    expect(r1![0].matchedItems.some((it) => it.id === "auto-reply")).toBe(true);
-
-    // Memory
-    const r2 = searchSettings("记忆", mockT, true);
-    expect(r2![0].categoryId).toBe("agent");
-    expect(r2![0].matchedItems.some((it) => it.id === "memory")).toBe(true);
-
-    // Reasoning rounds
-    const r3 = searchSettings("推理轮数", mockT, true);
-    expect(r3![0].categoryId).toBe("agent");
-  });
-
-  it("performs semantic matching for translation", () => {
-    const r1 = searchSettings("DeepL", mockT, true);
-    expect(r1![0].categoryId).toBe("translation");
-
-    const r2 = searchSettings("翻译", mockT, true);
-    expect(r2![0].categoryId).toBe("translation");
+  it("distinguishes empty input from queries with no matching setting", () => {
+    expect(searchSettings("", "en-US", true)).toBeNull();
+    expect(searchSettings("   ", "en-US", true)).toBeNull();
+    for (const query of ["！", "xyznonexistentfoo123", "dark zqx", "notificaiton zqx", "darkness", "qondificaiton", "settings.sync.cache.label"]) {
+      expect(searchSettings(query, "en-US", true), query).toEqual([]);
+    }
   });
 });

@@ -10,6 +10,7 @@ import {
   type SiwcOAuthTransport,
 } from "../src/agent/siwc/oauth.js";
 import { registerChatGptPlanRoutes } from "../src/routes/chatgpt-plan.js";
+import { updateAppSettings } from "../src/settings.js";
 import type { RuntimeContext } from "../src/types.js";
 
 const NOW = new Date("2026-12-01T10:00:00.000Z");
@@ -41,13 +42,13 @@ function fakeTransport(): SiwcOAuthTransport {
   };
 }
 
-function createApp() {
+function createApp(transport: SiwcOAuthTransport = fakeTransport()) {
   const db = openDatabase(":memory:");
   const masterKey = randomBytes(32);
   applyAgentStoreSchema(db, NOW.toISOString());
   const service = new ChatGptPlanOAuthService(
     new ChatGptPlanCredentialStore(db, masterKey, () => NOW),
-    fakeTransport(),
+    transport,
     () => NOW,
   );
   const app = Fastify({ logger: false });
@@ -88,7 +89,9 @@ describe("ChatGPT plan routes", () => {
       url: `/auth/callback?state=${encodeURIComponent(state)}&code=code-1&client_id=oaiapp_issued`,
     });
     expect(callback.statusCode).toBe(200);
-    expect(callback.body).toContain("Connected");
+    expect(callback.body).toContain('lang="zh-CN"');
+    expect(callback.body).toContain("Nami Mail 授权完成");
+    expect(callback.body).toContain("<dd>user@example.com</dd>");
 
     const listed = await app.inject({ method: "GET", url: "/api/agent/chatgpt-plan/credentials" });
     const items = (listed.json() as { items: Array<{ id: string; email: string; backgroundAutoReplyConsentAt: string | null }> }).items;
@@ -113,11 +116,55 @@ describe("ChatGPT plan routes", () => {
   });
 
   it("returns a full HTML error page for an invalid callback", async () => {
-    const { app } = createApp();
+    const { app, db } = createApp();
     apps.push(app);
+    updateAppSettings(db, { locale: "en-US", theme: "dark" });
     const response = await app.inject({ method: "GET", url: "/auth/callback?state=unknown&code=code" });
     expect(response.statusCode).toBe(400);
-    expect(response.body).toContain("connection failed");
+    expect(response.body).toContain('lang="en-US" data-theme="dark"');
+    expect(response.body).toContain("Nami Mail authorization not completed");
+    expect(response.body).toContain('role="alert"');
+    expect(response.body).not.toContain("window.close()");
+  });
+
+  it("renders an OAuth error description as text in the callback page", async () => {
+    const { app, service } = createApp();
+    apps.push(app);
+    const started = service.start({ redirectUri: "http://127.0.0.1:3210/auth/callback" });
+    const state = new URL(started.authorizationUrl).searchParams.get("state");
+    const query = new URLSearchParams({ state: state!, error: "access_denied", error_description: "Account <unavailable> & permissions missing" });
+    const response = await app.inject({ method: "GET", url: `/auth/callback?${query}` });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("Account &lt;unavailable&gt; &amp; permissions missing");
+  });
+
+  it("returns a conflict for a disconnect superseded by an explicit reconnect callback", async () => {
+    let startRevoke!: () => void;
+    let finishRevoke!: () => void;
+    const revokeStarted = new Promise<void>((resolve) => { startRevoke = resolve; });
+    const pendingRevoke = new Promise<void>((resolve) => { finishRevoke = resolve; });
+    const { app, service } = createApp({
+      ...fakeTransport(),
+      revoke: () => { startRevoke(); return pendingRevoke; },
+    });
+    apps.push(app);
+    const redirectUri = "http://127.0.0.1:3210/auth/callback";
+    const started = service.start({ redirectUri });
+    const state = new URL(started.authorizationUrl).searchParams.get("state");
+    const { credentialId } = await service.complete(`${redirectUri}?state=${state}&code=first&client_id=oaiapp_issued`);
+
+    const disconnect = app.inject({ method: "POST", url: `/api/agent/chatgpt-plan/credentials/${credentialId}/disconnect` });
+    await revokeStarted;
+    const reconnect = service.start({ redirectUri, credentialId });
+    const reconnectState = new URL(reconnect.authorizationUrl).searchParams.get("state");
+    const callback = await app.inject({ method: "GET", url: `/auth/callback?state=${reconnectState}&code=reconnect` });
+    finishRevoke();
+
+    expect(callback.statusCode).toBe(200);
+    const response = await disconnect;
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ ok: false, code: "conflict", reason: "credential_changed" });
+    expect(service.list()).toEqual([expect.objectContaining({ id: credentialId, status: "ready", lastError: null })]);
   });
 
   it("lists and deletes unreadable credentials while refusing healthy ones", async () => {

@@ -117,7 +117,6 @@ export type BatchJobRunnerDeps = {
    * toolbar is describing; settlement is where that reset belongs.
    */
   reconcile: () => Promise<void> | void;
-  exitSelectionMode: () => void;
   t: Translate;
   onBusy: (busy: boolean) => void;
   /** Injectable clock for tests; defaults to Date.now. */
@@ -126,7 +125,8 @@ export type BatchJobRunnerDeps = {
 
 export type BatchJobRunOptions = {
   successKey: string;
-  exitOnSuccess: boolean;
+  /** Called for this batch when acceptance committed at least one item. */
+  onAccepted?: () => void;
   /**
    * This batch's delivery ended — delivered, refused to start, or no longer
    * being watched. Its one use is releasing the pins that hold an optimistic
@@ -176,7 +176,7 @@ type Delivery = {
  * the React-side callbacks (busy state, toasts, reload).
  */
 export function createBatchJobRunner(deps: BatchJobRunnerDeps) {
-  const { showToast, t, reload, reconcile, exitSelectionMode, onBusy } = deps;
+  const { showToast, t, reload, reconcile, onBusy } = deps;
   // Reports about an action the user just took must not hide behind the next
   // actionable toast, so they replace it instead of queueing.
   const showFeedback = (message: string, kind: BatchJobToastKind) => {
@@ -554,7 +554,7 @@ export function createBatchJobRunner(deps: BatchJobRunnerDeps) {
         }
         // The action is done once its local effect is committed, and this
         // acceptance was the commit.
-        if (updated > 0 && opts.exitOnSuccess) exitSelectionMode();
+        if (updated > 0) opts.onAccepted?.();
       } catch {
         // See above.
       }

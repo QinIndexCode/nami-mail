@@ -27,7 +27,7 @@
  * The module is transport-agnostic on purpose: `server-process.mts` supplies
  * the Electron `utilityProcess` transport, tests supply an in-memory one.
  */
-import type { AgentResponseEnvelope, BrokerJsonValue, ExternalPairingSummary } from "@nami/agent-contracts";
+import type { AgentAccessLevel, AgentResponseEnvelope, BrokerJsonValue, ExternalPairingSummary } from "@nami/agent-contracts";
 
 export type BridgeRequest = { id: number; method: string; params?: unknown[] };
 export type BridgeResponse =
@@ -102,6 +102,8 @@ export type ServerBridgeSettings = {
   closeBehavior: CloseBehavior;
   launchAtStartup: boolean;
   globalShortcutEnabled: boolean;
+  agentCliAccessLevel: AgentAccessLevel;
+  agentMcpAccessLevel: AgentAccessLevel;
 };
 
 /** Used until the service reports its real settings (or if it never does). */
@@ -113,6 +115,8 @@ export const defaultServerBridgeSettings: ServerBridgeSettings = {
   closeBehavior: "ask",
   launchAtStartup: false,
   globalShortcutEnabled: false,
+  agentCliAccessLevel: "read-only",
+  agentMcpAccessLevel: "read-only",
 };
 
 export type ServerStartParams = {
@@ -150,6 +154,8 @@ export type ServerBridgeHandle = {
   listExternalPairings: () => Promise<readonly ExternalPairingSummary[]>;
   /** Synchronous: served from the last settings snapshot the service pushed. */
   getSettings: () => ServerBridgeSettings;
+  /** Reads the current permission settings before the desktop grants a pairing. */
+  readSettings: () => Promise<ServerBridgeSettings>;
   /** Round-trips to the service and refreshes the snapshot on success. */
   updateSettings: (patch: Record<string, unknown>) => Promise<ServerBridgeSettings>;
   resolveAgentConfirmation?: (confirmationId: string, decision: "approve" | "reject") => Promise<{ ok: boolean }>;
@@ -296,6 +302,7 @@ export function createServerBridgeClient(
       listExternalPairingAccountIds: () => request<string[]>(HANDLE_METHODS.listExternalPairingAccountIds),
       listExternalPairings: () => request<readonly ExternalPairingSummary[]>(HANDLE_METHODS.listExternalPairings),
       getSettings: () => settings,
+      readSettings: () => request<ServerBridgeSettings>(HANDLE_METHODS.getSettings),
       updateSettings: async (patch) => {
         const next = await request<ServerBridgeSettings>(HANDLE_METHODS.updateSettings, [patch]);
         settings = next;

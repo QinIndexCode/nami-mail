@@ -4,6 +4,8 @@
 
 任务 T4.1 要求先实测再实现。仓库与当前运行环境都没有 Responses 端点的凭证，脚本按约定以退出码 2 结束；因此 T4.2（契约字段）与 T4.3（回放实现）**没有开工**，避免写入猜测出来的协议假设。
 
+原生 OpenAI Responses 支持按顺序回传前一请求的输出项，无状态调用可申请加密推理内容。项目的 Responses 配置也接受其他兼容端点，仍需确认它们可用的回放字段与流式事件。[OpenAI 推理指南](https://developers.openai.com/api/docs/guides/reasoning)
+
 ## 复现步骤
 
 探针脚本 `scripts/probe-openai-responses-reasoning.mjs` 按仓库既有规则（`.gitignore` 的 `scripts/probe*.mjs`）不入库，只存在于本地工作区；复现前请先确认该文件存在。

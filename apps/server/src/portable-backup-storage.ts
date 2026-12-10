@@ -128,7 +128,13 @@ export function assertRestorableAgentStore(db: DatabaseHandle): AgentStoreVersio
 }
 export function pauseRestoredWork(db: DatabaseHandle, key: Buffer): void {
   db.transaction(() => {
-    const pending = db.prepare("SELECT id FROM outbound_submissions WHERE status IN ('pending','submitting')").all() as Array<{ id: string }>;
+    // Older versions marked individual attempts failed even when the send task
+    // still had retries left. The source may have delivered it after the snapshot.
+    const pending = db.prepare(`SELECT submission.id FROM outbound_submissions AS submission
+      WHERE submission.status IN ('pending', 'submitting') OR (submission.status = 'failed' AND EXISTS (
+        SELECT 1 FROM tasks AS task WHERE task.submission_id = submission.id
+          AND task.kind = 'send' AND task.status IN ('pending', 'running')
+      ))`).all() as Array<{ id: string }>;
     for (const row of pending) markSubmissionUnknownDelivery(db, key, row.id, "backup_restored", "Restored from a backup. Check the provider Sent folder before creating another send.");
     const now = Date.now();
     db.prepare("UPDATE tasks SET status='cancelled',completed_at=?,updated_at=?,error_code='backup_restored',error_message='Stopped after restoring a backup; review before repeating.' WHERE completed_at IS NULL").run(now, now);

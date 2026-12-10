@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot,
-  CircleHelp,
+  CircleUserRound,
   ExternalLink,
   LoaderCircle,
   Plus,
@@ -10,11 +9,17 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { desktopBridge } from "../desktop";
+import ThemedSelect from "../ThemedSelect";
 import type { Translate } from "../i18n";
-import type { ChatGptPlanCredentialQuarantine, ChatGptPlanCredentialSummary } from "../agentTypes";
+import type { AgentProviderSummary, ChatGptPlanConnectStart, ChatGptPlanCredentialQuarantine, ChatGptPlanCredentialSummary } from "../agentTypes";
+import type { ChatGptPlanModel } from "../chatGptPlanApi";
+import { SettingsFieldHelp } from "./SettingsUIComponents";
+import { ModelFeedbackLine } from "./SettingsModelDialog";
 
 type Props = {
   t: Translate;
+  providers?: readonly AgentProviderSummary[];
+  onProvidersChanged?: () => void | Promise<void>;
 };
 
 function credentialLabel(item: ChatGptPlanCredentialSummary): string {
@@ -25,15 +30,125 @@ function statusKey(item: ChatGptPlanCredentialSummary): string {
   return `agent.chatgptPlan.status.${item.status}`;
 }
 
-export default function SettingsChatGptPlanCard({ t }: Props) {
+function ChatGptPlanModelPicker({ credentialId, disabled, providers, onProvidersChanged, t }: Props & {
+  credentialId: string;
+  disabled: boolean;
+}) {
+  const [models, setModels] = useState<ChatGptPlanModel[] | null>(null);
+  const [slug, setSlug] = useState("");
+  const [pendingModels, setPendingModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState<"load" | "add" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const selected = models?.find((model) => model.slug === slug);
+  const alreadyAdded = pendingModels.includes(slug) || providers?.some((provider) => provider.kind === "chatgpt-plan"
+    && provider.credentialId === credentialId && provider.model === slug);
+
+  useEffect(() => {
+    if (!providers) return;
+    const registered = new Set(providers.filter((provider) => provider.kind === "chatgpt-plan"
+      && provider.credentialId === credentialId).map((provider) => provider.model));
+    // Keep successful saves reserved until the settings list observes them.
+    setPendingModels((current) => {
+      const pending = current.filter((model) => !registered.has(model));
+      return pending.length === current.length ? current : pending;
+    });
+  }, [credentialId, providers]);
+
+  const loadModels = async () => {
+    setBusy("load");
+    setError(null);
+    try {
+      const { items } = await api.chatGptPlanModels(credentialId);
+      setModels(items);
+      setSlug((current) => items.some((item) => item.slug === current) ? current : items[0]?.slug ?? "");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t("agent.chatgptPlan.errors.models"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addModel = async () => {
+    if (!selected || alreadyAdded) return;
+    setBusy("add");
+    setError(null);
+    try {
+      await api.createAgentProvider({
+        kind: "chatgpt-plan",
+        credentialId,
+        model: selected.slug,
+        label: selected.displayName,
+        endpoint: "https://api.openai.com/v1",
+        timeoutMs: 60_000,
+        allowCloudMailContent: false,
+        makeDefault: false,
+      });
+      setPendingModels((current) => [...current, selected.slug]);
+      await onProvidersChanged?.();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t("agent.chatgptPlan.errors.addModel"));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="setting-row chatgpt-plan-row">
+        <div>
+          <strong>{t("agent.chatgptPlan.models")}</strong>
+          {models?.length === 0 && <span role="status">{t("agent.chatgptPlan.noModels")}</span>}
+        </div>
+        <div className="settings-row-actions">
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={disabled || busy !== null}
+            onClick={() => void loadModels()}
+          >
+            {busy === "load" ? <LoaderCircle className="spin" size={13} aria-hidden="true" /> : null}
+            {t(models ? "agent.chatgptPlan.refreshModels" : "agent.chatgptPlan.loadModels")}
+          </button>
+          {models && models.length > 0 && (
+            <>
+              <ThemedSelect
+                id={`chatgpt-plan-model-${credentialId}`}
+                containerClassName="connections-compact-select"
+                value={slug}
+                onValueChange={setSlug}
+                disabled={disabled || busy !== null}
+                aria-label={t("agent.chatgptPlan.selectModel")}
+              >
+                {models.map((model) => <option key={model.slug} value={model.slug}>{model.displayName}</option>)}
+              </ThemedSelect>
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={disabled || busy !== null || alreadyAdded}
+                onClick={() => void addModel()}
+              >
+                {busy === "add" && <LoaderCircle className="spin" size={13} aria-hidden="true" />}
+                {t(alreadyAdded ? "agent.chatgptPlan.modelAdded" : "agent.chatgptPlan.addModel")}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      {error && <ModelFeedbackLine feedback={{ kind: "error", message: error, retry: null }} retryLabel={t("agent.providers.retry")} />}
+    </>
+  );
+}
+
+export default function SettingsChatGptPlanCard({ t, providers, onProvidersChanged }: Props) {
   const [items, setItems] = useState<ChatGptPlanCredentialSummary[]>([]);
   const [quarantined, setQuarantined] = useState<ChatGptPlanCredentialQuarantine[]>([]);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
-  const [consentPendingId, setConsentPendingId] = useState<string | null>(null);
+  const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [disconnectPendingId, setDisconnectPendingId] = useState<string | null>(null);
   const [quarantinePendingId, setQuarantinePendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const popupRef = useRef<Window | null>(null);
   const mountedRef = useRef(true);
 
@@ -46,15 +161,16 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
   }, []);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const result = await api.chatGptPlanCredentials();
       if (!mountedRef.current) return;
       setItems(result.items);
       setQuarantined(result.quarantined ?? []);
-      setError(null);
+      setListError(null);
     } catch (loadError) {
       if (!mountedRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : t("agent.chatgptPlan.errors.load"));
+      setListError(loadError instanceof Error ? loadError.message : t("agent.chatgptPlan.errors.load"));
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -64,87 +180,60 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
     void load();
   }, [load]);
 
-  const pollAttempt = useCallback(async (attemptId: string) => {
-    const deadline = Date.now() + 10 * 60_000;
-    for (;;) {
-      if (!mountedRef.current) return;
-      if (Date.now() > deadline) {
-        setError(t("agent.chatgptPlan.errors.timeout"));
-        setConnecting(false);
-        popupRef.current?.close();
-        return;
-      }
+  const pollAttempt = useCallback(async ({ attemptId, expiresAt }: ChatGptPlanConnectStart) => {
+    const deadline = Date.parse(expiresAt);
+    do {
       await new Promise((resolve) => window.setTimeout(resolve, 1_000));
       if (!mountedRef.current) return;
-      let attempt;
-      try {
-        attempt = (await api.chatGptPlanAttempt(attemptId)).attempt;
-      } catch (pollError) {
-        setError(pollError instanceof Error ? pollError.message : t("agent.chatgptPlan.errors.connect"));
-        setConnecting(false);
-        popupRef.current?.close();
-        return;
-      }
-      if (attempt.status === "completed") {
-        popupRef.current?.close();
-        popupRef.current = null;
-        setConnecting(false);
-        await load();
-        return;
-      }
+      const { attempt } = await api.chatGptPlanAttempt(attemptId);
+      if (attempt.status === "completed") return;
       if (attempt.status === "failed") {
-        popupRef.current?.close();
-        popupRef.current = null;
-        setConnecting(false);
-        setError(attempt.message || t("agent.chatgptPlan.errors.connect"));
-        return;
+        const message = attempt.code === "attempt_expired"
+          ? t("agent.chatgptPlan.errors.timeout")
+          : attempt.message || t("agent.chatgptPlan.errors.connect");
+        throw new Error(message);
       }
-    }
-  }, [load, t]);
+    } while (mountedRef.current && Date.now() < deadline);
+    throw new Error(t("agent.chatgptPlan.errors.timeout"));
+  }, [t]);
 
   const connect = useCallback(async (credentialId?: string) => {
     if (connecting) return;
     setError(null);
     setConnecting(true);
-    // Open synchronously so browsers do not block the popup after the API call.
-    const popup = desktopBridge() ? null : window.open("", "nami-mail-chatgpt-plan", "popup,width=560,height=760");
-    popupRef.current = popup;
     try {
+      const isDesktop = Boolean(desktopBridge());
+      // Open synchronously so browsers can use the click's popup permission.
+      const popup = isDesktop ? null : window.open("", "nami-mail-chatgpt-plan", "popup,width=560,height=760");
+      popupRef.current = popup;
       const attempt = await api.startChatGptPlanConnect(credentialId);
       if (!mountedRef.current) return;
-      if (popup) {
+      setAuthorizationUrl(attempt.authorizationUrl);
+      if (popup && !popup.closed) {
         popup.opener = null;
         popup.location.replace(attempt.authorizationUrl);
-      } else if (desktopBridge()) {
+      } else if (isDesktop) {
         // Electron's window-open handler sends this URL to the system browser.
         window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
-      } else {
-        throw new Error(t("agent.chatgptPlan.errors.popupBlocked"));
       }
-      await pollAttempt(attempt.attemptId);
+      await pollAttempt(attempt);
+      if (!mountedRef.current) return;
+      setAuthorizationUrl(null);
+      await load();
+      if (mountedRef.current) await onProvidersChanged?.();
     } catch (connectError) {
-      popup?.close();
-      popupRef.current = null;
-      if (!mountedRef.current) return;
-      setConnecting(false);
-      setError(connectError instanceof Error ? connectError.message : t("agent.chatgptPlan.errors.connect"));
-    }
-  }, [connecting, pollAttempt, t]);
-
-  const toggleConsent = useCallback(async (item: ChatGptPlanCredentialSummary, enabled: boolean) => {
-    setConsentPendingId(item.id);
-    setError(null);
-    try {
-      const result = await api.setChatGptPlanConsent(item.id, enabled);
-      if (!mountedRef.current) return;
-      setItems((current) => current.map((entry) => entry.id === item.id ? result.item : entry));
-    } catch (consentError) {
-      if (!mountedRef.current) return;
-      setError(consentError instanceof Error ? consentError.message : t("agent.chatgptPlan.errors.consent"));
+      if (mountedRef.current) {
+        setError(connectError instanceof Error ? connectError.message : t("agent.chatgptPlan.errors.connect"));
+      }
     } finally {
-      if (mountedRef.current) setConsentPendingId(null);
+      popupRef.current?.close();
+      popupRef.current = null;
+      if (mountedRef.current) {
+        setAuthorizationUrl(null);
+        setConnecting(false);
+      }
     }
-  }, [t]);
+  }, [connecting, load, onProvidersChanged, pollAttempt, t]);
 
   const disconnect = useCallback(async (item: ChatGptPlanCredentialSummary) => {
     setDisconnectPendingId(item.id);
@@ -155,19 +244,21 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
       if (result.revokedRemote) {
         setItems((current) => current.filter((entry) => entry.id !== item.id));
       } else {
-        // The local row is already unusable; remote revocation can be retried
-        // from the same button after a network failure.
-        await load();
+        if (result.item) {
+          const pending = result.item;
+          setItems((current) => current.map((entry) => entry.id === item.id ? pending : entry));
+        } else await load();
         if (!mountedRef.current) return;
-        setError((current) => current ?? t("agent.chatgptPlan.errors.revokePending"));
+        setError(t("agent.chatgptPlan.errors.revokePending"));
       }
+      await onProvidersChanged?.();
     } catch (disconnectError) {
       if (!mountedRef.current) return;
       setError(disconnectError instanceof Error ? disconnectError.message : t("agent.chatgptPlan.errors.disconnect"));
     } finally {
       if (mountedRef.current) setDisconnectPendingId(null);
     }
-  }, [load, t]);
+  }, [load, onProvidersChanged, t]);
 
   const deleteQuarantined = useCallback(async (entry: ChatGptPlanCredentialQuarantine) => {
     setQuarantinePendingId(entry.id);
@@ -191,110 +282,108 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
       aria-labelledby="models-chatgpt-plan-title"
     >
       <div className="settings-section-title">
-        <Bot size={16} />
+        <CircleUserRound size={16} aria-hidden="true" />
         <div>
-          <span id="models-chatgpt-plan-title">
-            {t("agent.chatgptPlan.title")}
-            <span
-              className="field-help-icon"
-              data-tooltip={t("agent.chatgptPlan.description")}
-              aria-label={t("agent.chatgptPlan.description")}
-              tabIndex={0}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
-          </span>
+          <span id="models-chatgpt-plan-title">{t("agent.chatgptPlan.title")}</span>
+          <p className="settings-privacy-description">{t("agent.chatgptPlan.description")}</p>
         </div>
+        <button className="secondary-button chatgpt-plan-connect" type="button" disabled={connecting} onClick={() => void connect()}>
+          <Plus size={14} aria-hidden="true" />{t("agent.chatgptPlan.connect")}
+        </button>
       </div>
 
+      {connecting && (
+        <div className="setting-row chatgpt-plan-row">
+          <div>
+            <strong role="status">
+              <LoaderCircle className="spin" size={13} aria-hidden="true" />{t("agent.chatgptPlan.connecting")}
+            </strong>
+          </div>
+          {authorizationUrl && (
+            <div className="settings-row-actions">
+              <a className="secondary-button" href={authorizationUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLink size={13} aria-hidden="true" />{t("agent.chatgptPlan.reopenAuthorization")}
+              </a>
+            </div>
+          )}
+        </div>
+      )}
       {loading && items.length === 0 && quarantined.length === 0 && (
         <p className="settings-empty" role="status">
           <LoaderCircle className="spin" size={14} aria-hidden="true" />
           {t("agent.chatgptPlan.loading")}
         </p>
       )}
-      {!loading && items.length === 0 && (
+      {!loading && !listError && !connecting && items.length === 0 && quarantined.length === 0 && (
         <p className="settings-empty" role="status">{t("agent.chatgptPlan.empty")}</p>
       )}
 
       {items.map((item) => {
-        const consentBusy = consentPendingId === item.id;
         const disconnectBusy = disconnectPendingId === item.id;
-        const needsReconnect = item.status === "reauth_required";
+        const revocationPending = item.status === "disconnecting";
+        const usable = item.status === "ready" || item.status === "expiring";
+        const actionsBusy = connecting || disconnectPendingId !== null;
         return (
           <div
             key={item.id}
-            className="setting-row"
             data-chatgpt-plan-credential={item.id}
             data-status={item.status}
           >
-            <div>
-              <strong>
-                {credentialLabel(item)}
-                <span className={`settings-model-badge${needsReconnect ? " disabled" : ""}`}>
-                  {t(statusKey(item))}
-                </span>
-              </strong>
-              <span>
-                {t("agent.chatgptPlan.connectedAt", { date: new Date(item.createdAt).toLocaleString() })}
-              </span>
-              <label className="settings-chatgpt-plan-consent">
-                <input
-                  type="checkbox"
-                  checked={item.backgroundAutoReplyConsentAt !== null}
-                  disabled={consentBusy || disconnectBusy}
-                  onChange={(event) => void toggleConsent(item, event.target.checked)}
-                />
-                <span>
-                  {t("agent.chatgptPlan.backgroundConsent")}
-                  <small>{t("agent.chatgptPlan.backgroundConsentDescription")}</small>
-                </span>
-              </label>
-              {item.lastError && (
-                <span className="settings-model-delete-note">{item.lastError.message}</span>
-              )}
+            <div className="setting-row chatgpt-plan-row">
+              <div className="chatgpt-plan-identity">
+                <strong>{credentialLabel(item)}</strong>
+                <span className={`settings-model-badge${usable ? "" : " disabled"}`}>{t(statusKey(item))}</span>
+              </div>
+              <div className="settings-row-actions">
+                {!revocationPending && (
+                  <>
+                    <a
+                      className="secondary-button"
+                      href="https://chatgpt.com/settings/usage"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <ExternalLink size={13} aria-hidden="true" />{t("agent.chatgptPlan.usage")}
+                    </a>
+                    <button className="secondary-button" type="button" disabled={actionsBusy} onClick={() => void connect(item.id)}>
+                      <RefreshCw size={13} aria-hidden="true" />{t("agent.chatgptPlan.reconnect")}
+                    </button>
+                  </>
+                )}
+                <button className="secondary-button danger-button" type="button" disabled={actionsBusy} onClick={() => void disconnect(item)}>
+                  {disconnectBusy ? <LoaderCircle className="spin" size={13} aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
+                  {t(revocationPending ? "agent.chatgptPlan.retryDisconnect" : "agent.chatgptPlan.disconnect")}
+                </button>
+              </div>
             </div>
-            <div className="settings-row-actions">
-              <a
-                className="secondary-button"
-                href="https://chatgpt.com/settings/usage"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ExternalLink size={13} />
-                {t("agent.chatgptPlan.usage")}
-              </a>
-              <button
-                className="secondary-button"
-                type="button"
-                disabled={connecting || consentBusy || disconnectBusy}
-                onClick={() => void connect(item.id)}
-              >
-                {connecting ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
-                {t("agent.chatgptPlan.reconnect")}
-              </button>
-              <button
-                className="secondary-button danger-button"
-                type="button"
-                disabled={connecting || consentBusy || disconnectBusy}
-                onClick={() => void disconnect(item)}
-              >
-                {disconnectBusy ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}
-                {t("agent.chatgptPlan.disconnect")}
-              </button>
-            </div>
+            {item.lastError && !revocationPending && <p className="settings-model-delete-note">{item.lastError.message}</p>}
+            {usable && (
+              <ChatGptPlanModelPicker
+                credentialId={item.id}
+                providers={providers}
+                onProvidersChanged={onProvidersChanged}
+                disabled={connecting || disconnectBusy}
+                t={t}
+              />
+            )}
           </div>
         );
       })}
 
       {quarantined.length > 0 && (
         <div data-chatgpt-plan-quarantine>
-          <p className="settings-empty" role="status">{t("agent.chatgptPlan.quarantine.title")}</p>
-          <p className="settings-empty">{t("agent.chatgptPlan.quarantine.description")}</p>
+          <div className="setting-row">
+            <div>
+              <strong>
+                {t("agent.chatgptPlan.quarantine.title")}
+                <SettingsFieldHelp text={t("agent.chatgptPlan.quarantine.description")} />
+              </strong>
+            </div>
+          </div>
           {quarantined.map((entry) => {
             const deleteBusy = quarantinePendingId === entry.id;
             return (
-              <div key={entry.id} className="setting-row" data-chatgpt-plan-quarantined={entry.id}>
+              <div key={entry.id} className="setting-row chatgpt-plan-row" data-chatgpt-plan-quarantined={entry.id}>
                 <div>
                   <strong>{entry.id}</strong>
                   <span>{t(`agent.chatgptPlan.quarantine.reason.${entry.reason}`)}</span>
@@ -303,7 +392,7 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
                   <button
                     className="secondary-button danger-button"
                     type="button"
-                    disabled={deleteBusy}
+                    disabled={quarantinePendingId !== null}
                     onClick={() => void deleteQuarantined(entry)}
                   >
                     {deleteBusy ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}
@@ -316,19 +405,10 @@ export default function SettingsChatGptPlanCard({ t }: Props) {
         </div>
       )}
 
-      <div className="settings-inline-actions">
-        <button
-          className="secondary-button"
-          type="button"
-          disabled={connecting}
-          onClick={() => void connect()}
-        >
-          {connecting ? <LoaderCircle className="spin" size={15} /> : <Plus size={15} />}
-          {connecting ? t("agent.chatgptPlan.connecting") : t("agent.chatgptPlan.connect")}
-        </button>
-      </div>
-
-      {error && <p className="settings-empty" role="alert">{error}</p>}
+      {listError && (
+        <ModelFeedbackLine feedback={{ kind: "error", message: listError, retry: load }} retryLabel={t("agent.providers.retry")} busy={loading} />
+      )}
+      {error && <ModelFeedbackLine feedback={{ kind: "error", message: error, retry: null }} retryLabel={t("agent.providers.retry")} />}
     </section>
   );
 }

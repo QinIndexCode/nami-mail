@@ -38,6 +38,29 @@ export type HistoryMessage = {
   mailContextIncluded?: boolean;
 };
 
+const historyMessageLimit = 14;
+
+function canProjectMessage(message: HistoryMessage): boolean {
+  return (message.role === "user" || message.role === "assistant")
+    && !(message.state === "error" && !message.content.trim());
+}
+
+/** Earlier records tracked direct RAG/tool output, but never tracked quoted,
+ * referenced, or already-derived history. Reconstruct that part at read time
+ * so upgrading does not grant a cloud provider access to old replies. */
+export function inferLegacyMailContext(history: readonly HistoryMessage[]): boolean {
+  let projected = 0;
+  for (let index = history.length - 1; index >= 0 && projected < historyMessageLimit; index--) {
+    const message = history[index]!;
+    if (!canProjectMessage(message)) continue;
+    if (message.mailContextIncluded || (message.role === "user" && message.references?.length)) return true;
+    // The current user message's quote has never been projected in its own turn.
+    if (projected > 0 && message.role === "user" && message.quote) return true;
+    projected++;
+  }
+  return false;
+}
+
 function referenceBlockFor(
   message: Pick<HistoryMessage, "references">,
   resolved: ReadonlyMap<string, ProviderReference>,
@@ -60,21 +83,25 @@ export function buildProviderHistory(options: {
   messages: readonly HistoryMessage[];
   currentUserMessage: HistoryMessage;
   currentUserContent: string;
-  resolvedReferences: ReadonlyMap<string, ProviderReference>;
+  resolveReferences: (ids: readonly string[]) => ReadonlyMap<string, ProviderReference>;
   allowMailContext: boolean;
-}): ProviderChatMessage[] {
-  const { messages, currentUserMessage, currentUserContent, resolvedReferences, allowMailContext } = options;
+}): { messages: ProviderChatMessage[]; mailContextIncluded: boolean } {
+  const { messages, currentUserMessage, currentUserContent, resolveReferences, allowMailContext } = options;
   const history = [...messages, { ...currentUserMessage, content: currentUserContent, mailContextIncluded: false }]
-    .filter((message) => message.role === "user" || message.role === "assistant")
-    .filter((message) => !message.revoked)
-    .filter((message) => !(message.state === "error" && !(message.content?.trim())))
-    .filter((message) => allowMailContext || message.mailContextIncluded !== true)
-    .slice(-14);
+    .filter((message) => canProjectMessage(message) && !message.revoked && (allowMailContext || !message.mailContextIncluded))
+    .slice(-historyMessageLimit);
+  // Native providers require a user-led conversation.
+  if (history[0]?.role === "assistant") history.shift();
+  const resolvedReferences = allowMailContext
+    ? resolveReferences(history.flatMap((message) => message.references?.map((reference) => reference.id) ?? []))
+    : new Map<string, ProviderReference>();
+  let mailContextIncluded = false;
   // Only the turn immediately before the current question keeps its evidence.
   // If the preceding assistant turn has none (for example a plain reply), an
   // older tool turn is NOT replayed: stale evidence is worse than none.
   const precedingAssistant = [...history].reverse().find((message) => message.role === "assistant");
   const providerHistory = history.map((message) => {
+    mailContextIncluded ||= message.mailContextIncluded === true;
     if (message.role === "assistant" && message.id === precedingAssistant?.id && message.toolEvidence) {
       return {
         role: "assistant",
@@ -82,6 +109,7 @@ export function buildProviderHistory(options: {
       } satisfies ProviderChatMessage;
     }
     const referenceBlock = referenceBlockFor(message, resolvedReferences);
+    mailContextIncluded ||= Boolean(referenceBlock);
     if (message.id === currentUserMessage.id) {
       // User-chosen references lead the turn: the model must treat them as
       // user-introduced context, not as retrieval the agent did itself.
@@ -94,8 +122,12 @@ export function buildProviderHistory(options: {
       }
       return { role: message.role, content: baseContent } satisfies ProviderChatMessage;
     }
-    if (message.role === "user" && (message.quote || referenceBlock)) {
-      const preamble = [referenceBlock, message.quote ? `"${message.quote}"` : ""].filter(Boolean).join("\n\n");
+    // App-provided quotes may contain an older answer or mail text. The host
+    // has no source id for that text, so only replay it with mail consent.
+    const quote = allowMailContext ? message.quote : undefined;
+    if (message.role === "user" && (quote || referenceBlock)) {
+      mailContextIncluded ||= Boolean(quote);
+      const preamble = [referenceBlock, quote ? `"${quote}"` : ""].filter(Boolean).join("\n\n");
       const baseContent = composeProviderChatMessageContent(message.content, message.attachments);
       const content = typeof baseContent === "string"
         ? `${preamble}\n\nUser follow-up question: ${baseContent}`
@@ -107,9 +139,5 @@ export function buildProviderHistory(options: {
     }
     return { role: message.role, content: message.content } satisfies ProviderChatMessage;
   });
-  // Native providers (Anthropic, Gemini) reject a conversation whose first
-  // message is an assistant turn. A full history can slice to an odd length,
-  // so drop a leading assistant turn to keep the conversation user-led.
-  if (providerHistory.length > 0 && providerHistory[0]!.role === "assistant") providerHistory.shift();
-  return providerHistory;
+  return { messages: providerHistory, mailContextIncluded };
 }

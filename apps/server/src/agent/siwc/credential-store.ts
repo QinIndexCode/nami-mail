@@ -110,6 +110,10 @@ export type UpdateChatGptPlanCredentialTokensInput = {
   earliestRefreshAt: string | null;
   /** An empty list keeps the stored scopes. */
   scopes?: string[];
+  /** Only an explicit sign-in can supersede a pending disconnect. */
+  reauthorized?: boolean;
+  /** Issued client ID when a legacy dynamic registration is repaired. */
+  clientId?: string;
 };
 
 export class ChatGptPlanCredentialError extends Error {
@@ -306,9 +310,14 @@ export class ChatGptPlanCredentialStore {
     if (input.scopes && input.scopes.length > 0) payload.scopes = [...input.scopes];
     payload.reauthRequired = false;
     payload.lastError = null;
-    // A successful authorization supersedes a pending disconnect for the same
-    // account: the user has chosen to keep using it.
-    payload.disconnectRequestedAt = null;
+    if (input.reauthorized) {
+      payload.disconnectRequestedAt = null;
+      if (input.clientId && input.clientId !== payload.clientId) {
+        payload.clientId = input.clientId;
+        payload.refreshToken = input.refreshToken ?? null;
+        payload.idToken = input.idToken ?? null;
+      }
+    }
     payload.lastRefreshedAt = this.now().toISOString();
     payload.updatedAt = payload.lastRefreshedAt;
     this.write(payload);
