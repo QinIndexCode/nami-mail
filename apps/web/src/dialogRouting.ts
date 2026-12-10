@@ -245,6 +245,7 @@ export interface DialogRoutingState {
   composeOpen: boolean;
   composeDraft: ComposeDraft;
   settingsOpen: boolean;
+  settingsRestoreFocusRef?: RefObject<HTMLElement | null>;
   /** Deep link into the settings modal; the nonce re-applies the switch while it
    *  is open and beats the persisted-category restore on a cold mount. */
   settingsCategoryRequest: { category: SettingsCategoryId; nonce: number } | null;
@@ -285,7 +286,7 @@ export interface DialogRoutingActions {
   closeAddAccount: () => void;
   openCompose: (draft?: ComposeDraft) => void;
   closeCompose: () => void;
-  openSettings: () => void;
+  openSettings: (restoreFocusRef?: RefObject<HTMLElement | null>) => void;
   /** Opens the settings modal already on `category` (cross-modal chains are
    *  composed from actions, so this lives beside openSettings). */
   openSettingsTo: (category: SettingsCategoryId) => void;
@@ -359,7 +360,8 @@ export function useDialogRouting(appOwnedModals: AppOwnedModals = noAppOwnedModa
   const [addOpen, setAddOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDraft, setComposeDraft] = useState<ComposeDraft>({});
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSession, setSettingsSession] = useState<{ restoreFocusRef?: RefObject<HTMLElement | null> } | null>(null);
+  const settingsOpen = settingsSession !== null;
   const [contactsOpen, setContactsOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -375,7 +377,9 @@ export function useDialogRouting(appOwnedModals: AppOwnedModals = noAppOwnedModa
     setComposeOpen(true);
   }, []);
   const closeCompose = useCallback(() => setComposeOpen(false), []);
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const openSettings = useCallback((restoreFocusRef?: RefObject<HTMLElement | null>) => {
+    setSettingsSession((current) => current ?? { restoreFocusRef });
+  }, []);
   const [settingsCategoryRequest, setSettingsCategoryRequest] = useState<{ category: SettingsCategoryId; nonce: number } | null>(null);
   // A deep link names a category, but the same availability filter the sidebar
   // uses still applies: linking to "desktop" on the web must not render an
@@ -383,13 +387,13 @@ export function useDialogRouting(appOwnedModals: AppOwnedModals = noAppOwnedModa
   const openSettingsTo = useCallback((category: SettingsCategoryId) => {
     const target = resolveSettingsCategory(category, isDesktopSettingsRuntime());
     setSettingsCategoryRequest((current) => ({ category: target, nonce: (current?.nonce ?? 0) + 1 }));
-    setSettingsOpen(true);
-  }, []);
+    openSettings();
+  }, [openSettings]);
   // The request is consumed by the modal it opened: leaving it behind would
   // hijack every later plain open back to the deep-linked category, and the
   // modal would then persist that category over the user's remembered choice.
   const closeSettings = useCallback(() => {
-    setSettingsOpen(false);
+    setSettingsSession(null);
     setSettingsCategoryRequest(null);
   }, []);
   const openContacts = useCallback(() => setContactsOpen(true), []);
@@ -476,6 +480,7 @@ export function useDialogRouting(appOwnedModals: AppOwnedModals = noAppOwnedModa
       composeOpen,
       composeDraft,
       settingsOpen,
+      settingsRestoreFocusRef: settingsSession?.restoreFocusRef,
       settingsCategoryRequest,
       contactsOpen,
       templatesOpen,

@@ -61,6 +61,10 @@ test.describe("Nami Mail demo smoke", () => {
 
     const settingsButton = page.locator(".icon-rail").getByRole("button", { name: "设置", exact: true });
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    // Pointer activation can open the lazy dialog without moving DOM focus to the button.
+    await settingsButton.evaluate((button) => {
+      button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+    });
     await settingsButton.click();
     await expect(settings).toBeVisible();
 
