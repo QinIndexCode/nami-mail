@@ -76,6 +76,7 @@ export type SettingsModalProps = {
    *  request already present — the modal switches to `category`. The nonce
    *  beats the persisted-category restore. */
   categoryRequest?: { category: SettingsCategoryId; nonce: number } | null;
+  restoreFocusRef?: RefObject<HTMLElement | null>;
   /** Visible control used only when the original trigger disappears, such as a closed mobile drawer. */
   fallbackFocusRef?: RefObject<HTMLElement | null>;
   /** Demo settings are intentionally in-memory and are never sent to the local API. */
@@ -101,7 +102,6 @@ const restoreDefaultsPatch: AppSettingsPatch = {
   avatarBimiEnabled: defaultAppSettings.avatarBimiEnabled,
 };
 
-
 export default function SettingsModal({
   settings,
   accounts,
@@ -113,7 +113,7 @@ export default function SettingsModal({
   agentProviderSeed,
   onAgentProviderListChanged,
   categoryRequest = null,
-  fallbackFocusRef,
+  restoreFocusRef, fallbackFocusRef,
   demoMode = false,
 }: SettingsModalProps) {
   const { locale, locales, setLocale, t, formatDate } = useI18n();
@@ -334,7 +334,7 @@ export default function SettingsModal({
     return () => window.removeEventListener("keydown", closeOnEscape, true);
   }, [backgroundUploadError, connectionsOverlayOpen, controlsBusy, dataOverlayOpen, filtersOverlayOpen, modelsOverlayOpen, pendingConfirmation, requestClose, requestConfirmClose, requestAlertClose]);
 
-  useDialogFocus(true, settingsDialog, { fallbackFocusRef, suspended: Boolean(pendingConfirmation || backgroundUploadError || autoReplyDialogOpen || autoReplyDecisionsOpen || memoryDialogOpen || autoReplySandboxOpen || modelsOverlayOpen || filtersOverlayOpen || connectionsOverlayOpen || dataOverlayOpen) });
+  useDialogFocus(true, settingsDialog, { restoreFocusRef, fallbackFocusRef, suspended: Boolean(pendingConfirmation || backgroundUploadError || autoReplyDialogOpen || autoReplyDecisionsOpen || memoryDialogOpen || autoReplySandboxOpen || modelsOverlayOpen || filtersOverlayOpen || connectionsOverlayOpen || dataOverlayOpen) });
   useDialogFocus(Boolean(pendingConfirmation), confirmationDialog, { fallbackFocusRef: settingsDialog });
   useDialogFocus(Boolean(backgroundUploadError), backgroundAlert, { restoreFocusRef: uploadButton });
 

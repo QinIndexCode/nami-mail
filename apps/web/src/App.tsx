@@ -388,6 +388,7 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const agentLaunchButtonRef = useRef<HTMLButtonElement>(null);
   const readerTitleRef = useRef<HTMLHeadingElement>(null);
   const readerMoreRef = useRef<HTMLDivElement>(null);
@@ -2832,7 +2833,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         }} onOpenMessage={handleAgentOpenMessage} /></Suspense>}
         {demoSource && <Suspense fallback={null}><DemoSourceDialog message={demoSource} onClose={closeDemoSource} /></Suspense>}
         <aside className="icon-rail" aria-label={t("navigation.management")}>
-          <IconButton label={t("settings.title")} onClick={() => { actions.closeMobileSidebar(); actions.openSettings(); }}><Settings size={18} /></IconButton>
+          <IconButton label={t("settings.title")} buttonRef={settingsButtonRef} onClick={() => { actions.closeMobileSidebar(); actions.openSettings(settingsButtonRef); }}><Settings size={18} /></IconButton>
           <IconButton label={t("sending.title")} className={submissionAttentionCount ? "attention" : ""} onClick={() => { actions.closeMobileSidebar(); actions.openSendingStatus(); void refreshSubmissions(accounts, { silent: true }); }}><ListChecks size={18} />{submissionOutstandingCount > 0 && <span className="rail-badge" aria-hidden="true">{submissionOutstandingCount}</span>}</IconButton>
           <CloudSyncRailItem tasks={cloudSync} t={t} locale={locale} />
           <span className="icon-rail-divider" aria-hidden="true" />
