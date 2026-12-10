@@ -148,7 +148,7 @@ describe("settings category navigation", () => {
     expect(agentNav!.getAttribute("aria-current")).toBe("true");
     expect(window.localStorage.getItem(SETTINGS_CATEGORY_STORAGE_KEY)).toBe("agent");
     const panel = container.querySelector("#settings-active-panel");
-    expect(panel?.getAttribute("aria-labelledby")).toBe("settings-nav-agent");
+    expect(panel?.getAttribute("aria-label")).toBe(zh("agent.launch"));
   });
 
   it("switches to connections panel and renders connections settings", () => {
@@ -195,19 +195,22 @@ describe("settings category navigation", () => {
 
   it("keeps the sidebar visible in the narrow-window layout instead of display:none", () => {
     const narrow = readSettingsNarrowWindowCss();
-    // The sidebar itself must stay visible; only the group labels may hide.
+    // The search field and grouped navigation stay visible above panel content.
     const navStart = narrow.indexOf(".settings-nav\n{");
     expect(navStart, "the .settings-nav rule should exist in the narrow block").toBeGreaterThan(-1);
     const navRule = extractCssBlock(narrow, navStart);
     expect(navRule).not.toContain("display:none");
-    expect(navRule).toContain("flex-wrap:wrap");
+    expect(narrow).toContain(".settings-nav-list { max-height:");
+    expect(narrow).toContain("flex-wrap:wrap");
     expect(narrow).toContain("flex-direction:column");
   });
-  it("places the models and mcp categories in the intelligence group and separates sync and filters in mail group", () => {
+  it("groups assistant configuration, mail features, and privacy settings by task", () => {
     const intelligence = SETTINGS_NAV_GROUPS.find((group) => group.key === "intelligence");
-    expect(intelligence?.items).toEqual(["models", "mcp", "agent", "connections", "translation"]);
+    expect(intelligence?.items).toEqual(["agent", "models", "mcp"]);
     const mail = SETTINGS_NAV_GROUPS.find((group) => group.key === "mail");
-    expect(mail?.items).toEqual(["sync", "data", "filters"]);
+    expect(mail?.items).toEqual(["sync", "filters", "translation"]);
+    const privacy = SETTINGS_NAV_GROUPS.find((group) => group.key === "privacy");
+    expect(privacy?.items).toEqual(["connections", "data"]);
     // Twelve categories in total; only "desktop" is filtered out on the web.
     expect(SETTINGS_CATEGORY_IDS).toHaveLength(12);
   });

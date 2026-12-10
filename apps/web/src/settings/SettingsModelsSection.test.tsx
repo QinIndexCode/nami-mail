@@ -63,6 +63,13 @@ vi.mock("../api", () => ({
     updateAgentProvider: vi.fn(),
     checkAgentProvider: vi.fn(),
     deleteAgentProvider: vi.fn(),
+    chatGptPlanCredentials: vi.fn(async () => ({ items: [], quarantined: [] })),
+    chatGptPlanModels: vi.fn(),
+    setChatGptPlanConsent: vi.fn(),
+    disconnectChatGptPlan: vi.fn(),
+    startChatGptPlanConnect: vi.fn(),
+    chatGptPlanAttempt: vi.fn(),
+    deleteQuarantinedChatGptPlan: vi.fn(),
   },
 }));
 
@@ -160,6 +167,26 @@ async function submit(formSelector: string): Promise<void> {
 }
 
 describe("settings models panel", () => {
+  it("shows the ChatGPT connect entry and only reads settings on load", async () => {
+    await render();
+
+    const selector = '[data-models-card="chatgpt-plan"]';
+    expect(query(selector).textContent).toContain(t("agent.chatgptPlan.title"));
+    const connect = byText(`${selector} button`, t("agent.chatgptPlan.connect"));
+    expect(connect).toBeInstanceOf(HTMLButtonElement);
+    expect((connect as HTMLButtonElement).disabled).toBe(false);
+
+    expect(mockApi.agentProviders).toHaveBeenCalledTimes(1);
+    expect(mockApi.chatGptPlanCredentials).toHaveBeenCalledTimes(1);
+    expect(mockApi.startChatGptPlanConnect).not.toHaveBeenCalled();
+    expect(mockApi.chatGptPlanAttempt).not.toHaveBeenCalled();
+    expect(mockApi.chatGptPlanModels).not.toHaveBeenCalled();
+    expect(mockApi.createAgentProvider).not.toHaveBeenCalled();
+    expect(mockApi.setChatGptPlanConsent).not.toHaveBeenCalled();
+    expect(mockApi.disconnectChatGptPlan).not.toHaveBeenCalled();
+    expect(mockApi.deleteQuarantinedChatGptPlan).not.toHaveBeenCalled();
+  });
+
   it("renders one row per provider with its status summary", async () => {
     await render();
 
@@ -215,8 +242,9 @@ describe("settings models panel", () => {
       timeoutMs: 30_000,
       allowCloudMailContent: false,
       apiKey: "write-only-secret",
-      contextWindowTokens: 8192,
-      maxOutputTokens: 2048,
+      // Empty window/output fields mean "use the model capability": nothing is
+      // written back, so the server resolver can fall through to
+      // configured ∪ capability instead of a hardcoded 8192/2048.
       modalities: {
         image: false,
         video: false,
@@ -298,6 +326,47 @@ describe("settings models panel", () => {
     const payload = mockApi.updateAgentProvider.mock.calls[0]![1] as Record<string, unknown>;
     expect(payload.apiKey).toBeUndefined();
     expect(payload.clearApiKey).toBeUndefined();
+  });
+
+  it("does not materialize a window on save when the stored provider has none", async () => {
+    // h.cloud carries no contextWindowTokens/maxOutputTokens (they are
+    // optional). Opening the edit form must leave both inputs blank and a save
+    // must not write 8192/2048 back into the configuration.
+    await render();
+
+    click(byText('[data-provider-id="provider-cloud"] .secondary-button', "编辑")!);
+    await flush();
+    expect(query<HTMLInputElement>("#agent-provider-context-window").value).toBe("");
+    expect(query<HTMLInputElement>("#agent-provider-max-output").value).toBe("");
+
+    await submit('[data-models-form="provider"]');
+
+    expect(mockApi.updateAgentProvider).toHaveBeenCalledTimes(1);
+    const payload = mockApi.updateAgentProvider.mock.calls[0]![1] as Record<string, unknown>;
+    expect(payload.contextWindowTokens).toBeUndefined();
+    expect(payload.maxOutputTokens).toBeUndefined();
+  });
+
+  it("sends explicit resets when the stored budget overrides are cleared", async () => {
+    const configured = { ...h.cloud, contextWindowTokens: 8_192, maxOutputTokens: 2_048 };
+    mockApi.agentProviders.mockResolvedValue({ items: [h.local, configured], defaultProviderId: h.local.id });
+    await render();
+
+    click(byText('[data-provider-id="provider-cloud"] .secondary-button', "编辑")!);
+    await flush();
+    const windowInput = query<HTMLInputElement>("#agent-provider-context-window");
+    const outputInput = query<HTMLInputElement>("#agent-provider-max-output");
+    expect(windowInput.value).toBe("8192");
+    expect(outputInput.value).toBe("2048");
+    type(windowInput, "");
+    type(outputInput, "");
+
+    await submit('[data-models-form="provider"]');
+
+    expect(mockApi.updateAgentProvider).toHaveBeenCalledExactlyOnceWith(h.cloud.id, expect.objectContaining({
+      contextWindowTokens: null,
+      maxOutputTokens: null,
+    }));
   });
 
   it("deletes a provider only after the confirm step", async () => {
@@ -403,7 +472,11 @@ describe("settings models panel", () => {
 
     expect(container.querySelector('[data-settings-nav="models"]')).not.toBeNull();
     expect(container.querySelector('[data-models-card="providers"]')).toBeNull();
+    expect(container.querySelector('[data-models-card="chatgpt-plan"]')).toBeNull();
     expect(mockApi.agentProviders).not.toHaveBeenCalled();
+    expect(mockApi.chatGptPlanCredentials).not.toHaveBeenCalled();
+    expect(mockApi.startChatGptPlanConnect).not.toHaveBeenCalled();
+    expect(mockApi.chatGptPlanModels).not.toHaveBeenCalled();
   });
 
   it("allows toggling multimodal input switches (image, video, audio, pdf)", async () => {

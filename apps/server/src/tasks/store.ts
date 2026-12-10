@@ -212,6 +212,7 @@ function mapTaskRow(raw: Record<string, unknown>): TaskRow {
     created_at: raw.created_at as number,
     updated_at: raw.updated_at as number,
     completed_at: (raw.completed_at as number | null) ?? null,
+    flags_reconciled: (raw.flags_reconciled as number | null) ?? null,
   };
 }
 
@@ -263,6 +264,12 @@ export function taskIdForSubmission(db: DatabaseHandle, submissionId: string): s
     LIMIT 1
   `).get(submissionId) as { id: string } | undefined;
   return row?.id;
+}
+
+export function hasActiveSendTask(db: DatabaseHandle, submissionId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tasks
+    WHERE submission_id = ? AND kind = 'send' AND status IN ('pending', 'running') LIMIT 1`)
+    .get(submissionId) !== undefined;
 }
 
 export function taskProgress(db: DatabaseHandle, taskId: string): TaskProgress | null {
@@ -587,7 +594,9 @@ export function settleTask(
   error: { code?: string; message?: string } | null,
   now: number = Date.now(),
 ): void {
-  db.prepare("UPDATE tasks SET status = ?, error_code = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?")
+  db.prepare(`UPDATE tasks SET status = ?, error_code = ?, error_message = ?, updated_at = ?, completed_at = ?,
+    flags_reconciled = CASE WHEN kind = 'flags' THEN COALESCE(flags_reconciled, 0) ELSE flags_reconciled END
+    WHERE id = ?`)
     .run(status, error?.code ?? null, error?.message ?? null, now, now, taskId);
 }
 
@@ -617,6 +626,26 @@ export function reportTaskProgress(
   if (!delta.updated && !delta.failed) return;
   db.prepare("UPDATE tasks SET updated = min(total, updated + ?), failed = min(total, failed + ?), updated_at = ? WHERE id = ?")
     .run(delta.updated ?? 0, delta.failed ?? 0, now, taskId);
+}
+
+/**
+ * Sets the row's progress counters to one attempt's whole outcome.
+ *
+ * For a runner whose payload is replayed verbatim by every attempt (a flags
+ * slice), the finishing attempt describes the whole task, not an increment: a
+ * process that dies after reporting leaves the counters durable while the row is
+ * still `running`, and the resumed attempt would otherwise add the same entries
+ * a second time. Replacing keeps the totals equal to the persisted per-item
+ * outcome, which is the record recovery reads.
+ */
+export function replaceTaskProgress(
+  db: DatabaseHandle,
+  taskId: string,
+  progress: { updated?: number; failed?: number },
+  now: number = Date.now(),
+): void {
+  db.prepare("UPDATE tasks SET updated = min(total, ?), failed = min(total, ?), updated_at = ? WHERE id = ?")
+    .run(progress.updated ?? 0, progress.failed ?? 0, now, taskId);
 }
 
 /**

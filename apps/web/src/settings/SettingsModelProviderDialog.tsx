@@ -1,16 +1,16 @@
 import { useState } from "react";
 import { Check, ChevronDown, CircleAlert, CircleHelp, Eye, EyeOff, Lock } from "lucide-react";
-import type { AgentProviderKind, ModelInputModalities } from "../agentTypes";
+import type { ModelInputModalities } from "../agentTypes";
 import type { Translate } from "../i18n";
 import ThemedSelect from "../ThemedSelect";
 import { Switch } from "./SettingsUIComponents";
 import { ModelField, SettingsModelFormDialog } from "./SettingsModelDialog";
-import { providerFormIsLocal, providerKindIsChatCapable, providerKindMetadata, providerKindMetadataFor } from "./settings-models";
+import { providerFormIsLocal, providerKindIsChatCapable, providerKindMetadata, providerKindMetadataFor, type SettingsProviderKind } from "./settings-models";
 import type { ModelProvidersController } from "./useSettingsModels";
 
 /** Kind order mirrors the old dialog's protocol select. Exported so the
  *  drift-guard test can assert it never lags the contracts enum. */
-export const PROVIDER_KIND_OPTIONS: ReadonlyArray<{ kind: AgentProviderKind; labelKey: string }> = [
+export const PROVIDER_KIND_OPTIONS: ReadonlyArray<{ kind: SettingsProviderKind; labelKey: string }> = [
   { kind: "openai-compatible", labelKey: "agent.providers.kind.openaiCompatible" },
   { kind: "ollama", labelKey: "agent.providers.kind.ollama" },
   { kind: "anthropic", labelKey: "agent.providers.kind.anthropic" },
@@ -86,7 +86,7 @@ export default function SettingsModelProviderDialog({
                 value={form.kind}
                 aria-label={t("agent.providers.fields.kind")}
                 disabled={busy}
-                onValueChange={(value) => providers.updateKind(value as AgentProviderKind)}
+                onValueChange={(value) => providers.updateKind(value as SettingsProviderKind)}
               >
                 {PROVIDER_KIND_OPTIONS.map(({ kind, labelKey }) => <option key={kind} value={kind}>{t(labelKey)}</option>)}
               </ThemedSelect>
@@ -346,7 +346,7 @@ export default function SettingsModelProviderDialog({
                     inputMode="numeric"
                     pattern="[0-9]*"
                     value={form.contextWindowTokens}
-                    placeholder="8192"
+                    placeholder={t("agent.providers.fields.contextWindowPlaceholder")}
                     disabled={busy}
                     autoComplete="off"
                     onChange={(event) => providers.updateForm("contextWindowTokens", event.target.value)}
@@ -362,7 +362,7 @@ export default function SettingsModelProviderDialog({
                   inputMode="numeric"
                   pattern="[0-9]*"
                   value={form.maxOutputTokens}
-                  placeholder="2048"
+                  placeholder={t("agent.providers.fields.maxOutputPlaceholder")}
                   disabled={busy}
                   autoComplete="off"
                   onChange={(event) => providers.updateForm("maxOutputTokens", event.target.value)}

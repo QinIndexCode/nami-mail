@@ -1,5 +1,5 @@
 import { type ReactNode, type RefObject } from "react";
-import { Archive, FilePenLine, Flag, Folder, Inbox, Layers, SendHorizontal, ShieldAlert, Star, Trash2 } from "lucide-react";
+import { Archive, FilePenLine, Flag, Folder, Inbox, Layers, LoaderCircle, SendHorizontal, ShieldAlert, Star, Trash2 } from "lucide-react";
 import { FileIcon, defaultStyles, type FileIconProps } from "react-file-icon";
 import { mediaKind } from "./attachments/catalog";
 import type { AttachmentKind } from "./attachmentPresentation";
@@ -112,4 +112,18 @@ export function FolderNavigationIcon({ specialUse, name }: { specialUse: string 
   // Flex-centering the inline svg kills the baseline/line-height drift that
   // made the icon sit visibly higher than the label text.
   return <span className="folder-nav-icon" aria-hidden="true">{icon}</span>;
+}
+
+export function SidebarCount({ count, loading, className, tooltip }: {
+  count?: number;
+  loading: boolean;
+  className?: string;
+  tooltip?: string;
+}) {
+  return (
+    <span className={`sidebar-end${loading ? " loading" : ""}`} aria-busy={loading || undefined}>
+      <span className="sidebar-spinner" aria-hidden="true"><LoaderCircle className="spin" size={13} /></span>
+      <em className={className} data-tooltip={count && !loading ? tooltip : undefined}>{count || ""}</em>
+    </span>
+  );
 }

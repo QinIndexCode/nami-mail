@@ -20,7 +20,7 @@ import {
   type AgentMcpServerInput,
   type AgentMcpServerSummary,
 } from "./mcp-server-store.js";
-import { createMcpAgentTools } from "./mcp-tool-adapter.js";
+import { createMcpAgentTools, type McpToolAdapterReport } from "./mcp-tool-adapter.js";
 import type { ToolRegistry } from "@nami/agent-core";
 
 export type AgentMcpServerList = {
@@ -31,6 +31,14 @@ export type AgentMcpServerList = {
 export type AgentMcpSyncReport = {
   connected: string[];
   failed: Array<{ id: string; label: string; error: string }>;
+  /** Per-server registration problems surfaced to the run as status messages. */
+  registration: Array<{
+    id: string;
+    label: string;
+    renamed: string[];
+    dropped: McpToolAdapterReport["dropped"];
+    schemaDowngraded: string[];
+  }>;
 };
 
 export class AgentMcpServerManager {
@@ -38,6 +46,7 @@ export class AgentMcpServerManager {
   // Live external MCP server processes and the registry names they contributed.
   private readonly mcpClients = new Map<string, McpStdioClient>();
   private readonly mcpServerToolNames = new Map<string, string[]>();
+  private readonly registrationReports = new Map<string, McpToolAdapterReport>();
   private readonly mcpFingerprints = new Map<string, string>();
   private mcpSyncPromise: Promise<AgentMcpSyncReport> | null = null;
 
@@ -141,18 +150,21 @@ export class AgentMcpServerManager {
     }
     const connected: string[] = [];
     const failed: AgentMcpSyncReport["failed"] = [];
+    const registration: AgentMcpSyncReport["registration"] = [];
     for (const configuration of configured) {
       if (!configuration.enabled) continue;
       if (signal?.aborted) break;
       try {
         await this.connect(configuration, signal);
         connected.push(configuration.id);
+        const report = this.registrationReports.get(configuration.id);
+        if (report) registration.push({ id: configuration.id, label: configuration.label, ...report });
       } catch (error) {
         const message = error instanceof Error ? error.message : "MCP 服务器连接失败。";
         failed.push({ id: configuration.id, label: configuration.label, error: message });
       }
     }
-    return { connected, failed };
+    return { connected, failed, registration };
   }
 
   private async connect(configuration: AgentMcpServerConfiguration, signal?: AbortSignal): Promise<void> {
@@ -184,12 +196,32 @@ export class AgentMcpServerManager {
     this.unregisterTools(serverId);
     const client = this.mcpClients.get(serverId);
     if (!client) return;
+    const report: McpToolAdapterReport = { renamed: [], dropped: [], schemaDowngraded: [] };
+    // Seed the collision set with every registered name so a clash with a
+    // built-in tool or another server is renamed (or reported), not silently
+    // skipped after register() rejects it.
+    const reserved = new Set(this.tools.list().map((descriptor) => descriptor.name));
     const registered: string[] = [];
-    for (const tool of createMcpAgentTools({ client, serverId, serverLabel, tools })) {
+    for (const tool of createMcpAgentTools({
+      client,
+      serverId,
+      serverLabel,
+      tools,
+      reservedNames: reserved,
+      report,
+    })) {
       const result = this.tools.register(tool);
-      if (result.ok) registered.push(tool.descriptor.name);
+      if (result.ok) {
+        registered.push(tool.descriptor.name);
+        reserved.add(tool.descriptor.name);
+      } else if (result.error.code === "CONFLICT") {
+        report.dropped.push({ name: tool.descriptor.name, reason: "collision" });
+      }
     }
     this.mcpServerToolNames.set(serverId, registered);
+    if (report.renamed.length || report.dropped.length || report.schemaDowngraded.length) {
+      this.registrationReports.set(serverId, report);
+    }
   }
 
   private unregisterTools(serverId: string): void {
@@ -197,6 +229,7 @@ export class AgentMcpServerManager {
       this.tools.unregister(name);
     }
     this.mcpServerToolNames.delete(serverId);
+    this.registrationReports.delete(serverId);
   }
 
   /** Names of every tool currently registered from an external MCP server. */
@@ -228,5 +261,6 @@ export class AgentMcpServerManager {
     this.mcpClients.clear();
     this.mcpServerToolNames.clear();
     this.mcpFingerprints.clear();
+    this.registrationReports.clear();
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { desktopBridge } from "../desktop";
 import { triggerBlobDownload } from "../attachmentZip";
 import type {
   AgentAccessLevel,
@@ -29,12 +30,16 @@ import type {
 } from "../types";
 import type { ExternalPairingSummary } from "../agentTypes";
 import type { Translate } from "../i18n";
+import { SettingsFieldHelp } from "./SettingsUIComponents";
 import ThemedSelect from "../ThemedSelect";
 import CopyButton from "../CopyButton";
 import { agentAccessLevelOptions } from "./settings-utils";
 
+type ConnectionsTab = "mcp" | "cli" | "pairings";
+
 export type SettingsConnectionsSectionProps = {
   t: Translate;
+  tabRequest?: { tab: ConnectionsTab };
   formatDate: (iso: string) => string;
   accounts: Account[];
   currentSettings: AppSettings;
@@ -160,6 +165,7 @@ const COMMON_CLI_COMMANDS = [
 
 export default function SettingsConnectionsSection({
   t,
+  tabRequest,
   formatDate,
   accounts,
   currentSettings,
@@ -170,9 +176,13 @@ export default function SettingsConnectionsSection({
   onBusyChange,
   overlayHostRef,
 }: SettingsConnectionsSectionProps) {
-  const [activeTab, setActiveTab] = useState<"mcp" | "cli" | "pairings">("mcp");
+  const [activeTab, setActiveTab] = useState<ConnectionsTab>(() => tabRequest?.tab ?? "mcp");
   const [selectedIde, setSelectedIde] = useState<IdePreset>("claude");
   const [selectedShell, setSelectedShell] = useState<ShellKind>("powershell");
+
+  useLayoutEffect(() => {
+    if (tabRequest) setActiveTab(tabRequest.tab);
+  }, [tabRequest]);
 
   // Pairings State
   const [pairings, setPairings] = useState<ExternalPairingSummary[] | null>(null);
@@ -181,27 +191,40 @@ export default function SettingsConnectionsSection({
   const [pendingRevokeId, setPendingRevokeId] = useState<string | null>(null);
   const [revokingBusy, setRevokingBusy] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+  const pairingLoads = useRef({ version: 0 });
 
   const loadPairings = useCallback(async () => {
+    const loads = pairingLoads.current;
+    const loadVersion = ++loads.version;
     if (demoMode) {
       setPairings([]);
+      setPairingsLoading(false);
+      setPairingsError(null);
       return;
     }
     setPairingsLoading(true);
     setPairingsError(null);
     try {
       const res = await api.agentPairings();
-      setPairings(res.pairings);
+      if (loadVersion === loads.version) setPairings(res.pairings);
     } catch (err) {
-      setPairingsError(t("settings.connections.pairings.loadFailed", { error: String(err) }));
+      if (loadVersion === loads.version) {
+        setPairingsError(t("settings.connections.pairings.loadFailed", { error: String(err) }));
+      }
     } finally {
-      setPairingsLoading(false);
+      if (loadVersion === loads.version) setPairingsLoading(false);
     }
   }, [demoMode, t]);
 
   useEffect(() => {
+    const loads = pairingLoads.current;
+    const unsubscribe = !demoMode ? desktopBridge()?.onExternalPairingsChanged?.(() => void loadPairings()) : undefined;
     void loadPairings();
-  }, [loadPairings]);
+    return () => {
+      unsubscribe?.();
+      loads.version++;
+    };
+  }, [demoMode, loadPairings]);
 
   // Overlay & Busy propagation
   const isOverlayOpen = Boolean(pendingRevokeId);
@@ -251,6 +274,36 @@ export default function SettingsConnectionsSection({
    * *why* a write tool is listed but not callable instead of leaving the user
    * to discover the tier gate through a failed call. */
   const mcpWritesLocked = currentSettings.agentMcpAccessLevel === "read-only";
+  const permission = activeTab === "pairings" ? null : (() => {
+    const key = activeTab === "mcp" ? "agentMcpAccessLevel" : "agentCliAccessLevel";
+    const currentLevel = currentSettings[key];
+    const detailKey = agentAccessLevelOptions.find(({ value }) => value === currentLevel)?.detailKey;
+    const label = t(`settings.connections.${activeTab}.accessLevelTitle`);
+    const id = `agent-${activeTab}-access-level-conn`;
+    return (
+      <label className="setting-select-row connections-access-row" htmlFor={id}>
+        <span>
+          <strong>
+            {label}
+            <SettingsFieldHelp text={t(`settings.connections.${activeTab}.accessLevelDesc`)} />
+          </strong>
+          {detailKey && <small id={`${id}-detail`}>{t(detailKey)}</small>}
+        </span>
+        <ThemedSelect
+          id={id}
+          value={currentLevel}
+          aria-label={label}
+          aria-describedby={detailKey ? `${id}-detail` : undefined}
+          disabled={controlsBusy}
+          onValueChange={(value) => requestAccessLevelChange({ [key]: value as AgentAccessLevel }, value as AgentAccessLevel, null)}
+        >
+          {agentAccessLevelOptions.map((option) => (
+            <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+          ))}
+        </ThemedSelect>
+      </label>
+    );
+  })();
 
   return (
     <section className="settings-section" data-settings-nav="connections" aria-labelledby="connections-settings">
@@ -259,14 +312,7 @@ export default function SettingsConnectionsSection({
         <div>
           <span id="connections-settings">
             {t("settings.connections.title")}
-            <span
-              className="field-help-icon"
-              data-tooltip={t("settings.connections.description")}
-              aria-label={t("settings.connections.description")}
-              tabIndex={0}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-            </span>
+            <SettingsFieldHelp text={t("settings.connections.description")} />
           </span>
         </div>
       </div>
@@ -282,37 +328,43 @@ export default function SettingsConnectionsSection({
       )}
 
       {/* Primary Sub-Navigation */}
-      <div className="connections-tabs" role="tablist">
+      <div className="connections-tabs" role="tablist" aria-labelledby="connections-settings">
         <button
           type="button"
           role="tab"
+          id="connections-mcp-tab"
+          aria-controls="connections-mcp-panel"
           aria-selected={activeTab === "mcp"}
           className={`connections-tab-btn${activeTab === "mcp" ? " active" : ""}`}
           onClick={() => setActiveTab("mcp")}
         >
-          <Server size={13} />
+          <Server size={13} aria-hidden="true" />
           <span>{t("settings.connections.tabs.mcp")}</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          id="connections-cli-tab"
+          aria-controls="connections-cli-panel"
           aria-selected={activeTab === "cli"}
           className={`connections-tab-btn${activeTab === "cli" ? " active" : ""}`}
           onClick={() => setActiveTab("cli")}
         >
-          <Terminal size={13} />
+          <Terminal size={13} aria-hidden="true" />
           <span>{t("settings.connections.tabs.cli")}</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          id="connections-pairings-tab"
+          aria-controls="connections-pairings-panel"
           aria-selected={activeTab === "pairings"}
           className={`connections-tab-btn${activeTab === "pairings" ? " active" : ""}`}
           onClick={() => setActiveTab("pairings")}
         >
-          <Shield size={13} />
+          <Shield size={13} aria-hidden="true" />
           <span>{t("settings.connections.tabs.pairings")}</span>
           {activePairingsCount > 0 && (
             <span className="connections-tab-count">{activePairingsCount}</span>
@@ -322,39 +374,24 @@ export default function SettingsConnectionsSection({
 
       {/* Tab 1: External AI MCP Server */}
       {activeTab === "mcp" && (
-        <div className="connections-tab-panel">
+        <div id="connections-mcp-panel" className="connections-tab-panel" role="tabpanel" aria-labelledby="connections-mcp-tab">
+          {permission}
           {/* Streamlined Setup Steps Banner */}
           <div className="connections-guide-banner">
-            <div className="connections-guide-status">
-              <div className="connections-guide-status-left">
-                <span className="status-dot online" aria-hidden="true" />
-                <span>{t("settings.connections.mcp.brokerActive")}</span>
+            <div className="connections-guide-check">
+              <div className="connections-guide-check-label">
+                <Terminal size={13} aria-hidden="true" />
+                <span>{t(!demoMode && desktopBridge() ? "settings.connections.mcp.checkConnection" : "settings.connections.mcp.checkConnectionOnHost")}</span>
               </div>
-              <div className="connections-perm-inline">
-                <label htmlFor="agent-mcp-access-level-conn" className="connections-perm-label">
-                  <span>{t("settings.connections.mcp.accessLevelTitle")}</span>
-                  <span
-                    className="field-help-icon"
-                    data-tooltip={t("settings.connections.mcp.accessLevelDesc")}
-                    aria-label={t("settings.connections.mcp.accessLevelDesc")}
-                    tabIndex={0}
-                  >
-                    <CircleHelp size={11} aria-hidden="true" />
-                  </span>
-                </label>
-                <ThemedSelect
-                  id="agent-mcp-access-level-conn"
-                  containerClassName="connections-compact-select"
-                  value={currentSettings.agentMcpAccessLevel}
-                  aria-label={t("settings.connections.mcp.accessLevelTitle")}
-                  disabled={controlsBusy}
-                  onValueChange={(value) => requestAccessLevelChange({ agentMcpAccessLevel: value as AgentAccessLevel }, value as AgentAccessLevel, null)}
-                >
-                  {agentAccessLevelOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-                  ))}
-                </ThemedSelect>
-              </div>
+              <CopyButton
+                className="secondary-button connections-inline-copy settings-copy-btn"
+                text="namimail status"
+                label={<code>namimail status</code>}
+                ariaLabel={t("settings.connections.mcp.copyStatusCommand")}
+                tooltip={t("settings.connections.mcp.copyStatusCommand")}
+                announcement={t("settings.connections.mcp.copiedCommand")}
+                size={10}
+              />
             </div>
 
             <div className="connections-steps-row">
@@ -368,14 +405,7 @@ export default function SettingsConnectionsSection({
                       {t("settings.connections.mcp.step1Done")}
                     </span>
                   ) : null}
-                  <span
-                    className="field-help-icon"
-                    data-tooltip={t("settings.connections.mcp.step1Desc")}
-                    aria-label={t("settings.connections.mcp.step1Desc")}
-                    tabIndex={0}
-                  >
-                    <CircleHelp size={11} aria-hidden="true" />
-                  </span>
+                  <SettingsFieldHelp text={t("settings.connections.mcp.step1Desc")} />
                 </span>
                 <CopyButton
                   className="secondary-button connections-inline-copy settings-copy-btn"
@@ -392,14 +422,7 @@ export default function SettingsConnectionsSection({
                 <span className="connections-step-num">2</span>
                 <span className="connections-step-text">
                   <span>{t("settings.connections.mcp.step2Title")}</span>
-                  <span
-                    className="field-help-icon"
-                    data-tooltip={t("settings.connections.mcp.step2Desc")}
-                    aria-label={t("settings.connections.mcp.step2Desc")}
-                    tabIndex={0}
-                  >
-                    <CircleHelp size={11} aria-hidden="true" />
-                  </span>
+                  <SettingsFieldHelp text={t("settings.connections.mcp.step2Desc")} />
                 </span>
               </div>
 
@@ -407,14 +430,7 @@ export default function SettingsConnectionsSection({
                 <span className="connections-step-num">3</span>
                 <span className="connections-step-text">
                   <span>{t("settings.connections.mcp.step3Title")}</span>
-                  <span
-                    className="field-help-icon"
-                    data-tooltip={t("settings.connections.mcp.step3Desc")}
-                    aria-label={t("settings.connections.mcp.step3Desc")}
-                    tabIndex={0}
-                  >
-                    <CircleHelp size={11} aria-hidden="true" />
-                  </span>
+                  <SettingsFieldHelp text={t("settings.connections.mcp.step3Desc")} />
                 </span>
               </div>
             </div>
@@ -424,24 +440,18 @@ export default function SettingsConnectionsSection({
           <div className="connections-subheading">
             <span className="connections-title-with-help">
               <span>{t("settings.connections.mcp.clientConfigTitle")}</span>
-              <span
-                className="field-help-icon"
-                data-tooltip={t("settings.connections.mcp.clientConfigSubtitle")}
-                aria-label={t("settings.connections.mcp.clientConfigSubtitle")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("settings.connections.mcp.clientConfigSubtitle")} />
             </span>
           </div>
 
-          <div className="connections-ide-tabs" role="tablist">
+          <div className="connections-ide-tabs" role="group" aria-label={t("settings.connections.mcp.clientConfigTitle")}>
             {(["claude", "cursor", "vscode", "windsurf", "generic"] as const).map((key) => {
               const active = selectedIde === key;
               return (
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={active}
                   className={`secondary-button connections-shell-tab${active ? " active" : ""}`}
                   onClick={() => setSelectedIde(key)}
                 >
@@ -549,76 +559,46 @@ export default function SettingsConnectionsSection({
 
       {/* Tab 2: External Terminal CLI */}
       {activeTab === "cli" && (
-        <div className="connections-tab-panel">
-          {/* Multi-Shell Tabs and Inlined Permission */}
+        <div id="connections-cli-panel" className="connections-tab-panel" role="tabpanel" aria-labelledby="connections-cli-tab">
+          {permission}
           <div className="connections-subheading">
             <span className="connections-title-with-help">
               <span>{t("settings.connections.cli.quickstartTitle")}</span>
-              <span
-                className="field-help-icon"
-                data-tooltip={t("settings.connections.cli.desc")}
-                aria-label={t("settings.connections.cli.desc")}
-                tabIndex={0}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
+              <SettingsFieldHelp text={t("settings.connections.cli.desc")} />
             </span>
           </div>
 
-          <div className="connections-toolbar-row">
-            <div className="connections-shell-tabs">
-              {(["powershell", "cmd", "bash"] as const).map((shell) => {
-                const active = selectedShell === shell;
-                return (
-                  <button
-                    key={shell}
-                    type="button"
-                    className={`secondary-button connections-shell-tab${active ? " active" : ""}`}
-                    onClick={() => setSelectedShell(shell)}
-                  >
-                    {t(SHELL_LABEL_KEYS[shell])}
-                  </button>
-                );
-              })}
+          <div className="connections-code-card">
+            <div className="connections-code-meta">
+              <div className="connections-shell-tabs" role="group" aria-label={t("settings.connections.cli.quickstartTitle")}>
+                {(["powershell", "cmd", "bash"] as const).map((shell) => {
+                  const active = selectedShell === shell;
+                  return (
+                    <button
+                      key={shell}
+                      type="button"
+                      aria-pressed={active}
+                      className={`secondary-button connections-shell-tab${active ? " active" : ""}`}
+                      onClick={() => setSelectedShell(shell)}
+                    >
+                      {t(SHELL_LABEL_KEYS[shell])}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="connections-code-actions">
+                <CopyButton
+                  className="secondary-button settings-copy-btn"
+                  text={t(shellScriptKey(selectedShell))}
+                  ariaLabel={t("settings.connections.cli.copyScript")}
+                  copiedAriaLabel={t("settings.connections.cli.copiedScript")}
+                  label={t("settings.connections.cli.copyScript")}
+                  copiedLabel={t("settings.connections.cli.copiedScript")}
+                  announcement={t("settings.connections.cli.copiedScript")}
+                  size={12}
+                />
+              </div>
             </div>
-
-            <div className="connections-perm-inline">
-              <label htmlFor="agent-cli-access-level-conn" className="connections-perm-label">
-                <span>{t("settings.connections.cli.accessLevelTitle")}</span>
-                <span
-                  className="field-help-icon"
-                  data-tooltip={t("settings.connections.cli.accessLevelDesc")}
-                  aria-label={t("settings.connections.cli.accessLevelDesc")}
-                  tabIndex={0}
-                >
-                  <CircleHelp size={11} aria-hidden="true" />
-                </span>
-              </label>
-              <ThemedSelect
-                id="agent-cli-access-level-conn"
-                containerClassName="connections-compact-select"
-                value={currentSettings.agentCliAccessLevel}
-                aria-label={t("settings.connections.cli.accessLevelTitle")}
-                disabled={controlsBusy}
-                onValueChange={(value) => requestAccessLevelChange({ agentCliAccessLevel: value as AgentAccessLevel }, value as AgentAccessLevel, null)}
-              >
-                {agentAccessLevelOptions.map((option) => (
-                  <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
-                ))}
-              </ThemedSelect>
-            </div>
-          </div>
-          <div className="connections-shell-wrap">
-            <CopyButton
-              className="secondary-button connections-shell-copy-btn settings-copy-btn"
-              text={t(shellScriptKey(selectedShell))}
-              ariaLabel={t("settings.connections.cli.copyScript")}
-              copiedAriaLabel={t("settings.connections.cli.copiedScript")}
-              label={t("settings.connections.cli.copyScript")}
-              copiedLabel={t("settings.connections.cli.copiedScript")}
-              announcement={t("settings.connections.cli.copiedScript")}
-              size={12}
-            />
             <pre className="connections-code-block">
               <code>{t(shellScriptKey(selectedShell))}</code>
             </pre>
@@ -672,14 +652,7 @@ export default function SettingsConnectionsSection({
               <Laptop size={14} />
               <span className="connections-title-with-help">
                 <span>{t("settings.connections.cli.serviceStatus")}</span>
-                <span
-                  className="field-help-icon"
-                  data-tooltip={t("settings.connections.cli.serviceHint")}
-                  aria-label={t("settings.connections.cli.serviceHint")}
-                  tabIndex={0}
-                >
-                  <CircleHelp size={12} aria-hidden="true" />
-                </span>
+                <SettingsFieldHelp text={t("settings.connections.cli.serviceHint")} />
               </span>
             </div>
             <div className="connections-service-cmds">
@@ -692,19 +665,12 @@ export default function SettingsConnectionsSection({
 
       {/* Tab 3: Authorized Client Pairings */}
       {activeTab === "pairings" && (
-        <div className="connections-tab-panel">
+        <div id="connections-pairings-panel" className="connections-tab-panel" role="tabpanel" aria-labelledby="connections-pairings-tab">
           <div className="setting-row">
             <div>
               <strong className="connections-title-with-help">
                 <span>{t("settings.connections.pairings.title")}</span>
-                <span
-                  className="field-help-icon"
-                  data-tooltip={t("settings.connections.pairings.desc")}
-                  aria-label={t("settings.connections.pairings.desc")}
-                  tabIndex={0}
-                >
-                  <CircleHelp size={12} aria-hidden="true" />
-                </span>
+                <SettingsFieldHelp text={t("settings.connections.pairings.desc")} />
               </strong>
             </div>
             <button

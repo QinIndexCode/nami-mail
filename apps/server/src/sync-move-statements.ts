@@ -79,6 +79,23 @@ export type TrashMirrorRow = {
   all_mail_archived: number | null;
 };
 
+/** The move-relevant columns of one cached message row. */
+export type MoveMessageFields = {
+  account_id: string;
+  mailbox: string;
+  uid: number;
+  flags_json: string;
+  remote_id_lookup: string | null;
+  pending_move_destination: string | null;
+  pending_move_state: string | null;
+  /**
+   * The generation of `mailbox` as the cache recorded it. Read in the same
+   * statement as the row, so it is the generation this UID was last written
+   * under -- falling back to it is the best evidence an immediate move has.
+   */
+  origin_uid_validity?: string | null;
+};
+
 /** The driver's default prepared-statement type, resolved through a helper. */
 function compile(db: DatabaseHandle, sql: string) {
   return db.prepare(sql);
@@ -448,4 +465,131 @@ export function removeTrashSystemViewMirrors(
       });
     }
   }
+}
+
+/**
+ * Persists the UIDPLUS-confirmed outcome of a provider MOVE: the row is
+ * rebound to the exact destination UID and duplicate destination rows from a
+ * cached \All copy are dropped. Shared by single-message moves and aggregated
+ * batch moves so both keep identical intent/UIDPLUS semantics.
+ */
+export function applyMoveConfirmedUidPlus(
+  db: DatabaseHandle,
+  messageId: string,
+  message: MoveMessageFields,
+  destination: MoveDestination,
+  destinationUid: number,
+  agentEvents?: AgentMailEventSink,
+  agentLease?: ReturnType<NonNullable<AgentMailEventSink["acquireLease"]>>,
+): void {
+  db.transaction(() => {
+    const statements = moveStatements(db);
+    // Gmail can already have a cached \All copy. UIDPLUS proves this is
+    // the same server message, so preserve the current UI-facing id. The read
+    // has to precede the DELETE below: it is what tells the Agent sink which
+    // row ids disappeared, and by then the DELETE would have already removed
+    // every one of them.
+    const duplicateDestinationRows = statements.uidPlusDuplicateRows.all(message.account_id, destination.path, destinationUid, messageId) as MoveDuplicateRow[];
+    statements.uidPlusRemoveDestinationRows.run(message.account_id, destination.path, destinationUid, messageId);
+    const updated = statements.uidPlusConfirm.run(destination.path, destinationUid, destination.special_use === "\\All" ? 1 : null, messageId);
+    if (updated.changes !== 1) throw new Error("Move intent was not available for UIDPLUS reconciliation.");
+    if (destination.special_use === "\\Trash") {
+      removeTrashSystemViewMirrors(statements, message, messageId, agentEvents, agentLease);
+    }
+    if (agentEvents && agentLease) {
+      for (const duplicate of duplicateDestinationRows) {
+        agentEvents.messageDeletedWithinTransaction(agentLease, duplicate.id, {
+          reason: "move-destination-duplicate",
+          mailbox: duplicate.mailbox,
+          uid: duplicate.uid,
+          remoteIdLookup: duplicate.remote_id_lookup,
+          flagsJson: duplicate.flags_json,
+          allMailArchived: duplicate.all_mail_archived,
+        });
+      }
+      agentEvents.messageUpsertedWithinTransaction(agentLease, messageId, {
+        transition: "move-confirmed",
+        mailbox: destination.path,
+        uid: destinationUid,
+        remoteIdLookup: message.remote_id_lookup,
+        flagsJson: message.flags_json,
+        allMailArchived: destination.special_use === "\\All" ? 1 : null,
+      });
+    }
+  })();
+}
+
+/**
+ * Persists a provider MOVE on a server without UIDPLUS: the encrypted source
+ * row is kept durable at the destination and marked 'confirmed' so a later
+ * sync can reconcile the exact opaque remote identifier.
+ */
+export function applyMovePendingReconciliation(
+  db: DatabaseHandle,
+  messageId: string,
+  message: MoveMessageFields,
+  destination: MoveDestination,
+  agentEvents?: AgentMailEventSink,
+  agentLease?: ReturnType<NonNullable<AgentMailEventSink["acquireLease"]>>,
+): { refreshPending: boolean; locationUnverified: boolean } {
+  db.transaction(() => {
+    const statements = moveStatements(db);
+    const candidateUid = cachedDestinationCandidateUid(
+      statements,
+      message.account_id,
+      destination.path,
+      message.remote_id_lookup,
+      messageId,
+    );
+    // The read still precedes the DELETE, and both stay behind the same
+    // `remote_id_lookup` guard as before: without a stable remote identity
+    // there is no destination copy to recognise, so neither statement is
+    // compiled nor run.
+    const duplicateDestinationRows = message.remote_id_lookup
+      ? statements.reconcileDuplicateRows.all(message.account_id, destination.path, message.remote_id_lookup, messageId) as MoveDuplicateRow[]
+      : [];
+    if (message.remote_id_lookup) {
+      statements.reconcileRemoveDestinationRows.run(message.account_id, destination.path, message.remote_id_lookup, messageId);
+    }
+    const localPendingUid = pendingMoveUid(statements, message.account_id, message.mailbox, message.uid);
+    const confirmed = statements.reconcileConfirm.run(
+      localPendingUid,
+      destination.path,
+      candidateUid,
+      destination.special_use,
+      destination.special_use === "\\All" ? 1 : null,
+      messageId,
+    );
+    if (confirmed.changes !== 1) throw new Error("Move intent was not available for pending reconciliation.");
+    if (destination.special_use === "\\Trash") {
+      removeTrashSystemViewMirrors(statements, message, messageId, agentEvents, agentLease);
+    }
+    if (agentEvents && agentLease) {
+      for (const duplicate of duplicateDestinationRows) {
+        agentEvents.messageDeletedWithinTransaction(agentLease, duplicate.id, {
+          reason: "move-destination-duplicate",
+          mailbox: duplicate.mailbox,
+          uid: duplicate.uid,
+          remoteIdLookup: duplicate.remote_id_lookup,
+          flagsJson: duplicate.flags_json,
+          allMailArchived: duplicate.all_mail_archived,
+        });
+      }
+      agentEvents.messageUpsertedWithinTransaction(agentLease, messageId, {
+        transition: "move-confirmed-pending-reconciliation",
+        mailbox: message.mailbox,
+        uid: localPendingUid,
+        destination: destination.path,
+        destinationSpecialUse: destination.special_use,
+        remoteIdLookup: message.remote_id_lookup,
+        flagsJson: message.flags_json,
+        candidateUid,
+        allMailArchived: destination.special_use === "\\All" ? 1 : null,
+      });
+    }
+  })();
+  return {
+    refreshPending: message.remote_id_lookup !== null,
+    locationUnverified: message.remote_id_lookup === null,
+  };
 }

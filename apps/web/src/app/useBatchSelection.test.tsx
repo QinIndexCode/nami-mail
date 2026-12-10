@@ -97,7 +97,7 @@ function snapshotContextFor(target: MailStore): SnapshotContext {
   return { query: target.getQuery(), view: "inbox", recentlyReadIds: new Set(), pendingArchiveMoves: [] };
 }
 
-function Harness() {
+function Harness({ listScopeKey = "inbox" }: { listScopeKey?: string }) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const [selectAllPaged, setSelectAllPagedState] = useState(false);
   const [matchingTotal, setMatchingTotal] = useState(mailbox.length);
@@ -151,8 +151,8 @@ function Harness() {
     sortOrder: "newest", filteredMessages: state.messages, store,
     loadedServerMessageCount: mailbox.length, currentMessageTotal: matchingTotal, searchScope: "view", debouncedQuery: "",
     selectedAccount: "all", selectedFolder: "", view: "inbox", attachmentKindFilter: undefined,
-    dateBounds: { after: undefined, before: undefined }, load: fullLoad, loadRef,
-    reconcileRef, loadRequestRef,
+    dateBounds: { after: undefined, before: undefined }, loadRef,
+    reconcileRef, loadRequestRef, selectionEnabled: true, listScopeKey,
     selectAllPaged, setSelectAllPaged, pendingBatchDelete, setPendingBatchDelete,
   });
   displayed = state.messages;
@@ -454,6 +454,22 @@ it("drops explicit ids as well when the list itself changes", async () => {
 
   expect(current.selectionMode).toBe(false);
   expect(current.selectedMessageIds.size).toBe(0);
+});
+
+it("preserves the new view's selection when an earlier batch is accepted", async () => {
+  let acceptBatch!: (result: unknown) => void;
+  mocks.create.mockImplementationOnce(() => new Promise((resolve) => { acceptBatch = resolve; }));
+  await act(async () => { setMatchingTotalState(mailbox.length + 9); });
+  await act(async () => current.selectAllVisibleMessages());
+  await act(async () => { await current.batchUpdateFlags({ flagged: true }, "success"); });
+  expect(mocks.create).toHaveBeenCalledTimes(1);
+
+  await act(async () => root.render(<Harness listScopeKey="unread" />));
+  await act(async () => current.resetSelectionOnFullLoad(true));
+  await act(async () => current.toggleMessageSelected("m1"));
+  await act(async () => acceptBatch({ ok: true, jobId: null, updated: 1, failed: 0 }));
+  expect(current.selectionMode).toBe(true);
+  expect([...current.selectedMessageIds]).toEqual(["m1"]);
 });
 
 it("takes a predicate move's rows out of the view at acceptance, not at settlement", async () => {

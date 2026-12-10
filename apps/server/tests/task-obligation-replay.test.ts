@@ -166,7 +166,7 @@ describe("task obligation replay", () => {
       BEGIN SELECT RAISE(ABORT, 'failure count write refused'); END
     `);
 
-    const hooks = createTaskHooks({ db, now: () => FIXED_NOW });
+    const hooks = createTaskHooks({ db, masterKey: MASTER_KEY, now: () => FIXED_NOW });
     const task = taskRow(db, taskId)!;
     expect(() => hooks.onTaskPermanentFailure!(task, openTaskPayload(MASTER_KEY, task)))
       .toThrow("failure count write refused");
@@ -221,7 +221,7 @@ describe("task obligation replay", () => {
     // settle, then BOTH hooks (`scheduler.ts` fires the permanent-failure one
     // in addition, and the flags remainder report lives there).
     settleTask(db, taskId, "failed", { message: "provider refused" }, FIXED_NOW);
-    const hooks = createTaskHooks({ db, now: () => FIXED_NOW });
+    const hooks = createTaskHooks({ db, masterKey: MASTER_KEY, now: () => FIXED_NOW });
     const settled = { ...taskRow(db, taskId)!, status: "failed" as const };
     hooks.onTaskSettled!(settled, openTaskPayload(MASTER_KEY, settled));
     hooks.onTaskPermanentFailure!(settled, openTaskPayload(MASTER_KEY, settled));
@@ -235,6 +235,33 @@ describe("task obligation replay", () => {
     expect(flagState(db, "msg-1").flags_json).toBe(baseline);
   });
 
+  it("replays only missing flag settlements across overlapping pushes", () => {
+    db = fixture(1).db;
+    const read = acceptFlags(db, ["msg-1"]);
+    const star = acceptFlags(db, ["msg-1"], { flagged: true });
+
+    settleTask(db, read, "completed", null, FIXED_NOW);
+    expect(replay(db)).toBeGreaterThan(0);
+    expect(flagState(db, "msg-1")).toEqual({
+      flags_json: JSON.stringify(["\\Seen", "\\Flagged"]), pending_flags_push: 1,
+      pending_flags_base_json: JSON.stringify(["\\Seen"]),
+    });
+    expect(replay(db)).toBe(0);
+
+    settleTask(db, star, "failed", null, FIXED_NOW);
+    replay(db);
+    expect(flagState(db, "msg-1")).toMatchObject({ flags_json: JSON.stringify(["\\Seen"]), pending_flags_push: 0 });
+
+    // A subsequent sync observed the message as unread again. That newer
+    // baseline must survive replay while another star update is still pending.
+    db.prepare("UPDATE messages SET flags_json = '[]' WHERE id = 'msg-1'").run();
+    acceptFlags(db, ["msg-1"], { flagged: true });
+    expect(replay(db)).toBe(0);
+    expect(flagState(db, "msg-1")).toEqual({
+      flags_json: JSON.stringify(["\\Flagged"]), pending_flags_push: 1, pending_flags_base_json: "[]",
+    });
+  });
+
   it("leaves a completed flags task's markers alone when a newer live push holds them", () => {
     // The replay re-runs the marker clear for every terminal row, completed
     // ones included, so it must respect the same protection the hook does: a
@@ -243,7 +270,7 @@ describe("task obligation replay", () => {
     db = world.db;
     const first = acceptFlags(db, ["msg-1"]);
     settleTask(db, first, "completed", null, FIXED_NOW);
-    createTaskHooks({ db, now: () => FIXED_NOW }).onTaskSettled!(
+    createTaskHooks({ db, masterKey: MASTER_KEY, now: () => FIXED_NOW }).onTaskSettled!(
       { ...taskRow(db, first)!, status: "completed" },
       openTaskPayload(MASTER_KEY, taskRow(db, first)!),
     );

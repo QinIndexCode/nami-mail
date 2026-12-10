@@ -44,20 +44,45 @@ function sanitizeMcpToolName(name: string): string {
   return cleaned;
 }
 
-function uniqueToolName(serverId: string, mcpToolName: string, used: Set<string>): string | undefined {
+type ToolNameHooks = {
+  /** Called once per collision-suffix attempt; truncation alone does not call it. */
+  onRename?: () => void;
+  onDrop?: (reason: "invalid_name" | "overlong") => void;
+};
+
+function uniqueToolName(
+  serverId: string,
+  mcpToolName: string,
+  used: Set<string>,
+  hooks?: ToolNameHooks,
+): string | undefined {
   const prefix = serverSlug(serverId);
   const base = sanitizeMcpToolName(mcpToolName);
   const budget = toolNameMaxLength - prefix.length - 1;
   const candidate = `${prefix}.${base.slice(0, Math.max(1, budget))}`;
-  if (candidate.length > toolNameMaxLength) return undefined;
-  if (!toolNameSchema.safeParse(candidate).success) return undefined;
+  if (candidate.length > toolNameMaxLength) {
+    hooks?.onDrop?.("overlong");
+    return undefined;
+  }
+  if (!toolNameSchema.safeParse(candidate).success) {
+    hooks?.onDrop?.("invalid_name");
+    return undefined;
+  }
   let unique = candidate;
   let suffix = 2;
   while (used.has(unique)) {
+    hooks?.onRename?.();
     const label = `${base.slice(0, Math.max(1, budget - 3))}-${suffix}`;
     unique = `${prefix}.${label}`;
     suffix += 1;
-    if (!toolNameSchema.safeParse(unique).success || unique.length > toolNameMaxLength) return undefined;
+    if (!toolNameSchema.safeParse(unique).success) {
+      hooks?.onDrop?.("invalid_name");
+      return undefined;
+    }
+    if (unique.length > toolNameMaxLength) {
+      hooks?.onDrop?.("overlong");
+      return undefined;
+    }
   }
   used.add(unique);
   return unique;
@@ -148,11 +173,26 @@ export function jsonSchemaToZod(schema: unknown): z.ZodType {
   return z.unknown();
 }
 
+export type McpToolDropReason = "invalid_name" | "overlong" | "collision";
+
+/** What the adapter had to change or drop while registering one server's tools. */
+export type McpToolAdapterReport = {
+  /** Registry names that needed a collision suffix (length truncation is not a rename). */
+  renamed: string[];
+  dropped: Array<{ name: string; reason: McpToolDropReason }>;
+  /** Registry names whose concrete JSON Schema shape could not be converted. */
+  schemaDowngraded: string[];
+};
+
 export type McpToolAdapterOptions = {
   client: McpStdioClient;
   serverId: string;
   serverLabel: string;
   tools: readonly McpDiscoveredTool[];
+  /** Names already taken by built-in or other-server tools; seeded into the collision set. */
+  reservedNames?: Iterable<string>;
+  /** Filled in place; the return type stays AgentTool[] for existing callers. */
+  report?: McpToolAdapterReport;
 };
 
 function mcpToolDescription(tool: McpDiscoveredTool, serverLabel: string): string {
@@ -165,11 +205,20 @@ function mcpToolDescription(tool: McpDiscoveredTool, serverLabel: string): strin
 
 /** Builds AgentTool instances for every discovered MCP tool. */
 export function createMcpAgentTools(options: McpToolAdapterOptions): AgentTool[] {
-  const usedNames = new Set<string>();
+  const usedNames = new Set<string>(options.reservedNames ?? []);
   const tools: AgentTool[] = [];
   for (const tool of options.tools) {
-    const name = uniqueToolName(options.serverId, tool.name, usedNames);
+    let renamed = false;
+    const name = uniqueToolName(options.serverId, tool.name, usedNames, {
+      onRename: () => { renamed = true; },
+      onDrop: (reason) => options.report?.dropped.push({ name: tool.name, reason }),
+    });
     if (!name) continue;
+    if (renamed) options.report?.renamed.push(name);
+    const inputSchema = jsonSchemaToZod(tool.inputSchema);
+    if (!isOpenSchema(tool.inputSchema) && inputSchema instanceof z.ZodUnknown) {
+      options.report?.schemaDowngraded.push(name);
+    }
     // MCP annotations are optional and may be missing entirely. Only a tool
     // that explicitly declares readOnlyHint (and is not destructive) is
     // classified read; anything else is treated as a write tool: hidden from
@@ -190,7 +239,7 @@ export function createMcpAgentTools(options: McpToolAdapterOptions): AgentTool[]
     };
     tools.push({
       descriptor,
-      inputSchema: jsonSchemaToZod(tool.inputSchema),
+      inputSchema,
       outputSchema: z.unknown(),
       ...(readOnly ? {} : {
         confirmationPreview: (input: unknown, locale?: string) => mcpWriteConfirmationPreview(locale, tool.name, options.serverLabel, input),

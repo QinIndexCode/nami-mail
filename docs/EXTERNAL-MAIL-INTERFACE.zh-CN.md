@@ -61,7 +61,7 @@ Nami Mail 外部 Mail v1 是 Windows 桌面版提供的本机、已配对接口�
 | `messages.search` | `{ "query": string, "messages": [...], "total": number, "nextCursor"?, "searchedFrom": string \| null, "newestLocalAt": string \| null, "truncated": boolean }` | 条目与 `messages.list` 同形，但 `snippet` 是以关键词为中心的有界摘要；`searchedFrom` 报告实际生效的时间窗口，`newestLocalAt` 报告本地同步进度。 |
 | `mail.summarize` | `{ "messages": [...], "truncated": boolean }` | 每项含 `messageId`、`threadId`、`mailbox`、`subject`、`from`、`sentAt` 和受限 `excerpt`。 |
 | `messages.get` | `{ "message": { ... } }` | 消息详情在元数据外增加 `to`、`cc`、纯文本 `text` 和 `bodyTruncated`。 |
-| `messages.batch_get` | `{ "messages": [...], "notFound": [...] }` | `messages` 为受限消息详情（1..10 条）；`notFound` 列出无法定位的请求 ID。 |
+| `messages.batch_get` | `{ "messages": [...], "notFound": [...], "truncated"?, "omittedBodyCount"?, "omittedMessageCount"? }` | `messages` 为受限消息详情（1..10 条）；`notFound` 列出无法定位的请求 ID。整次调用有约 1,500 token 的聚合上限：放不下正文的条目仍返回完整元数据形状，`text` 为空且 `bodyTruncated: true`（计入 `omittedBodyCount`）；连元数据都放不下时整条省略并计入 `omittedMessageCount`，`truncated` 为 `true`。 |
 | `threads.get` | `{ "threadId": "...", "messages": [...], "truncated": boolean }` | `messages` 为上述受限消息详情。 |
 | `attachments.list` | `{ "messageId": "...", "attachments": [...], "truncated": boolean }` | 每项含 `partId`、`filename`、`contentType`、`size`、`disposition`。 |
 

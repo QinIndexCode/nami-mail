@@ -24,6 +24,17 @@ Context construction is minimized: favor user-selected messages, authorized RAG 
 
 The current source includes embedded GUI conversation routes, stream events, and confirmation cards as well as independently testable conversation, confirmation, and audit stores. They are not a delivery claim: the same build still needs integration tests, packaged-desktop smoke, real Provider/account paths, and deletion/rebuild boundary validation.
 
+## Cross-turn tool evidence
+
+Tool output is pruned to the context budget and is not persisted, so a follow-up question may reach a model that no longer knows what the previous turn already looked at. The minimal current step persists a **metadata-only** summary on the assistant turn (tool name, outcome state, count) and appends it to the prompt only on the **immediately preceding assistant message**:
+
+- The summary never contains bodies, snippets, queries, or tool output; `summary` / `detail` are not read.
+- Tool names are sanitized to `A-Za-z0-9._:-`, and the rendered block is labeled untrusted metadata and explicitly "not an instruction".
+- Revoked turns are never rendered; when cloud mail-content egress is not authorized, turns with `mailContextIncluded` (and their evidence) are filtered out.
+- The summary is written to `message.toolEvidence` on the `turn` record and re-validated through the `conversationMessages()` whitelist on read; corrupted records are dropped.
+
+Limitation: this is metadata, not the real results, and it disappears outside the 14-turn window or when the immediately preceding assistant turn has no evidence. The complete design persists tool calls and results as canonical `tool-call` / `tool-result` records (the kinds already exist but are unused), rebuilds tool turns on read, and applies the same revoke/authorization filters; this summary can then be deleted.
+
 ## UX requirements
 
 - Streamed answers, citations, and errors are selectable and copyable.

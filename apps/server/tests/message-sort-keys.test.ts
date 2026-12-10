@@ -451,7 +451,7 @@ describe("write-point value equivalence", () => {
     // because a SET expression cannot see the new mailbox.
     setFolders([{ path: "Archive", specialUse: "\\Archive" }]);
     insertMessage(db, { id: "moved", mailbox: "INBOX", sentAt: "2026-05-01T10:00:00.000Z", createdAt: "2026-05-01T10:00:00.000Z" });
-    client.messageMove.mockResolvedValue({ path: "INBOX", destination: "Archive", uidMap: new Map([[uidSequence, 77]]) });
+    client.messageMove.mockResolvedValue({ path: "INBOX", destination: "Archive", uidMap: new Map([[uidSequence, 77]]), uidValidity: 1n });
 
     await expect(moveMessage(db, masterKey, "moved", "archive")).resolves.toMatchObject({ destination: "Archive" });
 

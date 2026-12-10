@@ -60,7 +60,7 @@ type PendingToolUse = {
  * `tool_use` content blocks. Adjacent messages with the same role are merged
  * because the Anthropic API rejects consecutive assistant turns.
  */
-function anthropicMessages(request: ProviderChatRequest, names: ProviderToolNames): { system?: string; messages: unknown[] } {
+export function anthropicMessages(request: ProviderChatRequest, names: ProviderToolNames): { system?: string; messages: unknown[] } {
   const systemParts: string[] = [];
   const rest: ProviderChatMessage[] = [];
   for (const message of request.messages) {

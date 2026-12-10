@@ -1377,11 +1377,11 @@ it("keeps an Agent stream running after the client closes its response", async (
         username_mode, status, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(accountId, `${accountId}@example.com`, "custom", "Job provider", "encrypted", "127.0.0.1", 1, 1, "127.0.0.1", 1, 1, "email", "connected", now);
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run(accountId, "INBOX", "INBOX", "\\Inbox");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run(accountId, "INBOX", "INBOX", "\\Inbox", "1");
     if (archiveFolder) {
-      db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-        .run(accountId, "Archive", "Archive", "\\Archive");
+      db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+        .run(accountId, "Archive", "Archive", "\\Archive", "1");
     }
     const insertMessage = db.prepare(`
       INSERT INTO messages (
@@ -1830,7 +1830,7 @@ it("keeps an Agent stream running after the client closes its response", async (
 
   it("moves every message matching a view predicate behind one job", async () => {
     const mailClient = readyMailClient();
-    mailClient.messageMove.mockImplementation(async () => ({ uidMap: new Map([[41, 101]]) }));
+    mailClient.messageMove.mockImplementation(async () => ({ uidMap: new Map([[41, 101]]), uidValidity: 1n }));
     imapClientForAccount.mockReturnValue(mailClient);
     const { now, insertMessage } = seedJobAccount("job-move", true);
     insertMessage.run("job-move-1", "job-move", "INBOX", 41, "Move me", "Demo", "demo@example.com", "[]", now, "m", "m", "", "[]", 0, 10, now);
@@ -1871,11 +1871,11 @@ it("keeps an Agent stream running after the client closes its response", async (
     // SPECIAL-USE (some providers localise the folder path, so the path alone
     // is not a match).
     const mailClient = readyMailClient();
-    mailClient.messageMove.mockImplementation(async () => ({ uidMap: new Map([[41, 101]]) }));
+    mailClient.messageMove.mockImplementation(async () => ({ uidMap: new Map([[41, 101]]), uidValidity: 1n }));
     imapClientForAccount.mockReturnValue(mailClient);
     const { now, insertMessage } = seedJobAccount("job-move-junk");
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("job-move-junk", "Junk", "Junk", "\\Junk");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("job-move-junk", "Junk", "Junk", "\\Junk", "1");
     insertMessage.run("job-junk-1", "job-move-junk", "INBOX", 41, "Spam", "Demo", "demo@example.com", "[]", now, "s", "s", "", "[]", 0, 10, now);
 
     const created = await app.inject({

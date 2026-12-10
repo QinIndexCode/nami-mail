@@ -17,27 +17,27 @@
   },
   "dependencies": {
     "@fastify/cors": "^11.4.1",
-    "@fastify/static": "^10.1.10",
+    "@fastify/static": "^11.0.0",
     "@nami/agent-contracts": "file:../../packages/agent-contracts",
     "@nami/agent-core": "file:../../packages/agent-core",
     "better-sqlite3-multiple-ciphers": "^13.1.1",
-    "dotenv": "^18.0.9",
+    "dotenv": "^18.0.10",
     "fastify": "^5.12.8",
     "imapflow": "^2.11.0",
     "mailparser": "^3.9.15",
     "nodemailer": "^10.3.1",
-    "oauth4webapi": "^3.8.6",
+    "oauth4webapi": "^3.8.9",
     "sharp": "^0.35.5",
     "yazl": "^3.3.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/mailparser": "^3.4.6",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.1",
     "@types/yazl": "^3.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

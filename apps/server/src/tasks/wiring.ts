@@ -10,7 +10,7 @@ import { createSnoozeRunner, type SnoozeRunnerDeps } from "./kinds/snooze.js";
 import { createUndoRunner, failPendingUndoItems } from "./kinds/undo.js";
 import { createTaskRegistry } from "./registry.js";
 import { startTaskScheduler } from "./scheduler.js";
-import { clearConfirmedFlagsMarkers, frozenFlagsMessageIds, latchUndeliveredFlagsItems, revertRefusedFlagsTargets } from "./settlement.js";
+import { latchUndeliveredFlagsItems, reconcileSettledFlagsTargets } from "./settlement.js";
 import { openTaskPayload, reportTaskProgress, taskRow, terminalTaskRows } from "./store.js";
 import type { TaskHooks, TaskRegistry, TaskRow, TaskScheduler, TaskStarter } from "./types.js";
 
@@ -112,6 +112,7 @@ function retirePendingSentRow(db: DatabaseHandle, task: TaskRow, at: number): nu
 
 export type TaskHookDeps = {
   db: DatabaseHandle;
+  masterKey: Buffer;
   /** Injectable so a test can pin what the remainder report is written with. */
   now?: () => number;
   /**
@@ -134,16 +135,8 @@ export type TaskHookDeps = {
  * a placeholder behind for exactly the two cases where the mail is least likely to
  * exist.
  *
- * Flags, on every real settlement: give back what a refused push never
- * delivered, then clear the markers. The order is load-bearing and is the
- * legacy's (`app.ts:305-307` against the pre-batch-4 revision; that hook is
- * deleted): the rollback's own `WHERE pending_flags_push = 1`
- * finds nothing once the markers are gone. The condition is
- * `status !== "completed"` rather than `status === "failed"` -- `completed` is
- * the only terminal status under which every STORE was acknowledged
- * (`pushFlagsRemote` throws on an unconfirmed one), and `cancelled` means a
- * refused target would be read as the server's state for good, exactly like
- * `failed` (contract §4.7, v24).
+ * Flags, on every settlement: advance the confirmed baseline for each delivered
+ * item, then apply the pending tasks' deltas to it to get the visible state.
  *
  * Move, on a give-up only: put back the acceptance-time goal of everything the
  * task still owed, and report how many rows that latched -- `total` was fixed at
@@ -171,7 +164,7 @@ export function createTaskHooks(deps: TaskHookDeps): TaskHooks {
       // transport notification along with the rollback error, leaving a renderer
       // waiting for a task that is already terminal on disk.
       try {
-        settleTaskObligations(db, now, task, payload);
+        settleTaskObligations(db, deps.masterKey, now, task, payload);
       } finally {
         emitTaskSettled(serverEvents, { accountId: task.account_id, taskId: task.id, status: task.status });
       }
@@ -236,6 +229,7 @@ function runPermanentFailureObligations(db: DatabaseHandle, now: () => number, t
  */
 function settleTaskObligations(
   db: DatabaseHandle,
+  masterKey: Buffer,
   now: () => number,
   task: TaskRow,
   payload: unknown,
@@ -258,11 +252,7 @@ function settleTaskObligations(
     }
     return 0;
   }
-  if (task.kind !== "flags") return 0;
-  let repaired = 0;
-  if (task.status !== "completed") repaired += revertRefusedFlagsTargets(db, payload, task.id);
-  repaired += clearConfirmedFlagsMarkers(db, frozenFlagsMessageIds(payload), task.id);
-  return repaired;
+  return task.kind === "flags" ? reconcileSettledFlagsTargets(db, masterKey, task, payload) : 0;
 }
 
 export type TaskObligationReplayDeps = {
@@ -286,12 +276,10 @@ export type TaskObligationReplayDeps = {
  *
  * Replaying is safe because every obligation is idempotent by construction: the
  * rollbacks key on markers (`pending_flags_push`, `pending_send`) their first pass
- * cleared, the latch predicates find nothing the second time, the remainder
- * arithmetic recomputes to zero from the row's stored counters once the books are
- * closed, and a live push protects its markers from another task's clear
- * (`settlement.ts`). A row whose repairs already ran is therefore a row of
- * no-ops, which is also why there is no "repaired" marker column to consult: the
- * replay cannot tell the two apart and does not need to.
+ * cleared, the latch predicates find nothing the second time, and the remainder
+ * arithmetic recomputes to zero once the books are closed. Flags reconciliation
+ * records its own completion because it can change the baseline of a row whose
+ * pending marker stays set for another task.
  *
  * The caller must run this BEFORE `clearOrphanedFlagsMarkers`: that sweep would
  * remove the very markers the flags rollback restores through, turning a
@@ -312,7 +300,7 @@ export function replayTaskSettlementObligations(deps: TaskObligationReplayDeps):
       // payload.
       payload = undefined;
     }
-    repaired += settleTaskObligations(db, now, task, payload);
+    repaired += settleTaskObligations(db, masterKey, now, task, payload);
     if (task.status === "failed") repaired += runPermanentFailureObligations(db, now, task);
   }
   return repaired;
@@ -445,6 +433,7 @@ export function createTaskExecution(deps: TaskExecutionDeps): TaskScheduler {
   const registry = createTaskRegistry();
   const hooks = createTaskHooks({
     db: deps.db,
+    masterKey: deps.masterKey,
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.serverEvents ? { serverEvents: deps.serverEvents } : {}),
   });

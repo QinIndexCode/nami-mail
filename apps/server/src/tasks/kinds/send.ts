@@ -17,6 +17,7 @@ import {
   deletePendingScheduledSubmission,
   deliveryFailureStatus,
   markSubmissionFailed,
+  requeueSubmission,
   markSubmissionSubmitted,
   markSubmissionUnknownDelivery,
   prepareSubmission,
@@ -794,10 +795,11 @@ export function createSendRunner(deps: SendTaskDeps): TaskRunner<undefined> {
       // credential codes to the generic sentence.
       const failure = safeMailError(error, detectProvider(account.email).credentialHint);
       if (deliveryFailureStatus(error) === "failed") {
-        // Recording `failed` is truthful about this attempt, and the retryable
-        // throw is what makes the ladder pick it up: the code list is exactly
-        // "nothing was transferred", so trying again cannot duplicate the mail.
-        markSubmissionFailed(deps.db, deps.masterKey, submissionId, failure.code, failure.message);
+        // A refusal before acceptance is safe for the same task to retry. Keep
+        // its ledger queued until it exhausts that retry budget, so recovering
+        // a separate draft cannot compete with the original delivery.
+        if (task.attempt_count < task.max_attempts) requeueSubmission(deps.db, deps.masterKey, submissionId);
+        else markSubmissionFailed(deps.db, deps.masterKey, submissionId, failure.code, failure.message);
         // Not `throw error`: the scheduler reads the thrown object's message into
         // `tasks.error_message`, which is renderable too (`taskProgress`, the
         // batch snapshot), and its `code` into `tasks.error_code`, which would be

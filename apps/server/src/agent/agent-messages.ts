@@ -85,9 +85,21 @@ export const agentMessageCatalog = {
     "zh-CN": "MCP 服务器 {label} 连接失败，本次未使用其工具。",
     "en-US": "MCP server {label} could not be reached; its tools are not available this run.",
   },
+  "status.mcp_tool_registration": {
+    "zh-CN": "MCP 服务器 {label} 的工具注册有调整：改名 {renamed} 个、丢弃 {dropped} 个、schema 降级 {downgraded} 个。",
+    "en-US": "MCP server {label} tool registration changed: {renamed} renamed, {dropped} dropped, {downgraded} schema downgraded.",
+  },
   "status.model_retry": {
     "zh-CN": "网络波动，正在自动重试模型请求（{attempt}/{max}）…",
     "en-US": "Network hiccup; retrying the model request ({attempt}/{max})…",
+  },
+  "status.tool_output_pruned": {
+    "zh-CN": "[工具结果过长，已按上下文预算剪枝；标量与结构字段已保留]",
+    "en-US": "[Tool result exceeded the context budget and was pruned; scalar and structural fields were preserved]",
+  },
+  "status.tools_budget_degraded": {
+    "zh-CN": "工具清单超出上下文预算，已按优先级保留 {kept}/{total} 个工具。",
+    "en-US": "The tool list exceeded the context budget; {kept} of {total} tools remain available, ranked by priority.",
   },
 
   "permission.system_prompt_intro": {
@@ -472,6 +484,10 @@ export const agentMessageCatalog = {
     "zh-CN": "模型配置在连接检查期间已更新，请重新检查。",
     "en-US": "Model configuration was updated during the connection check; please re-check.",
   },
+  "error.provider_interactive_chat_only": {
+    "zh-CN": "此模型仅支持手动聊天。请切换到聊天模式。",
+    "en-US": "This model is available for manual chat. Switch to Chat mode to use it.",
+  },
   "error.config_not_found": {
     "zh-CN": "模型配置不存在。",
     "en-US": "Model configuration does not exist.",
@@ -515,10 +531,6 @@ export const agentMessageCatalog = {
   "error.scope_unreadable": {
     "zh-CN": "会话范围无法读取。",
     "en-US": "Conversation scope could not be read.",
-  },
-  "error.context_tools_too_large": {
-    "zh-CN": "当前模型的可用工具定义超出其上下文窗口，无法开始生成。请更换上下文窗口更大的模型，或在模型设置中调大上下文窗口。",
-    "en-US": "The available tool definitions exceed this model's context window, so generation cannot start. Choose a model with a larger context window, or raise the configured window.",
   },
   "error.context_too_large": {
     "zh-CN": "对话内容超出该模型的上下文窗口，已停止生成。请新建对话，或在模型设置中调大上下文窗口。",

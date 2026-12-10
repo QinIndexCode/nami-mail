@@ -9,9 +9,7 @@ import { z } from "zod";
 
 import type { AgentService} from "../agent-service.js";
 import { AgentServiceError } from "../agent-service.js";
-import { BuiltinTranslationChain } from "../builtin-translation.js";
-import type { TranslationConfigurationStore} from "../translation-configuration.js";
-import { type TranslationConfigurationPatch, type TranslationConfigurationSummary } from "../translation-configuration.js";
+import type { TranslationConfigurationStore } from "../translation-configuration.js";
 import { MAX_TRANSLATION_TEXT_LENGTH, TranslationServiceError, splitTranslationChunks, translationErrorStatus, translationLanguageForLocale } from "../translation.js";
 import { protectTranslationUrls, restoreTranslationUrls } from "../translation-url-guard.js";
 import { buildTranslationBlocks, splitTranslatedBlock } from "../translation-segments.js";
@@ -64,24 +62,6 @@ function translatableTextFromPayload(payload: { textBody?: string; htmlBody?: st
   const html = payload.htmlBody?.trim();
   if (html) return htmlToPlainText(html);
   return null;
-}
-
-/**
- * Builds the effective translation service from the current configuration:
- * - a custom endpoint exists -> chain routes custom + built-in engines by the
- *   user's primary/backup selection
- * - no custom endpoint -> chain over the built-in Google/MyMemory engines
- * Falls back to Google -> MyMemory when nothing is configured.
- */
-export function buildTranslationService(summary: TranslationConfigurationSummary): TranslationServiceLike {
-  const customOptions = summary.endpoint.trim()
-    ? { endpoint: summary.endpoint, timeoutMs: summary.timeoutMs }
-    : undefined;
-  // A "custom" selection without a configured endpoint is not meaningful; the
-  // chain falls back to the built-in Google engine for that slot.
-  const primary = summary.primary === "custom" && !customOptions ? "google" : summary.primary;
-  const backup = summary.backup === "custom" && !customOptions ? "mymemory" : summary.backup;
-  return new BuiltinTranslationChain(primary, backup, customOptions);
 }
 
 // ---------------------------------------------------------------------------
@@ -145,8 +125,8 @@ export function registerTranslationRoutes(app: FastifyInstance, deps: Translatio
       });
     }
     try {
-      const summary = translationConfigurationStore.update(parsed.data as TranslationConfigurationPatch);
-      translationServiceContainer.service = buildTranslationService(summary);
+      const summary = translationConfigurationStore.update(parsed.data);
+      translationServiceContainer.service = translationConfigurationStore.createChain();
       return { ok: true, ...summary };
     } catch (error) {
       if (error instanceof TranslationServiceError) {
@@ -175,7 +155,7 @@ export function registerTranslationRoutes(app: FastifyInstance, deps: Translatio
     }
     try {
       const summary = translationConfigurationStore.clear();
-      translationServiceContainer.service = buildTranslationService(summary);
+      translationServiceContainer.service = translationConfigurationStore.createChain();
       return { ok: true, ...summary };
     } catch {
       app.log.warn("Could not remove translation configuration");

@@ -104,7 +104,10 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     store.pinFlags([message.id]);
     applyBatchFlaggedChange([message.id], nextFlagged);
     try {
-      if (!isDemo) await api.updateMessageFlags(message.id, { flagged: nextFlagged });
+      if (!isDemo) {
+        await api.updateMessageFlags(message.id, { flagged: nextFlagged });
+        void reconcile();
+      }
       showToast(nextFlagged ? t("mail.action.starred") : t("mail.action.unstarred"));
     } catch (error) {
       applyBatchFlaggedChange([message.id], previousFlagged);
@@ -113,7 +116,7 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
       store.unpinFlags([message.id]);
       setMessageFlagging(false);
     }
-  }, [applyBatchFlaggedChange, isDemo, messageAction, messageFlagging, selectedRemoteActionsBlocked, setMessageFlagging, showToast, store, t]);
+  }, [applyBatchFlaggedChange, isDemo, messageAction, messageFlagging, reconcile, selectedRemoteActionsBlocked, setMessageFlagging, showToast, store, t]);
 
   const quickToggleSeen = useCallback(async (message: Message) => {
     if (selectedRemoteActionsBlocked) return;
@@ -126,7 +129,10 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     updateUnreadViewRecentlyRead(message, nextSeen);
     applyLocalSeenChange(message, nextSeen);
     try {
-      if (!isDemo) await api.updateMessageFlags(message.id, { seen: nextSeen });
+      if (!isDemo) {
+        await api.updateMessageFlags(message.id, { seen: nextSeen });
+        void reconcile();
+      }
       showToast(nextSeen ? t("mail.action.markedRead") : t("mail.action.markedUnread"));
     } catch (error) {
       const changedMessage = { ...message, seen: nextSeen, flags: nextSeen ? [...new Set([...message.flags, "\\Seen"])] : message.flags.filter((flag) => flag !== "\\Seen") };
@@ -136,7 +142,7 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     } finally {
       store.unpinFlags([message.id]);
     }
-  }, [applyLocalSeenChange, isDemo, messageAction, messageFlagging, selectedRemoteActionsBlocked, showToast, store, t, updateUnreadViewRecentlyRead]);
+  }, [applyLocalSeenChange, isDemo, messageAction, messageFlagging, reconcile, selectedRemoteActionsBlocked, showToast, store, t, updateUnreadViewRecentlyRead]);
 
   const quickMoveMessage = useCallback(async (message: Message, target: MoveTarget) => {
     // The server queues a second write behind the in-flight one; surface that
@@ -248,7 +254,10 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     // failure restores the previous state.
     applyLocalSnooze(selected.id, untilIso);
     try {
-      if (!isDemo) await api.snoozeMessage(selected.id, untilIso);
+      if (!isDemo) {
+        await api.snoozeMessage(selected.id, untilIso);
+        void reconcile();
+      }
       showToast(t("mail.snooze.scheduled"));
     } catch (error) {
       applyLocalSnooze(selected.id, previousUntil);
@@ -265,7 +274,10 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     if (viewRef.current === "snoozed") setSelectedId(null);
     applyLocalSnooze(selected.id, null);
     try {
-      if (!isDemo) await api.clearMessageSnooze(selected.id);
+      if (!isDemo) {
+        await api.clearMessageSnooze(selected.id);
+        void reconcile();
+      }
       showToast(t("mail.snooze.cleared"));
     } catch (error) {
       applyLocalSnooze(selected.id, previousUntil);

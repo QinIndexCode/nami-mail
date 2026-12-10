@@ -233,7 +233,7 @@ async function drainSendTasks(
       db.prepare("UPDATE tasks SET max_attempts = ? WHERE id = ?").run(options.maxAttempts, taskId);
     }
   }
-  const appHooks = createTaskHooks({ db });
+  const appHooks = createTaskHooks({ db, masterKey: MASTER_KEY });
   const settled: Array<{ id: string; status: string }> = [];
   const scheduler = startTaskScheduler({
     db,

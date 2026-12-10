@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentAccessLevel, CallerContext } from "@nami/agent-contracts";
-import { createPermissionEngine, type AgentToolDescriptor } from "../src/index.js";
+import { createPermissionEngine, mayRequireConfirmation, requiresUserConfirmation, type AgentToolDescriptor } from "../src/index.js";
 
 function descriptor(overrides: Partial<AgentToolDescriptor>): AgentToolDescriptor {
   return {
@@ -44,6 +44,22 @@ function externalCaller(accessLevel: AgentAccessLevel): CallerContext {
     canRequestConfirmation: true,
   };
 }
+
+test("confirmation semantics are shared by the engine and the payload pre-seed", () => {
+  const required = descriptor({ confirmationPolicy: "required" });
+  const highRisk = descriptor({ executionMode: "high-risk" });
+  const plain = descriptor({});
+
+  assert.equal(requiresUserConfirmation(required, "read-only"), true);
+  assert.equal(requiresUserConfirmation(highRisk, "send-confirmed"), true);
+  assert.equal(requiresUserConfirmation(required, "full-access"), false);
+  assert.equal(requiresUserConfirmation({ ...descriptor({ irreversible: true }), confirmationPolicy: "required" }, "full-access"), true);
+  assert.equal(requiresUserConfirmation(plain, "send-confirmed"), false);
+
+  assert.equal(mayRequireConfirmation(required), true);
+  assert.equal(mayRequireConfirmation(highRisk), true);
+  assert.equal(mayRequireConfirmation(plain), false);
+});
 
 test("read-only callers cannot create drafts or send mail", () => {
   const engine = createPermissionEngine();

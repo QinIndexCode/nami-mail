@@ -44,7 +44,7 @@ import { jobSnapshot } from "../src/tasks/jobs.js";
 import { createTaskRegistry } from "../src/tasks/registry.js";
 import { TASK_RUN_TIMEOUT_MS, startTaskScheduler } from "../src/tasks/scheduler.js";
 import { createTaskHooks } from "../src/tasks/wiring.js";
-import { openTaskPayload, recordTask, reportTaskProgress, taskItems, taskRow } from "../src/tasks/store.js";
+import { openTaskPayload, recordTask, replaceTaskProgress, reportTaskProgress, taskItems, taskRow } from "../src/tasks/store.js";
 import { retryTaskItems, taskRecoveryDetails } from "../src/tasks/recovery.js";
 import { sealPayload } from "../src/tasks/envelope.js";
 import type { TaskRow, TaskSpec } from "../src/tasks/types.js";
@@ -245,9 +245,10 @@ async function attempt(db: DatabaseHandle, taskId: string, deltas: Deltas, start
     payload: openTaskPayload(MASTER_KEY, task) as FlagsTaskPayload,
     items: taskItems(db, taskId),
     signal: new AbortController().signal,
-    report: (delta) => {
+    report: (delta, _settleItems, mode) => {
       deltas.push(delta);
-      reportTaskProgress(db, taskId, delta, Date.now());
+      if (mode === "absolute") replaceTaskProgress(db, taskId, delta, Date.now());
+      else reportTaskProgress(db, taskId, delta, Date.now());
     },
   });
 }
@@ -293,7 +294,7 @@ async function drainWithSettlementObligations(db: DatabaseHandle, taskId: string
     db,
     masterKey: MASTER_KEY,
     registry,
-    hooks: createTaskHooks({ db }),
+    hooks: createTaskHooks({ db, masterKey: MASTER_KEY }),
     dueTickMs: 60_000,
     retryBaseMs: 1,
     retryMaxMs: 1,
@@ -715,6 +716,49 @@ describe("task flags runner: per-item outcomes for recovery", () => {
     db.prepare("UPDATE messages SET mailbox = 'Archive', remote_id_lookup = 'stable-msg-2' WHERE id = 'msg-2'").run();
 
     // INBOX kept generation 10; Archive was rebuilt (cache 123, provider 456).
+    db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = ? AND path = ?").run(ACCOUNT, MAILBOX);
+    const { deps } = acceptanceDeps(db);
+    const taskId = acceptFlagsTask(deps, { messageIds: ["msg-1", "msg-2"], patch: { seen: true } }).handles[0]!.id;
+    client.getMailboxLock.mockImplementation(async (mailbox: string) => {
+      client.mailbox = { uidValidity: mailbox === MAILBOX ? 10n : 456n };
+      return lock;
+    });
+
+    await drainWithSettlementObligations(db, taskId);
+
+    // One delivered, one refused: the totals alone cannot say which.
+    expect(taskRow(db, taskId)).toMatchObject({ status: "completed", total: 2, updated: 1, failed: 1 });
+    expect(addCalls).toEqual([[1]]);
+    expect(taskItems(db, taskId).map((item) => [item.message_id, item.failed])).toEqual([
+      ["msg-1", 0],
+      ["msg-2", 1],
+    ]);
+    expect(flagState(db, "msg-1")).toMatchObject({ flags_json: JSON.stringify([SEEN]), pending_flags_push: 0 });
+    expect(flagState(db, "msg-2")).toMatchObject({ flags_json: "[]", pending_flags_push: 0 });
+
+    const details = taskRecoveryDetails(db, MASTER_KEY, taskId)!;
+    const byId = new Map(details.items.map((item) => [item.id, item]));
+    expect(byId.get("msg-1")).toMatchObject({ eligible: false, reason: "applied" });
+    // The stable provider id is not position evidence: the refused message kept
+    // its folder, UID and generation, so it must stay retryable.
+    expect(byId.get("msg-2")).toMatchObject({ eligible: true, reason: "ready" });
+
+    const result = retryTaskItems(
+      { db, masterKey: MASTER_KEY, scheduler: { start: () => undefined } },
+      taskId,
+      ["msg-1", "msg-2"],
+    );
+    expect(result).toMatchObject({ retried: 1, skipped: 1 });
+    expect(result.taskIds).toHaveLength(1);
+  });
+
+  it("replaces the persisted totals instead of counting the replayed slice twice", async () => {
+    const world = fixture(1);
+    db = world.db;
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run(ACCOUNT, "Archive", "Archive", "\\Archive", "123");
+    insertMessage(db, "msg-2", 5, []);
+    db.prepare("UPDATE messages SET mailbox = 'Archive', remote_id_lookup = 'stable-msg-2' WHERE id = 'msg-2'").run();
     const taskId = recordTask(db, MASTER_KEY, {
       accountId: ACCOUNT,
       kind: "flags",
@@ -732,35 +776,38 @@ describe("task flags runner: per-item outcomes for recovery", () => {
       } satisfies FrozenFlagsPayload,
     });
     db.prepare("UPDATE folders SET uid_validity = '10' WHERE account_id = ? AND path = ?").run(ACCOUNT, MAILBOX);
+    // The crash left the finished slice's counts and per-item outcomes durable
+    // while the row was still `running`: the process died between the report and
+    // the settlement.
+    db.prepare("UPDATE tasks SET status = 'running', attempt_count = 1, updated = 1, failed = 1 WHERE id = ?").run(taskId);
+    db.prepare("UPDATE task_items SET failed = 1 WHERE task_id = ? AND message_id = 'msg-2'").run(taskId);
     client.getMailboxLock.mockImplementation(async (mailbox: string) => {
       client.mailbox = { uidValidity: mailbox === MAILBOX ? 10n : 456n };
       return lock;
     });
 
-    await drain(db, taskId);
+    // A new process resumes and replays the frozen slice: the same one delivery
+    // and one refusal. Those are the slice's totals, not an increment on top of
+    // the ones the dead attempt already wrote.
+    const registry = createTaskRegistry();
+    const delegate: { start: (id: string) => void } = { start: () => undefined };
+    registry.register("flags", createFlagsRunner({ db, masterKey: MASTER_KEY, scheduler: delegate }));
+    const scheduler = startTaskScheduler({
+      db,
+      masterKey: MASTER_KEY,
+      registry,
+      hooks: createTaskHooks({ db, masterKey: MASTER_KEY }),
+      dueTickMs: 60_000,
+      retryBaseMs: 1,
+      retryMaxMs: 1,
+    });
+    delegate.start = (id) => scheduler.start(id);
+    expect(await scheduler.resume()).toBe(1);
+    await scheduler.drain();
+    await scheduler.stop();
 
-    // One delivered, one refused: the totals alone cannot say which.
-    expect(taskRow(db, taskId)).toMatchObject({ status: "completed", total: 2, updated: 1, failed: 1 });
-    expect(addCalls).toEqual([[1]]);
-    expect(taskItems(db, taskId).map((item) => [item.message_id, item.failed])).toEqual([
-      ["msg-1", 0],
-      ["msg-2", 1],
-    ]);
-
-    const details = taskRecoveryDetails(db, MASTER_KEY, taskId)!;
-    const byId = new Map(details.items.map((item) => [item.id, item]));
-    expect(byId.get("msg-1")).toMatchObject({ eligible: false, reason: "applied" });
-    // The stable provider id is not position evidence: the refused message kept
-    // its folder, UID and generation, so it must stay retryable.
-    expect(byId.get("msg-2")).toMatchObject({ eligible: true, reason: "ready" });
-
-    const result = retryTaskItems(
-      { db, masterKey: MASTER_KEY, scheduler: { start: () => undefined } },
-      taskId,
-      ["msg-1", "msg-2"],
-    );
-    expect(result).toMatchObject({ retried: 1, skipped: 1 });
-    expect(result.taskIds).toHaveLength(1);
+    expect(taskRow(db, taskId)).toMatchObject({ status: "completed", attempt_count: 2, total: 2, updated: 1, failed: 1 });
+    expect(taskItems(db, taskId).map((item) => item.failed)).toEqual([0, 1]);
   });
 
   it("does not let a timed-out attempt overwrite the retry's per-item outcomes", async () => {

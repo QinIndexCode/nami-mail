@@ -8,7 +8,7 @@ import type { Account, Message } from "../types";
 import { createMailStore, type MailStore, type SnapshotContext } from "./mailStore";
 import { useQuickMessageActions, type QuickMessageActions } from "./useQuickMessageActions";
 
-const mocks = vi.hoisted(() => ({ flags: vi.fn(), move: vi.fn() }));
+const mocks = vi.hoisted(() => ({ flags: vi.fn(), move: vi.fn(), snooze: vi.fn(), unsnooze: vi.fn() }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof apiModule>();
   return {
@@ -17,6 +17,8 @@ vi.mock("../api", async (importOriginal) => {
       ...actual.api,
       updateMessageFlags: mocks.flags,
       moveMessage: mocks.move,
+      snoozeMessage: mocks.snooze,
+      clearMessageSnooze: mocks.unsnooze,
     },
   };
 });
@@ -167,6 +169,7 @@ describe("useQuickMessageActions", () => {
     await act(async () => { rejectFirst(new Error("offline")); await first; });
     expect(displayed[0]!.flagged, "the failed write rolls back once").toBe(false);
     expect(store.getState().pendingTargets.flagOverrides.size, "the pin is released").toBe(0);
+    expect(reconcileCalls).toBe(0);
   });
 
   it("rolls back to the row's current flag, not the caller's stale copy", async () => {
@@ -202,8 +205,21 @@ describe("useQuickMessageActions", () => {
     await act(async () => { await current.quickToggleSeen(row); });
 
     expect(loadCalls).toBe(0);
-    expect(reconcileCalls).toBe(0);
+    expect(reconcileCalls).toBe(1);
     expect(displayed.map((message) => message.id)).toEqual(["m1", "m2", "m3"]);
     expect(displayed[0]!.seen).toBe(true);
+  });
+
+  it("reconciles accepted star and snooze changes without a push event", async () => {
+    mocks.flags.mockResolvedValue({ ok: true });
+    mocks.snooze.mockResolvedValue({ ok: true });
+    mocks.unsnooze.mockResolvedValue({ ok: true });
+    await act(async () => { await current.quickToggleStar(displayed[0]!); });
+    expect(reconcileCalls).toBe(1);
+    await act(async () => { await current.setSelectedSnoozed("2026-12-31T00:00:00.000Z"); });
+    expect(reconcileCalls).toBe(2);
+    await act(async () => { await current.clearSelectedSnooze(); });
+    expect(reconcileCalls).toBe(3);
+    expect(loadCalls).toBe(0);
   });
 });

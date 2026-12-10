@@ -149,9 +149,9 @@ export type FlagsTaskAcceptance = {
  * `tasks/settlement.ts` is its one-store replacement). The legacy loop skipped it
  * for the same reason.
  *
- * The baseline CASE and the agent lease are ported verbatim, comment included:
- * the baseline only moves on the TRANSITION into pending, and the lease is taken
- * inside the transaction so agent listeners observe committed state.
+ * Acceptance captures the confirmed baseline only when entering pending.
+ * Settlement then advances that baseline as tasks are confirmed. The lease is
+ * taken inside the transaction so agent listeners observe committed state.
  */
 function applyPreparedFlagsLocally(
   db: DatabaseHandle,
@@ -384,7 +384,10 @@ export function createFlagsRunner(deps: FlagsTaskDeps): TaskRunner<FlagsTaskPayl
         // write rides on `report`'s liveness guard: an attempt the scheduler
         // already abandoned (it timed out, the slot was released, and a retry owns
         // the row) must not settle item rows at all.
-        report({ updated: pushed, failed: dropped }, () => recordFlagsPushOutcomes(deps.db, task.id, droppedIds));
+        // Absolute: every attempt replays the whole frozen slice, so its numbers
+        // describe the task's outcome and replace whatever a dead attempt already
+        // persisted instead of adding to it.
+        report({ updated: pushed, failed: dropped }, () => recordFlagsPushOutcomes(deps.db, task.id, droppedIds), "absolute");
         // The dropped entries whose mailbox was rebuilt: a pass is what re-learns
         // the folder (and hands the local state back through the settlement hook),
         // so it is kicked rather than left to the next scheduled one.

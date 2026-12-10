@@ -27,6 +27,12 @@ export type DesktopSafeStorage = {
   decryptString: (cipherText: Buffer) => string;
 };
 
+export type PairingProfileStorage = {
+  isEncryptionAvailable: () => boolean;
+  encryptString: (plainText: string) => Buffer | Promise<Buffer>;
+  decryptString: (cipherText: Buffer) => string | Promise<string>;
+};
+
 export type BrokerHostIdentity = {
   hostId: string;
   publicKeyPem: string;
@@ -55,11 +61,22 @@ export type PairingRequest = {
   requestedAt: string;
 };
 
+export const pairingRequestTimeoutMs = 120_000;
+export const pairingCommitGraceMs = 15_000;
+
+export function pairingRequestDeadline(request: PairingRequest): number {
+  return Date.parse(request.requestedAt) + pairingRequestTimeoutMs;
+}
+
+const pairingFailures = ["expired", "profile-unavailable", "host-unavailable", "no-accounts", "window-unavailable", "already-paired"] as const;
+export type PairingFailure = typeof pairingFailures[number];
+
 export type PairingOutcome = {
   schemaVersion: typeof schemaVersion;
   requestId: string;
-  status: "approved" | "rejected" | "failed";
+  status: "committing" | "approved" | "rejected" | "failed";
   completedAt: string;
+  failure?: PairingFailure;
   hostId?: string;
   hostPublicKeyPem?: string;
 };
@@ -189,7 +206,7 @@ class EncryptedJsonFile<T> {
 
   constructor(
     private readonly filePath: string,
-    private readonly safeStorage: DesktopSafeStorage,
+    private readonly safeStorage: PairingProfileStorage,
     private readonly isValid: (value: unknown) => value is T,
     private readonly create: () => T,
   ) {}
@@ -224,7 +241,7 @@ class EncryptedJsonFile<T> {
       if (!isPlainObject(parsed) || parsed.schemaVersion !== schemaVersion || typeof parsed.encrypted !== "string") {
         throw new Error("invalid envelope");
       }
-      const plaintext = this.safeStorage.decryptString(Buffer.from(parsed.encrypted, "base64"));
+      const plaintext = await this.safeStorage.decryptString(Buffer.from(parsed.encrypted, "base64"));
       const value = JSON.parse(plaintext) as unknown;
       if (!this.isValid(value)) throw new Error("invalid state");
       this.value = value;
@@ -249,7 +266,7 @@ class EncryptedJsonFile<T> {
     if (!this.safeStorage.isEncryptionAvailable()) {
       throw agentDesktopError("BROKER_SECURITY_UNAVAILABLE", "NamiMail cannot protect external Agent pairing material on this Windows account.");
     }
-    const encrypted = this.safeStorage.encryptString(JSON.stringify(value)).toString("base64");
+    const encrypted = (await this.safeStorage.encryptString(JSON.stringify(value))).toString("base64");
     const envelope: SecretEnvelope = { schemaVersion, encrypted };
     await writeAtomically(this.filePath, JSON.stringify(envelope));
   }
@@ -372,7 +389,7 @@ export class DesktopBrokerState implements BrokerPairingStore {
 export class DesktopClientProfileStore {
   private readonly file: EncryptedJsonFile<ClientProfileState>;
 
-  constructor(filePath: string, safeStorage: DesktopSafeStorage) {
+  constructor(filePath: string, safeStorage: PairingProfileStorage) {
     this.file = new EncryptedJsonFile(filePath, safeStorage, validClientProfileState, () => ({ schemaVersion, profiles: {} }));
   }
 
@@ -395,6 +412,7 @@ export class DesktopClientProfileStore {
           "Use a different profile name or revoke the existing profile in NamiMail first.",
         );
       }
+      if (existing) return cloneProfile(existing);
       const identity = generatedIdentity("client") as Pick<BrokerClientProfile, "clientId" | "publicKeyPem" | "privateKeyPem">;
       const value: BrokerClientProfile = {
         profile,
@@ -466,7 +484,8 @@ function validPairingOutcome(value: unknown): value is PairingOutcome {
   return isPlainObject(value)
     && value.schemaVersion === schemaVersion
     && validOpaqueIdentifier(value.requestId)
-    && (value.status === "approved" || value.status === "rejected" || value.status === "failed")
+    && (value.status === "committing" || value.status === "approved" || value.status === "rejected" || value.status === "failed")
+    && (value.failure === undefined || (value.status === "failed" && pairingFailures.some((failure) => failure === value.failure)))
     && validTimestamp(value.completedAt)
     && (value.hostId === undefined || validOpaqueIdentifier(value.hostId))
     && (value.hostPublicKeyPem === undefined || validPem(value.hostPublicKeyPem, publicKeyPattern))

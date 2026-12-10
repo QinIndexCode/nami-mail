@@ -175,6 +175,22 @@ describe("durable auto-reply processing and delivery", () => {
     expect(world.decision(world.ids[3]!)).toBe("ignored");
   });
 
+  it("isolates an unreadable message so the rest of the account's queue keeps moving", async () => {
+    const world = fixture(2);
+    // The first candidate cannot be decrypted. Its failure must be recorded and
+    // released instead of aborting the account's whole drain.
+    world.db.prepare("UPDATE messages SET encrypted_payload = 'broken-envelope' WHERE id = ?").run(world.ids[0]!);
+
+    await world.engine.notifyInboxMessages("account", world.ids);
+
+    expect(world.db.prepare("SELECT COUNT(*) AS n FROM auto_reply_queue").get()).toEqual({ n: 0 });
+    expect(world.decision(world.ids[0]!)).toBe("failed");
+    expect(world.decision(world.ids[1]!)).toBe("pending");
+    expect(world.started).toHaveLength(1);
+    const notes = new EncryptedAgentMemoryStore(world.db, world.key).list();
+    expect(notes.some((note) => note.kind === "auto-reply-ignored" && note.summary.includes("无法读取"))).toBe(true);
+  });
+
   it("preserves unknown delivery across restart and emits success once only after confirmation", async () => {
     const world = fixture();
     await world.engine.notifyInboxMessages("account", world.ids);

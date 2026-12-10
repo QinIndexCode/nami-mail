@@ -6,6 +6,7 @@ import { EncryptedConversationStore } from "../src/agent/conversations.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
 import { EncryptedRagPageStore } from "../src/agent/rag-page-store.js";
 import {
+  AGENT_STORE_MINIMUM_READER_VERSION,
   AGENT_STORE_SCHEMA_VERSION,
   AgentStoreVersionError,
   applyAgentStoreSchema,
@@ -596,6 +597,68 @@ describe("Agent schema migration", () => {
       );
     `);
     expect(() => applyAgentStoreSchema(db)).toThrow("The Agent store agent_rag_index schema is incomplete.");
+    db.close();
+  });
+
+  it("relaxes the v8 credential provider-kind CHECK without losing rows", () => {
+    const db = openDatabase(":memory:");
+    applyAgentStoreSchema(db);
+    db.exec(`
+      DROP TABLE agent_provider_credentials;
+      CREATE TABLE agent_provider_credentials (
+        credential_id TEXT PRIMARY KEY,
+        provider_kind TEXT NOT NULL CHECK (provider_kind IN ('openai-chatgpt-plan')),
+        encrypted_payload TEXT NOT NULL,
+        crypto_version INTEGER NOT NULL CHECK (crypto_version >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO agent_provider_credentials VALUES (
+        'credential-1', 'openai-chatgpt-plan', 'ciphertext', 1,
+        '2026-07-27T10:00:00.000Z', '2026-07-27T10:00:00.000Z'
+      );
+      UPDATE agent_store_schema SET schema_version = 8, minimum_reader_version = 8, updated_at = '2026-07-27T10:00:00.000Z';
+    `);
+    expect(() => db.prepare(`
+      INSERT INTO agent_provider_credentials VALUES (
+        'credential-2', 'future-provider-kind', 'ciphertext', 1,
+        '2026-07-27T10:00:00.000Z', '2026-07-27T10:00:00.000Z'
+      )
+    `).run()).toThrow();
+
+    applyAgentStoreSchema(db);
+
+    expect(db.prepare("SELECT schema_version, minimum_reader_version FROM agent_store_schema WHERE id = 1").get()).toEqual({
+      schema_version: AGENT_STORE_SCHEMA_VERSION,
+      minimum_reader_version: AGENT_STORE_MINIMUM_READER_VERSION,
+    });
+    expect(db.prepare("SELECT credential_id FROM agent_provider_credentials").all()).toEqual([{ credential_id: "credential-1" }]);
+    expect(() => db.prepare(`
+      INSERT INTO agent_provider_credentials VALUES (
+        'credential-2', 'future-provider-kind', 'ciphertext', 1,
+        '2026-07-27T10:00:00.000Z', '2026-07-27T10:00:00.000Z'
+      )
+    `).run()).not.toThrow();
+    assertAgentStoreReadable(db);
+    db.close();
+  });
+
+  it("reads a newer file only when its minimum reader accepts this runtime", () => {
+    const db = openDatabase(":memory:");
+    applyAgentStoreSchema(db);
+    db.prepare("UPDATE agent_store_schema SET schema_version = ?, minimum_reader_version = ? WHERE id = 1")
+      .run(AGENT_STORE_SCHEMA_VERSION + 1, AGENT_STORE_MINIMUM_READER_VERSION);
+    expect(() => assertAgentStoreReadable(db)).not.toThrow();
+    // Migrations must never rewrite a file this build cannot fully understand.
+    applyAgentStoreSchema(db);
+    expect(db.prepare("SELECT schema_version FROM agent_store_schema WHERE id = 1").pluck().get()).toBe(AGENT_STORE_SCHEMA_VERSION + 1);
+
+    db.prepare("UPDATE agent_store_schema SET minimum_reader_version = ? WHERE id = 1").run(AGENT_STORE_SCHEMA_VERSION + 1);
+    expect(() => assertAgentStoreReadable(db)).toThrow(AgentStoreVersionError);
+
+    db.prepare("UPDATE agent_store_schema SET schema_version = ?, minimum_reader_version = ? WHERE id = 1")
+      .run(AGENT_STORE_SCHEMA_VERSION - 1, AGENT_STORE_SCHEMA_VERSION - 1);
+    expect(() => assertAgentStoreReadable(db)).toThrow(/requires a schema migration/u);
     db.close();
   });
 });

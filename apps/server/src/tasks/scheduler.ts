@@ -7,6 +7,7 @@ import {
   openTaskPayload,
   pruneTerminalTasks,
   releaseTaskForRetry,
+  replaceTaskProgress,
   reportTaskProgress,
   settleTask,
   taskItems,
@@ -218,18 +219,20 @@ export function startTaskScheduler(deps: SchedulerDeps): TaskScheduler {
             payload: payload as unknown,
             items: taskItems(db, row.id),
             signal: controller.signal,
-            report: (delta, settleItems) => {
+            report: (delta, settleItems, mode) => {
               // An abandoned attempt's counts are not this row's: the row may
               // already be running again under a newer attempt, and the legacy
               // failure this guards against is a batch job reporting more
-              // messages than it selected. The per-item half is guarded with the
-              // same flag and written in one transaction with the counters, so a
-              // late attempt can neither leave item rows behind nor overwrite a
-              // later attempt's outcomes.
-              if (!live) return;
+              // messages than it selected. Stop closes the same boundary: after
+              // `stop()` returns nothing this attempt says is durable. The
+              // per-item half is guarded with the same flag and written in one
+              // transaction with the counters, so a late attempt can neither
+              // leave item rows behind nor overwrite a later attempt's outcomes.
+              if (!live || stopped) return;
               db.transaction(() => {
                 settleItems?.();
-                reportTaskProgress(db, row.id, delta, now());
+                if (mode === "absolute") replaceTaskProgress(db, row.id, delta, now());
+                else reportTaskProgress(db, row.id, delta, now());
               })();
               notifyProgress(row.id);
             },
@@ -239,6 +242,10 @@ export function startTaskScheduler(deps: SchedulerDeps): TaskScheduler {
         timeoutMessage,
         new TaskRunTimeoutError(timeoutMessage),
       );
+      // A runner can return normally after `stop()` even though the abort did
+      // not interrupt it (a transport command that completes on its own, such
+      // as an IMAP logout). The row then still belongs to the next start.
+      if (stopped) return { kind: "settled" };
       const at = now();
       settleTask(db, row.id, "completed", null, at);
       notifySettled(row, payload, "completed", null);

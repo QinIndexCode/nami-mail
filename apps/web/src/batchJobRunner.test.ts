@@ -30,7 +30,6 @@ function makeDeps(overrides: Partial<BatchJobRunnerDeps> = {}) {
     showToast: vi.fn(),
     reload: vi.fn().mockResolvedValue(undefined),
     reconcile: vi.fn().mockResolvedValue(undefined),
-    exitSelectionMode: vi.fn(),
     t,
     onBusy: vi.fn(),
     ...overrides,
@@ -38,12 +37,12 @@ function makeDeps(overrides: Partial<BatchJobRunnerDeps> = {}) {
 }
 
 const MOVE_PAYLOAD: BatchJobCreatePayload = { kind: "move", target: "trash", query: {} };
-const RUN_OPTS = { successKey: "mail.selection.moved", exitOnSuccess: true };
+const RUN_OPTS = { successKey: "mail.selection.moved" };
 
 /** Run options with a release spy of their own: the release belongs to the
  *  batch, and each batch in a test must be observable on its own. */
 function runOpts(overrides: Partial<BatchJobRunOptions> = {}) {
-  return { ...RUN_OPTS, onDeliverySettled: vi.fn(), ...overrides };
+  return { ...RUN_OPTS, onAccepted: vi.fn(), onDeliverySettled: vi.fn(), ...overrides };
 }
 
 function job(overrides: Record<string, unknown>) {
@@ -107,7 +106,7 @@ describe("createBatchJobRunner", () => {
         "success",
         expect.objectContaining({ label: "mail.selection.undo" }),
       );
-      expect(deps.exitSelectionMode).toHaveBeenCalledTimes(1);
+      expect(opts.onAccepted).toHaveBeenCalledTimes(1);
       expect(deps.reconcile, "the acceptance committed the state on screen").toHaveBeenCalledTimes(1);
       expect(deps.reload, "the list is reconciled at settlement, not at acceptance").not.toHaveBeenCalled();
       expect(opts.onDeliverySettled).not.toHaveBeenCalled();
@@ -138,7 +137,7 @@ describe("createBatchJobRunner", () => {
       // outcome, and the refresh is only there to make the destination side of a
       // move's counters agree with the server.
       expect(deps.showToast).toHaveBeenCalledTimes(1);
-      expect(deps.exitSelectionMode).toHaveBeenCalledTimes(1);
+      expect(opts.onAccepted).toHaveBeenCalledTimes(1);
       expect(deps.reload).toHaveBeenCalledWith({ silent: true });
       expect(opts.onDeliverySettled).toHaveBeenCalledTimes(1);
     } finally {
@@ -190,7 +189,7 @@ describe("createBatchJobRunner", () => {
       // No third argument: no undo, because the acceptance committed no task to
       // open an undo window on.
       expect(deps.showToast).toHaveBeenCalledWith("mail.selection.moved{\"count\":7}", "success", undefined);
-      expect(deps.exitSelectionMode).toHaveBeenCalledTimes(1);
+      expect(opts.onAccepted).toHaveBeenCalledTimes(1);
       expect(deps.onBusy).toHaveBeenLastCalledWith(false);
       expect(deps.reload).toHaveBeenCalledWith({ silent: true });
       // "Committed nothing" is still a batch that settled: the release is what
@@ -206,12 +205,13 @@ describe("createBatchJobRunner", () => {
     vi.useFakeTimers();
     try {
       const deps = makeDeps();
+      const opts = runOpts();
       const runner = createBatchJobRunner(deps);
       // Every id was blocked by an unconfirmed move: nothing to push, nothing
       // committed, and the user still has to be told the batch did not apply.
       apiMocks.batchJobCreate.mockResolvedValue({ ok: true, jobId: null, updated: 0, failed: 4 });
 
-      runner.start(MOVE_PAYLOAD, RUN_OPTS);
+      runner.start(MOVE_PAYLOAD, opts);
       await flush();
 
       expect(apiMocks.batchJobStatus).not.toHaveBeenCalled();
@@ -221,7 +221,7 @@ describe("createBatchJobRunner", () => {
         undefined,
       );
       // Nothing applied, so selection mode stays armed for the user to try again.
-      expect(deps.exitSelectionMode).not.toHaveBeenCalled();
+      expect(opts.onAccepted).not.toHaveBeenCalled();
       expect(deps.reload).toHaveBeenCalledWith({ silent: true });
     } finally {
       vi.useRealTimers();
@@ -233,11 +233,12 @@ describe("createBatchJobRunner", () => {
     try {
       const showToast = vi.fn();
       const deps = makeDeps({ showToast });
+      const opts = runOpts();
       const runner = createBatchJobRunner(deps);
       apiMocks.batchJobCreate.mockResolvedValue(accepted({ jobId: "j3", updated: 3, failed: 2 }));
       apiMocks.batchJobStatus.mockResolvedValue({ job: job({ id: "j3", status: "running" }) });
 
-      runner.start(MOVE_PAYLOAD, RUN_OPTS);
+      runner.start(MOVE_PAYLOAD, opts);
       await flush();
 
       expect(showToast).toHaveBeenCalledWith(
@@ -247,7 +248,7 @@ describe("createBatchJobRunner", () => {
       );
       expect(successToast(showToast).call, "a partial failure is not also a success").toBeUndefined();
       // Something did land, so the action is over as far as the selection goes.
-      expect(deps.exitSelectionMode).toHaveBeenCalledTimes(1);
+      expect(opts.onAccepted).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

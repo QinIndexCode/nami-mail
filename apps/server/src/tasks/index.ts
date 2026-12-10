@@ -48,6 +48,7 @@ export {
   claimNextTask,
   commitTask,
   deliveryTaskList,
+  hasActiveSendTask,
   openTaskPayload,
   recordTask,
   reportTaskProgress,

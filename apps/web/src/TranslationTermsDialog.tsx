@@ -22,10 +22,11 @@ export default function TranslationTermsDialog({ open, onAccept, onDecline }: Tr
     action?.();
   });
 
-  useDialogFocus(open || closing, dialogRef);
+  // The closing backdrop releases pointer input, so let the next control take focus too.
+  useDialogFocus(open && !closing, dialogRef);
 
   useLayoutEffect(() => {
-    if (!open) return undefined;
+    if (!open || closing) return undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -35,7 +36,7 @@ export default function TranslationTermsDialog({ open, onAccept, onDecline }: Tr
     };
     window.addEventListener("keydown", closeOnEscape, true);
     return () => window.removeEventListener("keydown", closeOnEscape, true);
-  }, [open, onDecline, requestClose]);
+  }, [closing, open, onDecline, requestClose]);
 
   if (!open && !closing) return null;
 

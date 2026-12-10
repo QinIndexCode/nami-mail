@@ -716,18 +716,19 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
           }
         }
         if (currentUidValidity !== undefined) {
-          if (previousUidValidity !== undefined && previousUidValidity !== currentUidValidity) {
+          // A NULL cache is the migration state: no epoch was ever recorded, so
+          // the first observed value is a reset too, not an acceptance of old rows.
+          if (previousUidValidity === undefined || previousUidValidity !== currentUidValidity) {
             // UID reuse after a server rebuild can otherwise leave a different
-            // message paired with an old cached body or attachment list.
+            // message paired with an old cached body or attachment list. The
+            // reset commits before the FETCH below: if that fetch fails the
+            // folder stays empty until the next pass, and rows beyond
+            // `message_limit` are not backfilled until a full sync. Deliberate.
             db.transaction(() => {
-              // A reset destroys the UID epoch the intent was verified
-              // against. Under a local negative placeholder the intent can no
-              // longer re-enter the sync lifecycle (every recovery path
-              // requires uid > 0), leaving a ghost row that also permanently
-              // blocks the user's next move attempt on that message. The reset
-              // already deletes every other cache row of this folder, so drop
-              // uncertain intents with it; firmly confirmed moves reconcile by
-              // identity against the new epoch and survive.
+              // The reset drops the epoch the intent was verified against. Under
+              // a negative placeholder it could never re-enter sync and would
+              // block the user's next move; confirmed moves reconcile by identity
+              // and survive, as do queued sends (both guards in the DELETE below).
               const resetIntentRows = db.prepare(`
                 SELECT id, mailbox, uid, remote_id_lookup, flags_json, all_mail_archived
                 FROM messages
@@ -788,10 +789,6 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
             updateFolderUidValidity.run(currentUidValidity, accountId, folder.path);
           }
         }
-        const exists = mailbox?.exists ?? 0;
-        // `exists` is the remote size; a positive cap means only the newest
-        // `messageLimit` messages were fetched, so older mail was skipped.
-        if (messageLimit > 0 && exists > messageLimit) limitReached = true;
         // A no-UIDPLUS move may already have an exact cached destination
         // outside the rolling sync window. Probe that UID first rather than
         // waiting for it to become one of the newest messages.
@@ -824,32 +821,27 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
             }
           }
         }
+        const exists = mailbox?.exists ?? 0;
         if (exists <= 0) {
           if (sameUidValidity && !pendingMoveTouchesFolder) await reconcileRemoteDeletionBatch(folder, currentUidValidity);
           continue;
         }
-        // A limit of 0 syncs the whole mailbox; any
-        // positive value fetches only the newest `messageLimit` messages.
-        const start = messageLimit > 0 ? Math.max(1, exists - messageLimit + 1) : 1;
-        // The rolling window must be anchored in UID space: sequence numbers
-        // renumber whenever the remote mailbox changes between the SELECT
-        // above and this FETCH, which silently shifts a sequence-based window
-        // and defeats the messageLimit cap. Probe the newest UID once (one
-        // tiny round-trip) and fetch the trailing window by UID like every
-        // other fetch site in this file.
-        let latestUid = 0;
-        for await (const probe of client.fetch("*", { uid: true }, { uid: true })) {
-          if (typeof probe.uid === "number" && probe.uid > 0) {
-            latestUid = probe.uid;
-            break;
+        let windowRange: string | undefined = "1:*";
+        if (messageLimit > 0) {
+          // Discover the newest actual messages using sequence positions, then
+          // snapshot their UID range. Expunges leave gaps in UID space and
+          // arrivals after discovery must not enlarge the capped window.
+          const uids: number[] = [];
+          const start = Math.max(1, exists - messageLimit + 1);
+          for await (const message of client.fetch(`${start}:*`, { uid: true })) {
+            if (signal?.aborted) throw new SyncAbortedError();
+            if (message.uid) uids.push(message.uid);
           }
+          limitReached ||= (mailbox?.exists ?? exists) > messageLimit || uids.length > messageLimit;
+          uids.sort((left, right) => left - right);
+          const first = uids[Math.max(0, uids.length - messageLimit)];
+          windowRange = first === undefined ? undefined : `${first}:${uids.at(-1)}`;
         }
-        // exists > 0 guarantees at least one message, so the probe normally
-        // resolves. Falling back to the sequence-based floor keeps a
-        // pathological server from starving this sync entirely.
-        const windowFloor = latestUid > 0
-          ? `${messageLimit > 0 ? Math.max(1, latestUid - messageLimit + 1) : 1}:*`
-          : `${start}:*`;
         const newUids: number[] = [];
         const attachmentMetadataRefreshUids: number[] = [];
         const hydratedMessageIds = new Map<number, string>();
@@ -857,11 +849,12 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
         // the inbox above all -- never derives a probe for one.
         const mayHoldPlaceholder = folder.specialUse === "\\Sent";
 
-        for await (const message of client.fetch(windowFloor, {
+        const window = windowRange ? client.fetch(windowRange, {
           uid: true,
           flags: true,
           labels: isAllMailFolder(folder) || autoReplyActive,
-        }, { uid: true })) {
+        }, { uid: true }) : [];
+        for await (const message of window) {
           if (signal?.aborted) throw new SyncAbortedError();
           if (!message.uid) continue;
           const flagsJson = JSON.stringify([...(message.flags ?? [])]);

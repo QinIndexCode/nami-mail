@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentService } from "../src/agent-service.js";
+import { EncryptedConversationStore } from "../src/agent/conversations.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
@@ -128,35 +129,31 @@ describe("Agent service message references", () => {
     masterKey = undefined;
   });
 
-  function streamChatCapture(service: AgentService): {
-    internals: {
-      runtime: { streamChat: (input: { chat: { messages: Array<{ role: string; content: string }> } }) => AsyncIterable<{ type: "completed"; reason: "stop" }> };
-    };
-    providerMessages: Array<Array<{ role: string; content: string }>>;
-  } {
+  function streamChatCapture(service: AgentService, responses: readonly string[] = []) {
     const internals = service as unknown as {
-      runtime: { streamChat: (input: { chat: { messages: Array<{ role: string; content: string }> } }) => AsyncIterable<{ type: "completed"; reason: "stop" }> };
+      runtime: { streamChat: (input: { chat: { messages: Array<{ role: string; content: string }> } }) => AsyncIterable<unknown> };
     };
     const providerMessages: Array<Array<{ role: string; content: string }>> = [];
     vi.spyOn(internals.runtime, "streamChat").mockImplementation(async function* ({ chat }) {
+      const response = responses[providerMessages.length];
       providerMessages.push(chat.messages);
+      if (response) yield { type: "text_delta", delta: response };
       yield { type: "completed", reason: "stop" };
     });
-    return { internals, providerMessages };
+    return { providerMessages };
   }
 
   async function runTurn(
     service: AgentService,
     conversationId: string,
     providerId: string,
-    input: { content: string; references?: Array<{ id: string; subject?: string }> },
+    input: { content: string; quote?: string; references?: Array<{ id: string; subject?: string }> },
   ): Promise<void> {
     for await (const _event of service.streamMessage(conversationId, {
-      content: input.content,
+      ...input,
       providerId,
       mode: "chat",
       scope: service.getConversation(conversationId).scope,
-      ...(input.references ? { references: input.references } : {}),
     })) {
       // Exhaust the stream so the turn is fully persisted.
     }
@@ -257,5 +254,181 @@ describe("Agent service message references", () => {
     const secondTurn = history?.[1];
     expect(secondTurn?.content).toBe("And when is the review?");
     await service.close();
+  });
+
+  const cloudProvider = {
+    label: "Test cloud provider",
+    kind: "openai-compatible" as const,
+    endpoint: "https://model.example.test/v1",
+    model: "fixture-model",
+    apiKey: "test-key",
+    timeoutMs: 30_000,
+    makeDefault: true,
+  };
+
+  it("keeps raw references and mail-derived replies out of cloud chat after consent is disabled", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    insertMessage(db, "account-1");
+    applyAgentStoreSchema(db);
+    const service = serviceFixture(db, masterKey);
+    try {
+      const configuration = { ...cloudProvider, allowCloudMailContent: true };
+      const provider = service.createProvider(configuration);
+      const conversation = service.createConversation({
+        title: "Test history",
+        providerId: provider.id,
+        scope: { mode: "selected_account", accountIds: ["account-1"], messageIds: [] },
+      });
+      const quote = "Quoted mail-derived answer";
+      const { providerMessages } = streamChatCapture(service, [quote, "Second mail-derived answer", "Pure chat answer"]);
+
+      await runTurn(service, conversation.id, provider.id, { content: "First question", references: [{ id: "message-1" }] });
+      await runTurn(service, conversation.id, provider.id, { content: "Follow-up without a reference" });
+      expect(JSON.stringify(providerMessages[1])).toContain(quote);
+      expect(JSON.stringify(providerMessages[1])).toContain("The project report is ready.");
+
+      service.updateProvider(provider.id, { ...configuration, allowCloudMailContent: false });
+      await runTurn(service, conversation.id, provider.id, { content: "Pure chat question", quote, references: [{ id: "message-1" }] });
+      await runTurn(service, conversation.id, provider.id, { content: "Pure chat follow-up" });
+      const blockedRequests = JSON.stringify(providerMessages.slice(2));
+      expect(blockedRequests).toContain("First question");
+      expect(blockedRequests).toContain("Follow-up without a reference");
+      expect(blockedRequests).toContain("Pure chat answer");
+      expect(blockedRequests).toContain("Pure chat follow-up");
+      expect(blockedRequests).not.toContain("Quarterly project report");
+      expect(blockedRequests).not.toContain("The project report is ready.");
+      expect(blockedRequests).not.toContain(quote);
+      expect(blockedRequests).not.toContain("Second mail-derived answer");
+      expect(service.getConversation(conversation.id).messages.some((message) => message.content === quote)).toBe(true);
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("skips current and historical references outside the conversation's account scope", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    insertAccount(db, "account-2");
+    insertMessage(db, "account-1");
+    insertMessage(db, "account-2", "message-2", 1, "Outside scope subject", "Outside scope body");
+    applyAgentStoreSchema(db);
+    const service = serviceFixture(db, masterKey);
+    try {
+      const provider = service.createProvider({ ...cloudProvider, allowCloudMailContent: true });
+      const conversation = service.createConversation({
+        providerId: provider.id,
+        scope: { mode: "selected_account", accountIds: ["account-1"], messageIds: [] },
+      });
+      const { providerMessages } = streamChatCapture(service);
+      await runTurn(service, conversation.id, provider.id, { content: "Read these messages", references: [{ id: "message-2" }, { id: "message-1" }] });
+      await runTurn(service, conversation.id, provider.id, { content: "Follow up" });
+      expect(providerMessages).toHaveLength(2);
+      for (const messages of providerMessages) {
+        expect(JSON.stringify(messages)).toContain("The project report is ready.");
+        expect(JSON.stringify(messages)).not.toContain("Outside scope");
+      }
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("stops sending an open mail-derived turn if consent is revoked between model calls", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    insertMessage(db, "account-1");
+    applyAgentStoreSchema(db);
+    const service = serviceFixture(db, masterKey);
+    try {
+      const provider = service.createProvider({ ...cloudProvider, allowCloudMailContent: true });
+      const conversation = service.createConversation({
+        title: "Open mail turn",
+        providerId: provider.id,
+        scope: { mode: "selected_account", accountIds: ["account-1"], messageIds: [] },
+      });
+      const internals = service as unknown as {
+        rag: { search: () => Promise<unknown[]> };
+        runtime: { streamChat: () => AsyncIterable<unknown> };
+      };
+      vi.spyOn(internals.rag, "search").mockResolvedValue([]);
+      const dispatch = vi.spyOn(internals.runtime, "streamChat").mockImplementation(async function* () {
+        yield { type: "tool_call", call: { id: "time-call", toolName: "time.now", input: {}, requestedAt: "2026-07-27T10:00:00.000Z" } };
+        yield { type: "completed", reason: "stop" };
+      });
+
+      for await (const event of service.streamMessage(conversation.id, {
+        content: "Read this report and tell me the time",
+        mode: "agent",
+        scope: conversation.scope,
+        providerId: provider.id,
+        references: [{ id: "message-1" }],
+      })) {
+        if (event.type === "tool" && event.activity.toolName === "time.now" && event.activity.state === "completed") {
+          service.updateProvider(provider.id, { ...cloudProvider, allowCloudMailContent: false });
+        }
+      }
+
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(service.getConversation(conversation.id).messages.at(-1)).toMatchObject({
+        state: "error",
+        error: { code: "PERMISSION_DENIED" },
+      });
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("recognizes mail-derived replies stored before reference provenance was tracked", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    applyAgentStoreSchema(db);
+    const service = serviceFixture(db, masterKey);
+    try {
+      const provider = service.createProvider({ ...cloudProvider, allowCloudMailContent: false });
+      const conversation = service.createConversation({
+        title: "Legacy history",
+        providerId: provider.id,
+        scope: { mode: "selected_account", accountIds: ["account-1"], messageIds: [] },
+      });
+      const lifecycle = new AccountLifecycleStore(db, masterKey);
+      const store = new EncryptedConversationStore(db, lifecycle);
+      const leases = [lifecycle.acquireLease("account-1")];
+      const appendLegacy = (role: "user" | "assistant", content: string, referenceId?: string) => {
+        store.append(conversation.id, leases, "turn", {
+          type: "conversation-turn",
+          mailContextIncluded: false,
+          message: {
+            id: content,
+            role,
+            content,
+            state: "complete",
+            createdAt: "2026-07-27T10:00:00.000Z",
+            citations: [],
+            toolActivities: [],
+            ...(referenceId ? { references: [{ id: referenceId }] } : {}),
+          },
+        });
+      };
+      appendLegacy("user", "First plain legacy question");
+      appendLegacy("assistant", "First plain legacy answer");
+      appendLegacy("user", "Earlier reference", "message-no-longer-in-store");
+      appendLegacy("assistant", "Legacy mail-derived answer");
+      appendLegacy("user", "No direct reference on this turn");
+      appendLegacy("assistant", "Legacy derived follow-up");
+
+      const { providerMessages } = streamChatCapture(service);
+      await runTurn(service, conversation.id, provider.id, { content: "Start pure chat" });
+      const request = JSON.stringify(providerMessages[0]);
+      expect(request).toContain("First plain legacy answer");
+      expect(request).toContain("Start pure chat");
+      expect(request).not.toContain("Legacy mail-derived answer");
+      expect(request).not.toContain("Legacy derived follow-up");
+    } finally {
+      await service.close();
+    }
   });
 });

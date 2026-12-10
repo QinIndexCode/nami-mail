@@ -22,12 +22,30 @@ export const SETTINGS_CATEGORY_IDS = [
 
 export type SettingsCategoryId = (typeof SETTINGS_CATEGORY_IDS)[number];
 
-export type SettingsNavGroupKey = "general" | "mail" | "intelligence";
+export type SettingsPanelTab = "builtin" | "mcp" | "cli" | "pairings";
+
+export const settingsCategoryLabelKeys: Record<SettingsCategoryId, string> = {
+  language: "language.title",
+  appearance: "settings.appearance.title",
+  notifications: "settings.notifications.title",
+  desktop: "settings.desktop.title",
+  sync: "settings.sync.title",
+  data: "data.title",
+  filters: "settings.nav.filters.title",
+  models: "settings.nav.models.title",
+  mcp: "settings.nav.mcp.title",
+  agent: "agent.launch",
+  connections: "settings.nav.connections.title",
+  translation: "settings.translation.title",
+};
+
+export type SettingsNavGroupKey = "general" | "mail" | "intelligence" | "privacy";
 
 export const settingsNavGroupLabelKeys: Record<SettingsNavGroupKey, string> = {
   general: "settings.nav.group.general",
   mail: "settings.nav.group.mail",
   intelligence: "settings.nav.group.intelligence",
+  privacy: "settings.nav.group.privacy",
 };
 
 /** Sidebar order. "desktop" is filtered out on browser runtimes; the other groups stay non-empty. */
@@ -36,8 +54,9 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   items: readonly SettingsCategoryId[];
 }> = [
   { key: "general", items: ["language", "appearance", "notifications", "desktop"] },
-  { key: "mail", items: ["sync", "data", "filters"] },
-  { key: "intelligence", items: ["models", "mcp", "agent", "connections", "translation"] },
+  { key: "mail", items: ["sync", "filters", "translation"] },
+  { key: "intelligence", items: ["agent", "models", "mcp"] },
+  { key: "privacy", items: ["connections", "data"] },
 ];
 
 export const SETTINGS_CATEGORY_STORAGE_KEY = "nami-mail.settings-category";

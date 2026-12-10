@@ -580,11 +580,7 @@ export function submissionsForAccount(db: DatabaseHandle, masterKey: Buffer, acc
   `).all(accountId, limit) as StoredSubmission[]).map((row) => publicSubmission(row, masterKey));
 }
 
-/**
- * Cancels a scheduled send before it is due. A submission that the background
- * scheduler already picked up (status no longer `pending`) or that is already
- * due cannot be cancelled and reports `false`.
- */
+/** Cancels a pending scheduled send before it is due. */
 export function deletePendingScheduledSubmission(
   db: DatabaseHandle,
   id: string,
@@ -616,9 +612,7 @@ export function startSubmission(
     };
   }
 
-  // `submitting` means another renderer request already owns the attempt.
-  // `unknown_delivery` must never be automatically retried because SMTP may
-  // have accepted the message just before the connection disappeared.
+  // An in-flight attempt keeps ownership; unknown delivery is never retried.
   return { submission: publicSubmission(existing, masterKey), shouldAttempt: false };
 }
 
@@ -727,6 +721,11 @@ export function markSubmissionFailed(
   errorMessage: string,
 ): OutboundSubmission {
   return updateSubmission(db, masterKey, id, { status: "failed", errorCode, errorMessage });
+}
+
+/** Releases a submission after a known pre-acceptance failure with retries left. */
+export function requeueSubmission(db: DatabaseHandle, masterKey: Buffer, id: string): void {
+  updateSubmission(db, masterKey, id, { status: "pending", errorCode: null, errorMessage: null });
 }
 
 export function markSubmissionUnknownDelivery(

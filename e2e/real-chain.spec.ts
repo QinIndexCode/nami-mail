@@ -91,6 +91,54 @@ test.describe("real chain (no demo fixtures)", () => {
     await expect(page.locator(".mail-html")).toContainText("附件中的文档请在本周五前完成评审。");
   });
 
+  test("clears a view-wide selection when a sync event arrives during navigation", async ({ page }) => {
+    await page.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          if (url === "/api/events") window.addEventListener("test:mail-synced", () => {
+            if (this.readyState !== NativeEventSource.CLOSED) this.dispatchEvent(new Event("mail.synced"));
+          }, { once: true });
+        }
+      };
+    });
+    await bootRealApp(page);
+    const list = page.locator(".message-list");
+    const views = page.getByRole("navigation", { name: "邮件视图" });
+    await views.getByRole("button", { name: /^未读/ }).click();
+    await expect(list).not.toHaveAttribute("aria-busy", "true");
+    await page.getByRole("button", { name: "选择", exact: true }).click();
+    const selection = page.locator(".selection-toolbar");
+    await selection.getByRole("button", { name: "全选", exact: true }).click();
+    await expect(selection.getByRole("button", { name: /匹配当前视图/ })).toBeVisible();
+
+    let releaseNavigation = () => {};
+    const navigationHeld = new Promise<void>((resolve) => { releaseNavigation = resolve; });
+    let signalNavigation = () => {};
+    const navigationStarted = new Promise<void>((resolve) => { signalNavigation = resolve; });
+    let inboxLoads = 0;
+    await page.route(/\/api\/messages\?/, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.has("unread") || query.has("cursor") || ++inboxLoads > 1) return route.continue();
+      signalNavigation();
+      return navigationHeld.then(() => route.continue());
+    });
+    try {
+      await views.getByRole("button", { name: /^收件箱/ }).click();
+      await navigationStarted;
+      await page.evaluate(() => window.dispatchEvent(new Event("test:mail-synced")));
+      await expect(page.getByRole("button", { name: "选择", exact: true })).toBeDisabled();
+      await expect(selection).toHaveAttribute("aria-hidden", "true");
+    } finally {
+      releaseNavigation();
+    }
+    await expect(list).not.toHaveAttribute("aria-busy", "true");
+    await expect.poll(() => inboxLoads).toBeGreaterThanOrEqual(2);
+    await expect(selection.locator(".selection-count")).toHaveText("0 封已选");
+    await expect(page.getByRole("button", { name: "选择", exact: true })).toBeEnabled();
+  });
+
   test("never requests a remote mail image directly", async ({ page }) => {
     await trackingPixelMessage();
 

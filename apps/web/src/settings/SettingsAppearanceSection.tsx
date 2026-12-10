@@ -1,7 +1,6 @@
 import { useRef } from "react";
 import {
   Check,
-  CircleHelp,
   ImagePlus,
   LoaderCircle,
   Palette,
@@ -16,7 +15,7 @@ import {
   listDensityOptions,
   themeOptions,
 } from "./settings-utils";
-import { Switch, ThemeIcon } from "./SettingsUIComponents";
+import { SettingsFieldHelp, Switch, ThemeIcon } from "./SettingsUIComponents";
 import ThemedSelect from "../ThemedSelect";
 
 export type SettingsAppearanceSectionProps = {
@@ -66,7 +65,8 @@ export default function SettingsAppearanceSection({
         <div><span id="appearance-settings">{t("settings.appearance.title")}</span></div>
       </div>
 
-      <div className="settings-option-grid theme-option-grid" role="group" aria-label={t("settings.theme.groupLabel")}>
+      <h3 className="setting-subheading" id="settings-theme"><span>{t("settings.theme.groupLabel")}</span></h3>
+      <div className="settings-option-grid theme-option-grid" role="group" aria-labelledby="settings-theme">
         {themeOptions.map((option) => (
           <button
             key={option.value}
@@ -77,7 +77,7 @@ export default function SettingsAppearanceSection({
             onClick={() => void applyOptimisticSettings({ theme: option.value }, null)}
           >
             <ThemeIcon value={option.value} />
-            <span><strong>{t(option.labelKey)}</strong><small>{t(option.detailKey)}</small></span>
+            <span><strong>{t(option.labelKey)}</strong></span>
             {currentSettings.theme === option.value && <Check className="option-check" size={15} />}
           </button>
         ))}
@@ -98,35 +98,12 @@ export default function SettingsAppearanceSection({
         </ThemedSelect>
       </label>
 
-      <Switch
-        checked={currentSettings.avatarGravatarEnabled}
-        disabled={controlsBusy}
-        label={t("settings.avatars.gravatar.label")}
-        tooltip={t("settings.avatars.gravatar.privacy")}
-        onChange={() => void applyOptimisticSettings({ avatarGravatarEnabled: !currentSettings.avatarGravatarEnabled }, null)}
-      />
-
-      <Switch
-        checked={currentSettings.avatarBimiEnabled}
-        disabled={controlsBusy}
-        label={t("settings.avatars.bimi.label")}
-        tooltip={t("settings.avatars.bimi.privacy")}
-        onChange={() => void applyOptimisticSettings({ avatarBimiEnabled: !currentSettings.avatarBimiEnabled }, null)}
-      />
-
-      <div className="setting-subheading">
+      <h3 className="setting-subheading" id="settings-wallpaper">
         <span>
           {t("settings.background.title")}
-          <span
-            className="field-help-icon"
-            data-tooltip={t("settings.background.offlineHint")}
-            aria-label={t("settings.background.offlineHint")}
-            tabIndex={0}
-          >
-            <CircleHelp size={12} aria-hidden="true" />
-          </span>
+          <SettingsFieldHelp text={t("settings.background.offlineHint")} />
         </span>
-      </div>
+      </h3>
       <div className="background-preset-grid" role="group" aria-label={t("settings.background.presetGroupLabel")}>
         {backgroundPresetOptions.map((preset) => {
           const active = currentSettings.backgroundPreset === preset.id;
@@ -145,7 +122,7 @@ export default function SettingsAppearanceSection({
               >
                 {preset.image && <span className="background-preview-image" style={{ backgroundImage: `url(${preset.image})`, opacity: currentSettings.backgroundIntensity / 100 }} />}
               </span>
-              <span><strong>{t(preset.labelKey)}</strong><small>{t(preset.descriptionKey)}</small></span>
+              <span><strong>{t(preset.labelKey)}</strong></span>
               {active && <Check className="option-check" size={14} />}
             </button>
           );
@@ -209,6 +186,21 @@ export default function SettingsAppearanceSection({
           )}
         </div>
       </div>
+      <h3 className="setting-subheading" id="settings-sender-avatars"><span>{t("settings.avatars.title")}</span></h3>
+      <Switch
+        checked={currentSettings.avatarGravatarEnabled}
+        disabled={controlsBusy}
+        label={t("settings.avatars.gravatar.label")}
+        description={t("settings.avatars.gravatar.privacy")}
+        onChange={() => void applyOptimisticSettings({ avatarGravatarEnabled: !currentSettings.avatarGravatarEnabled }, null)}
+      />
+      <Switch
+        checked={currentSettings.avatarBimiEnabled}
+        disabled={controlsBusy}
+        label={t("settings.avatars.bimi.label")}
+        description={t("settings.avatars.bimi.privacy")}
+        onChange={() => void applyOptimisticSettings({ avatarBimiEnabled: !currentSettings.avatarBimiEnabled }, null)}
+      />
     </section>
   );
 }

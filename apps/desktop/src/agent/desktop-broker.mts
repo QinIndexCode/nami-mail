@@ -26,7 +26,7 @@ import {
   DesktopBrokerState,
   DesktopClientProfileStore,
   type BrokerClientProfile,
-  type DesktopSafeStorage,
+  type DesktopSafeStorage, type PairingProfileStorage,
 } from "./broker-state.mjs";
 import { AGENT_PROTOCOL_VERSION, agentDesktopError, asAgentDesktopError } from "./contracts.mjs";
 import {
@@ -91,7 +91,7 @@ export type DoctorDiagnosticRow = {
 
 export type DesktopBrokerClientOptions = {
   userDataPath: string;
-  safeStorage: DesktopSafeStorage;
+  safeStorage: PairingProfileStorage;
   profile: string;
   entryPoint: "cli" | "mcp";
 };

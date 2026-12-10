@@ -83,6 +83,7 @@ const TASK_ROW_FIELDS = [
   "created_at",
   "updated_at",
   "completed_at",
+  "flags_reconciled",
 ] as const satisfies readonly (keyof TaskRow)[];
 
 // Compile-time probe, same shape as the ones in `routes/error-codes.ts`: it

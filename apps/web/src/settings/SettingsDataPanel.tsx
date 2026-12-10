@@ -28,8 +28,7 @@ type DataDialogProps = {
   titleId: string;
   title: string;
   icon: ReactNode;
-  /** Supplementary copy that only matters when asked for; the same hover-only
-   *  question-mark pattern the rest of the settings surfaces use. */
+  /** Optional inventory shown beside the export dialog title. */
   hint?: string;
   dialogRef: RefObject<HTMLElement | null>;
   busy: boolean;
@@ -155,18 +154,22 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
       <div><span id="data-settings-title">{t("data.title")}</span></div>
     </div>
 
-    <p className="setting-subheading"><span>{t("images.title")}</span></p>
-    {policy && <label className="setting-select-row" htmlFor="image-policy-default">
-      <span><strong>
-        {t("images.default")}
-        <span className="field-help-icon" data-tooltip={t("images.description")} aria-label={t("images.description")} tabIndex={0} onMouseDown={(event) => event.preventDefault()}>
-          <span className="settings-data-icon" style={iconSize("14px")} aria-hidden="true"><CircleHelp /></span>
-        </span>
-      </strong></span>
-      <ThemedSelect id="image-policy-default" aria-label={t("images.default")} value={policy.mode} disabled={busy} onValueChange={(value) => void savePolicy({ ...policy, mode: value as ImagePolicy["mode"] })}>
+    <h3 className="setting-subheading"><span>{t("images.title")}</span></h3>
+    <p id="image-policy-description" className="settings-privacy-description">{t("images.description")}</p>
+    <label className="setting-select-row" id="image-policy-default" htmlFor="image-policy-select">
+      <span><strong>{t("images.default")}</strong></span>
+      <ThemedSelect
+        id="image-policy-select"
+        aria-label={t("images.default")}
+        aria-describedby="image-policy-description"
+        value={policy?.mode ?? ""}
+        disabled={busy || !policy}
+        onValueChange={(value) => { if (policy) void savePolicy({ ...policy, mode: value as ImagePolicy["mode"] }); }}
+      >
+        {!policy && <option value="">—</option>}
         <option value="block">{t("images.defaultBlock")}</option><option value="allow">{t("images.defaultAllow")}</option>
       </ThemedSelect>
-    </label>}
+    </label>
     <button
       className="settings-data-entry"
       type="button"
@@ -181,7 +184,7 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
       <ChevronRight className="settings-data-entry-chevron" size={14} aria-hidden="true" />
     </button>
 
-    <p className="setting-subheading"><span>{t("data.backupTitle")}</span></p>
+    <h3 className="setting-subheading"><span>{t("data.backupTitle")}</span></h3>
     <button
       className="settings-data-entry"
       type="button"
@@ -196,7 +199,6 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
       <ChevronRight className="settings-data-entry-chevron" size={14} aria-hidden="true" />
     </button>
 
-    <p className="setting-subheading"><span>{t("data.restoreTitle")}</span></p>
     <button
       className="settings-data-entry"
       type="button"
@@ -207,7 +209,6 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
     >
       <span className="settings-data-icon" aria-hidden="true"><Upload /></span>
       <span className="settings-data-entry-label">{t("data.restoreRow")}</span>
-      <span className="settings-data-entry-value">{t("data.restoreNone")}</span>
       <ChevronRight className="settings-data-entry-chevron" size={14} aria-hidden="true" />
     </button>
 

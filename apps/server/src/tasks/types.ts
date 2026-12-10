@@ -140,6 +140,8 @@ export type TaskRow = {
   created_at: number;
   updated_at: number;
   completed_at: number | null;
+  /** Flags settlement receipt. NULL predates per-flag reconciliation, 0 is owed. */
+  flags_reconciled: number | null;
 };
 
 /** One materialized selection row of a batch task. */
@@ -341,8 +343,17 @@ export type TaskRunner<P = unknown> = (args: {
    * liveness check, immediately before the counters, so an attempt the scheduler
    * already abandoned cannot write item rows that its dropped counters no longer
    * describe -- and a late attempt cannot erase the retry's item outcomes.
+   *
+   * `mode` defaults to `"delta"`. A runner that replays its whole payload on
+   * every attempt passes `"absolute"`, because its attempt's numbers describe the
+   * whole task and must replace the ones a dead attempt already persisted rather
+   * than add to them.
    */
-  report: (delta: { updated?: number; failed?: number }, settleItems?: () => void) => void;
+  report: (
+    delta: { updated?: number; failed?: number },
+    settleItems?: () => void,
+    mode?: "delta" | "absolute",
+  ) => void;
   /**
    * Aborted when the scheduler stops waiting for this attempt -- it exceeded
    * `TASK_RUN_TIMEOUT_MS`, or the process is shutting down.
