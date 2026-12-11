@@ -84,6 +84,17 @@ describe("move destination and account lookups", () => {
       .toEqual({ path: "[Gmail]/All Mail", special_use: "\\All" });
   });
 
+  it("prefers provider junk metadata and falls back to a standard junk folder name", () => {
+    addFolder("A/Spam", null);
+    expect(resolveMoveDestination(db, "account-1", "junk")).toEqual({ path: "A/Spam", special_use: null });
+
+    addFolder("B/Courrier indésirable", "\\Spam");
+    expect(resolveMoveDestination(db, "account-1", "junk")).toEqual({ path: "B/Courrier indésirable", special_use: "\\Spam" });
+
+    addFolder("C/Courrier indésirable", "\\Junk");
+    expect(resolveMoveDestination(db, "account-1", "junk")).toEqual({ path: "C/Courrier indésirable", special_use: "\\Junk" });
+  });
+
   it("compiles the destination lookup once per special-use width, never per target", () => {
     addFolder("Archive", "\\Archive");
     addFolder("Trash", "\\Trash");

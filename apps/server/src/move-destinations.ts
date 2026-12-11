@@ -15,7 +15,7 @@ import { moveStatements, type MoveDestination } from "./sync-move-statements.js"
 export type MessageMoveTarget = "archive" | "trash" | "junk" | "inbox";
 
 /** Exported for the refused-move vocabulary: `move-refusals.ts` reads its wording. */
-export const moveTargets = {
+export const moveTargets: Record<MessageMoveTarget, { specialUses: string[]; unavailableMessage: string }> = {
   archive: {
     // Some providers expose their archive view as \All. MOVE removes the source
     // mailbox membership and is therefore the provider-supported archive action.
@@ -27,6 +27,7 @@ export const moveTargets = {
     unavailableMessage: "这个邮箱没有提供可用的废纸篓文件夹。",
   },
   junk: {
+    specialUses: ["\\Junk"],
     unavailableMessage: "这个邮箱没有提供可用的垃圾邮件文件夹。",
   },
   inbox: {
@@ -35,7 +36,7 @@ export const moveTargets = {
     specialUses: ["\\Inbox"],
     unavailableMessage: "这个邮箱没有提供可用的收件箱。",
   },
-} satisfies Record<MessageMoveTarget, { specialUses?: string[]; unavailableMessage: string }>;
+};
 
 /**
  * The refusal an explicit-folder move answers when the folder is not in the
@@ -78,12 +79,6 @@ export function resolveMoveDestination(
   accountId: string,
   target: MessageMoveTarget,
 ): MoveDestination | null {
-  if (target === "junk") {
-    const folders = preparedStatement(db, "SELECT path, special_use AS specialUse FROM folders WHERE account_id = ? ORDER BY path")
-      .all(accountId) as Array<{ path: string; specialUse: string | null }>;
-    const folder = findJunkFolder(folders);
-    return folder ? { path: folder.path, special_use: folder.specialUse } : null;
-  }
   const specialUses = moveTargets[target].specialUses;
   // Only the `?` count varies in this statement, so it is compiled once per
   // width per connection (see `moveStatements`). The special-use names stay
@@ -92,5 +87,10 @@ export function resolveMoveDestination(
   // is shared, never the result.
   const destination = moveStatements(db).destinationBySpecialUseCount(specialUses.length)
     .get(accountId, ...specialUses) as MoveDestination | undefined;
-  return destination ?? null;
+  if (destination || target !== "junk") return destination ?? null;
+
+  const folders = preparedStatement(db, "SELECT path, special_use AS specialUse FROM folders WHERE account_id = ? ORDER BY path")
+    .all(accountId) as Array<{ path: string; specialUse: string | null }>;
+  const folder = findJunkFolder(folders);
+  return folder ? { path: folder.path, special_use: folder.specialUse } : null;
 }
