@@ -73,12 +73,12 @@ export function registerBatchJobRoutes(app: FastifyInstance, deps: BatchJobRoute
     let updated: number;
     let failed: number;
     // The selection is materialised at accept, before the acceptance's
-    // transaction, for the reason the list endpoints keep the optimistic
-    // spelling: the job must act on the messages the user selected when they
-    // asked, not on whatever the predicate matches once the task gets to run.
+    // transaction, so the job acts on the messages selected at request time.
+    // Predicate flags retain local-or-confirmed matching for retry/idempotency;
+    // move jobs follow the visible local view exactly.
     if (parsed.data.kind === "flags") {
       const accepted = acceptFlagsTask(taskDeps, {
-        messageIds: resolveMessageIds(context.db, materialisedSelection(parsed.data.query)),
+        messageIds: resolveMessageIds(context.db, materialisedSelection(parsed.data.query, "local-or-confirmed")),
         patch: parsed.data.patch,
         jobId,
         undoWindowMs: TASK_UNDO_WINDOW_MS,
@@ -88,7 +88,10 @@ export function registerBatchJobRoutes(app: FastifyInstance, deps: BatchJobRoute
       failed = accepted.failed;
     } else {
       const accepted = acceptMoveTask(taskDeps, {
-        messageIds: resolveMessageIds(context.db, materialisedSelection(parsed.data.query)),
+        // A bulk move is a view-scoped action. Use the same local flag state
+        // the list renders so pending remote flag pushes cannot add hidden rows
+        // to the user's selection.
+        messageIds: resolveMessageIds(context.db, materialisedSelection(parsed.data.query, "local")),
         destination: { target: parsed.data.target },
         jobId,
         undoWindowMs: TASK_UNDO_WINDOW_MS,
@@ -145,11 +148,10 @@ export function registerBatchJobRoutes(app: FastifyInstance, deps: BatchJobRoute
 }
 
 /**
- * The predicate selection, materialised once at accept and handed to
- * `resolveMessageIds`. The **local-or-confirmed** spelling is the load-bearing
- * half and is chosen once, here, so both kinds cannot drift apart (see the
- * resolver's doc for why that spelling and not the list's).
+ * Build a predicate selection for acceptance. Callers choose the flag view:
+ * flag jobs preserve local-or-confirmed retry behavior, while move jobs use
+ * local state to match the list the user acted on.
  */
-function materialisedSelection(query: MessageListFilterQuery) {
-  return buildMessageListSql(query, { flags: "local-or-confirmed" });
+function materialisedSelection(query: MessageListFilterQuery, flags: "local" | "local-or-confirmed") {
+  return buildMessageListSql(query, { flags });
 }

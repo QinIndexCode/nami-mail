@@ -6,6 +6,7 @@
  * database or the provider, which is what makes them safe to share with the
  * parsers that need the same spelling without importing the sync engine.
  */
+import { GMAIL_QUOTE_CLASS } from "@nami/agent-contracts";
 import type { AddressObject } from "mailparser";
 import { redactUrls } from "./message-links.js";
 
@@ -49,14 +50,51 @@ function decodeHtmlEntities(value: string): string {
 }
 
 export function htmlToSnippetText(html: string): string {
-  let text = html;
-  // Strip non-visible blocks first so their content doesn't leak into the snippet.
-  text = text.replace(/<(script|style|head|noscript|svg)[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
-  // Strip all remaining HTML tags.
-  text = text.replace(/<[^>]+>/g, " ");
-  // Decode HTML entities and collapse whitespace.
-  text = decodeHtmlEntities(text).replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
-  return text;
+  return htmlText(visibleHtml(html)).replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+function visibleHtml(html: string): string {
+  return html.replace(/<(script|style|head|noscript|svg)[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
+}
+
+function htmlText(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, " "));
+}
+
+const quoteTags = /<(\/?)(div|blockquote)\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
+const classAttribute = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
+function isGmailQuote(tag: string): boolean {
+  const classes = classAttribute.exec(tag);
+  return (classes?.[1] ?? classes?.[2] ?? classes?.[3] ?? "").split(/\s+/).includes(GMAIL_QUOTE_CLASS);
+}
+
+/** Keep the current HTML text, including any reply below a quoted block. */
+export function verificationHtmlText(html: string): { text: string; hasQuotes: boolean } {
+  const visible = visibleHtml(html);
+  const sections: string[] = [];
+  let cursor = 0;
+  let quoteTag = "";
+  let depth = 0;
+  for (const match of visible.matchAll(quoteTags)) {
+    const tag = match[2]!.toLowerCase();
+    const closing = match[1] === "/";
+    if (depth > 0) {
+      if (tag === quoteTag) {
+        depth += closing ? -1 : 1;
+        if (depth === 0) cursor = match.index + match[0].length;
+      }
+      continue;
+    }
+    if (closing || (tag === "div" && !isGmailQuote(match[0]))) continue;
+    sections.push(visible.slice(cursor, match.index));
+    quoteTag = tag;
+    depth = 1;
+  }
+  const hasQuotes = sections.length > 0;
+  if (depth === 0) sections.push(visible.slice(cursor));
+  const separated = sections.join("\n").replace(/<\/?(?:p|div|br|tr|li)\b[^>]*>/gi, "\n");
+  return { text: htmlText(separated).replace(/[^\S\n]+/g, " ").trim(), hasQuotes };
 }
 
 export function snippet(value: string): string {

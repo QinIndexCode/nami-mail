@@ -14,7 +14,7 @@ import {
   protectedMessageColumns,
   type MessageStorageRow,
 } from "./message-storage.js";
-import { autoCollectSender } from "./contacts.js";
+import { observeNewMail } from "./sync-new-mail.js";
 import { indexMessageFts } from "./message-search.js";
 import { flagsJsonFromRemoteSql, NO_FLAGS_INTENT_SQL } from "./message-flag-indexes.js";
 import { redactUrls } from "./message-links.js";
@@ -1070,19 +1070,11 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
           })();
           synced += 1;
           if (newUidSet.has(message.uid)) {
-            // Senders of freshly arrived mail are seeded into the local
-            // address book. This must never break a sync pass: failures are
-            // logged and the message itself stays untouched.
-            if (from.address) {
-              try {
-                autoCollectSender(db, masterKey, from.address, from.name, [account.email]);
-              } catch (error) {
-                serverLog.warn({ accountId }, "Sender auto-collect skipped", error);
-              }
-            }
-            if ((folder.specialUse === "\\Inbox" || folder.path.toUpperCase() === "INBOX") && !flags.includes("\\Seen")) {
-              newInboxMessages.push({ id, accountId, subject, fromName: from.name, fromAddress: from.address });
-            }
+            const notice = observeNewMail(db, masterKey, account.email, {
+              id, uid: message.uid, uidValidity: currentUidValidity, accountId, providerIdentity: remoteLookup ?? messageId ?? id, folder, allMailArchived,
+              receivedAt: message.internalDate ?? sentAt, subject, from, text, html, flags,
+            });
+            if (notice) newInboxMessages.push(notice);
           }
         } // end inner for-await over this newest-first batch
           onProgress?.({

@@ -78,6 +78,7 @@ export type MailChangedEvent = {
 export type ServerEvent =
   | { type: "mail.received"; payload: MailReceivedEvent }
   | { type: "mail.synced"; payload: MailSyncedEvent }
+  | { type: "mail.verification.changed"; payload: Record<string, never> }
   | { type: "settings.changed"; payload: SettingsChangedEvent }
   | { type: "sync.progress"; payload: SyncProgressEvent }
   | { type: "task-progress"; payload: TaskProgressEvent }
@@ -97,6 +98,7 @@ export type ServerEvent =
 export const SERVER_EVENT_TYPES = [
   "mail.received",
   "mail.synced",
+  "mail.verification.changed",
   "settings.changed",
   "sync.progress",
   "task-progress",

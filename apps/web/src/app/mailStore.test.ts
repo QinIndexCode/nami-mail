@@ -112,6 +112,31 @@ describe("mail store", () => {
     expect(row(store, unreadMessage.id)).toMatchObject({ flagged: false, flags: [] });
   });
 
+  it("retains full-text matches only for the adopted scope and uses them in local count changes", () => {
+    const store = makeStore();
+    const attachment = { partId: "2", filename: "report.pdf", contentType: "application/pdf", size: 100, related: false, disposition: "attachment" as const };
+    const retained = { ...unreadMessage, seen: true, hasAttachments: true, attachments: [attachment] };
+    const matching = { ...secondInbox, hasAttachments: true, attachments: [attachment] };
+    const query: MessageListQuery = { ...inboxQuery, messageView: "unread", search: "body-only-token", attachmentsOnly: true };
+
+    store.setQuery({ ...query, search: "previous-query" });
+    store.adoptSnapshot({ accounts, stats, items: [retained], total: 1, nextCursor: null }, context(store, "unread"));
+
+    store.setQuery(query);
+    const recentlyReadIds = new Set([retained.id]);
+    store.adoptSnapshot({ accounts, stats, items: [matching], total: 1, nextCursor: null }, { ...context(store, "unread"), recentlyReadIds });
+
+    const { messages, serverSearchMatches } = store.getState();
+    expect(messages).toContainEqual(retained);
+    expect(messages.filter((message) => matchesServerMessageQuery(message, accounts, query, recentlyReadIds, serverSearchMatches?.ids)))
+      .toEqual([matching]);
+    expect(matchesServerMessageQuery(matching, accounts, query, recentlyReadIds)).toBe(false);
+    expect(matchesServerMessageQuery({ ...matching, attachments: [] }, accounts, query, recentlyReadIds, serverSearchMatches?.ids)).toBe(false);
+
+    store.removeMessages([matching.id]);
+    expect(store.getState().total).toBe(0);
+  });
+
   it("updates the destination and the active-query total on a move", () => {
     const store = makeStore();
 

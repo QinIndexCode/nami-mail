@@ -24,10 +24,10 @@
 export const monolithRatchets = [
   ["apps/server/src/agent/run-engine.ts", 1708],
   ["apps/server/src/agent-rag-worker.ts", 1486],
-  ["apps/server/src/sync.ts", 1187],
+  ["apps/server/src/sync.ts", 1179],
   ["apps/server/src/agent/mail-tools.ts", 1015],
   ["apps/server/src/sync-moves.ts", 665],
-  ["apps/server/src/routes/messages.ts", 928],
+  ["apps/server/src/routes/messages.ts", 925],
   ["apps/server/src/agent/auto-reply.ts", 849],
   ["apps/server/src/db.ts", 188],
   ["apps/server/src/agent/schema.ts", 644],

@@ -1,3 +1,4 @@
+import { isJunkMailbox } from "@nami/agent-contracts";
 import type { MoveTarget } from "./api";
 import { isArchivedMessage } from "./mailListState";
 import type { Account, Message } from "./types";
@@ -5,9 +6,9 @@ import type { Account, Message } from "./types";
 export type MessageFolderContext = "trash" | "junk" | "archive" | "drafts" | "sent" | "other";
 export type MessageMoveAction = { target: MoveTarget; labelKey: string };
 
-export function folderActionContext(specialUse?: string | null, archived = false): MessageFolderContext {
+export function folderActionContext(specialUse?: string | null, archived = false, mailbox = ""): MessageFolderContext {
   if (specialUse === "\\Trash") return "trash";
-  if (specialUse === "\\Junk") return "junk";
+  if (isJunkMailbox(mailbox, specialUse)) return "junk";
   if (specialUse === "\\Drafts") return "drafts";
   if (specialUse === "\\Sent") return "sent";
   return specialUse === "\\Archive" || archived ? "archive" : "other";
@@ -15,7 +16,7 @@ export function folderActionContext(specialUse?: string | null, archived = false
 
 export function messageFolderContext(message: Message, accounts: readonly Account[]): MessageFolderContext {
   const folder = accounts.find((account) => account.id === message.accountId)?.folders.find((item) => item.path === message.mailbox);
-  return folderActionContext(folder?.specialUse, isArchivedMessage(message, accounts));
+  return folderActionContext(folder?.specialUse, isArchivedMessage(message, accounts), message.mailbox);
 }
 
 const archive: MessageMoveAction = { target: "archive", labelKey: "mail.action.archive" };
@@ -44,6 +45,6 @@ export function selectionMoveActions(context: MessageFolderContext): readonly Me
   return canReportSpam(context) ? [...actions.filter((action) => action.target !== "trash"), reportSpam, trash] : actions;
 }
 
-export function selectionFolderContext(specialUse: string | null | undefined, archived: boolean, allMailSearch: boolean): MessageFolderContext {
-  return allMailSearch ? "other" : folderActionContext(specialUse, archived);
+export function selectionFolderContext(specialUse: string | null | undefined, archived: boolean, allMailSearch: boolean, mailbox: string): MessageFolderContext {
+  return allMailSearch ? "other" : folderActionContext(specialUse, archived, mailbox);
 }

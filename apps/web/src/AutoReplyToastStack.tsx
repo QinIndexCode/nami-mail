@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { CheckCheck, CornerDownLeft, MessageSquareReply, ShieldAlert, X } from "lucide-react";
 import { api } from "./api";
 import type { DesktopAutoReplyNotice } from "./desktop";
@@ -7,11 +7,12 @@ import { autoReplySenderLabel } from "./AutoReplyPendingDialog";
 import { useI18n } from "./i18n";
 import { useDismissTransition } from "./hooks/useDismissTransition";
 
-const EXIT_DURATION_MS = 240;
+export const MAIL_TOAST_EXIT_DURATION_MS = 240;
 
 type AutoReplyToastStackProps = {
   notices: readonly DesktopAutoReplyNotice[];
   onDismiss: (notice: DesktopAutoReplyNotice) => void;
+  children?: ReactNode;
   /** While a modal dialog is open the stack moves behind the scrim so it can
    *  never intercept clicks aimed at the dialog (e.g. the compose card). */
   behindModal?: boolean;
@@ -35,7 +36,7 @@ function AutoReplyToastItem({
   onDismiss: () => void;
 }) {
   const { t } = useI18n();
-  const { closing, requestClose } = useDismissTransition(onDismiss, EXIT_DURATION_MS);
+  const { closing, requestClose } = useDismissTransition(onDismiss, MAIL_TOAST_EXIT_DURATION_MS);
   const desktopAvailable = Boolean(desktopBridge()?.onAgentConfirmationResult);
   const [busy, setBusy] = useState(false);
   const [resolveFailed, setResolveFailed] = useState(false);
@@ -142,7 +143,7 @@ function AutoReplyToastItem({
   );
 }
 
-export function AutoReplyToastStack({ notices, onDismiss, behindModal = false, inAgent = false }: AutoReplyToastStackProps) {
+export function AutoReplyToastStack({ notices, onDismiss, children, behindModal = false, inAgent = false }: AutoReplyToastStackProps) {
   return (
     <div className={`auto-reply-toast-stack${behindModal ? " behind-modal" : ""}${inAgent ? " in-agent" : ""}`} role="status" aria-live="polite">
       {notices.map((notice) => (
@@ -152,6 +153,7 @@ export function AutoReplyToastStack({ notices, onDismiss, behindModal = false, i
           onDismiss={() => onDismiss(notice)}
         />
       ))}
+      {children}
     </div>
   );
 }

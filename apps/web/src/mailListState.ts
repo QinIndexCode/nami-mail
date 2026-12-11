@@ -23,6 +23,8 @@ export type MessageListQuery = {
   // "all" mirrors the server's scope=all global search: every account and
   // mailbox participates and the account/folder/view checks are skipped.
   searchScope?: "view" | "all";
+  /** Require visible attachments within the current mailbox or search scope. */
+  attachmentsOnly?: boolean;
   /** Attachment-kind segmentation: only messages carrying the selected kind. */
   attachmentKind?: AttachmentKind;
   /** Sent-date bounds as UTC instants ("after" inclusive, "before" exclusive). */
@@ -173,6 +175,7 @@ export function matchesServerMessageQuery(
   accounts: readonly Account[],
   query: MessageListQuery,
   recentlyReadIds?: ReadonlySet<string>,
+  serverSearchMatches?: ReadonlySet<string>,
 ): boolean {
   if (query.searchScope === "all" && query.search.trim()) {
     // Global search: the needle alone decides visibility, mirroring the
@@ -201,15 +204,15 @@ export function matchesServerMessageQuery(
   }
 
   const needle = query.search.trim().toLowerCase();
-  if (needle && !`${message.subject} ${message.from.name} ${message.from.address} ${message.textBody} ${message.snippet}`
-    .toLowerCase()
-    .includes(needle)) {
-    return false;
+  if (needle && !serverSearchMatches?.has(message.id)) {
+    const preview = `${message.subject} ${message.from.name} ${message.from.address} ${message.textBody} ${message.snippet}`.toLowerCase();
+    if (!preview.includes(needle)) return false;
   }
   // Kind and date refinements mirror the server's SQL filters: they apply to
   // every mode (including global search) and only ever narrow the set. The
   // kind is re-derived from the attachment metadata with the same rules the
   // server used at sync time, so local snapshots agree with the server page.
+  if (query.attachmentsOnly && !hasVisibleAttachments(message.attachments)) return false;
   if (query.attachmentKind
     && !visibleAttachments(message.attachments).some((attachment) => presentAttachment(attachment.filename, attachment.contentType).kind === query.attachmentKind)) {
     return false;

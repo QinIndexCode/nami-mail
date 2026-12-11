@@ -10,20 +10,27 @@
  * the production `useCoalescedRefresh`, not a stub, so the composition is the
  * real one App.tsx mounts.
  */
+import type { VerificationMailNotice } from "@nami/agent-contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as apiModule from "../api";
 import type { DeliveryTaskList } from "../batchJobTypes";
+import { AutoReplyToastStack } from "../AutoReplyToastStack";
+import { COPY_FEEDBACK_MS } from "../CopyButton";
+import { I18nProvider } from "../i18n";
 import { useCoalescedRefresh } from "../useCoalescedRefresh";
+import { VerificationMailToast } from "../VerificationMailToast";
 import { useAppRealtimeSync } from "./useAppRealtimeSync";
+import { verificationNoticeKey } from "./useVerificationMailNotices";
 
-const mocks = vi.hoisted(() => ({ taskList: vi.fn() }));
+const mocks = vi.hoisted(() => ({ taskList: vi.fn(), request: vi.fn() }));
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof apiModule>();
   return {
     ...actual,
+    request: mocks.request,
     api: { ...actual.api, taskList: mocks.taskList },
   };
 });
@@ -61,15 +68,16 @@ class FakeEventSource implements FakeSource {
 
 const noop = () => undefined;
 const translate: (key: string) => string = (key) => key;
+const openMail = vi.fn(async () => undefined);
 
 let latest: ReturnType<typeof useAppRealtimeSync> | undefined;
 let refreshSpy: ReturnType<typeof vi.fn<() => Promise<void>>>;
 
-function ShellHarness() {
+function ShellHarness({ pushEnabled = true }: { pushEnabled?: boolean }) {
   const requestRefresh = useCoalescedRefresh(refreshSpy);
   latest = useAppRealtimeSync({
     enabled: true,
-    pushEnabled: true,
+    pushEnabled,
     refreshIntervalSeconds: 60,
     isDesktop: false,
     t: translate,
@@ -78,17 +86,25 @@ function ShellHarness() {
     onSettingsChanged: noop,
     onSyncProgress: noop,
   });
-  return null;
+  const { notices, dismiss } = latest.verificationMail;
+  if (!notices.length) return null;
+  return (
+    <I18nProvider>
+      <AutoReplyToastStack notices={[]} onDismiss={noop}>
+        {notices.map((notice) => <VerificationMailToast key={verificationNoticeKey(notice)} notice={notice} onOpen={openMail} onDismiss={() => dismiss(notice)} />)}
+      </AutoReplyToastStack>
+    </I18nProvider>
+  );
 }
 
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-async function mount(): Promise<void> {
+async function mount(pushEnabled = true): Promise<void> {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => { root.render(<ShellHarness />); });
+  await act(async () => { root.render(<ShellHarness pushEnabled={pushEnabled} />); });
 }
 
 async function dispatch(name: string, payload: unknown): Promise<void> {
@@ -125,6 +141,7 @@ describe("useAppRealtimeSync refresh gating", () => {
     refreshSpy = vi.fn<() => Promise<void>>(async () => undefined);
     vi.stubGlobal("EventSource", FakeEventSource);
     mocks.taskList.mockResolvedValue(initialList);
+    mocks.request.mockResolvedValue({ items: [] });
   });
 
   afterEach(async () => {
@@ -180,5 +197,80 @@ describe("useAppRealtimeSync refresh gating", () => {
 
     await restoreVisibility();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Inbox and Spam verification notices before the full sync completes", async () => {
+    vi.useFakeTimers();
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      await mount();
+      const expiresAt = Date.now() + 60_000;
+      const junk: VerificationMailNotice = {
+        messageId: "spam-otp", subject: "Acme sign-in", fromName: "Acme", fromAddress: "login@example.test",
+        mailbox: "Junk", uid: 1, uidValidity: "10", incarnation: "2026-01-01T00:00:00.000Z",
+        code: "483926", junk: true, source: "body", excerpt: "Your login code is 483926.", expiresAt,
+      };
+      const inbox: VerificationMailNotice = { ...junk, messageId: "inbox-otp", junk: false, code: null, subject: "Check these verification codes" };
+      mocks.request.mockResolvedValue({ items: [inbox, junk] });
+      await dispatch("mail.verification.changed", { type: "mail.verification.changed", payload: {} });
+      expect(refreshSpy).not.toHaveBeenCalled();
+      expect(mocks.request).toHaveBeenLastCalledWith("/api/mail/verification-notices", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      const cards = host.querySelectorAll("article.verification-mail-toast");
+      expect(cards).toHaveLength(2);
+      expect(cards[0]?.textContent).toContain("疑似验证码邮件");
+      expect(cards[0]?.querySelector(".toast-action")).toBeNull();
+      expect(cards[1]?.textContent).toContain("垃圾邮件");
+      expect(cards[1]?.querySelector(".verification-mail-sender")?.textContent).toBe("login@example.test");
+      expect(cards[1]?.textContent).toContain("Your login code is 483926.");
+      expect(writeText).not.toHaveBeenCalled();
+
+      const copy = cards[1]?.querySelector<HTMLButtonElement>(".toast-action");
+      expect(copy?.textContent).toContain("复制 483926");
+      expect(copy?.classList.contains("copy-button")).toBe(true);
+      expect(copy?.querySelectorAll(".copy-button-icon svg")).toHaveLength(2);
+      const description = copy?.getAttribute("aria-describedby")?.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
+      expect(description).toContain("Acme sign-in");
+      expect(description).toContain("login@example.test");
+      await act(async () => { copy?.click(); });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("483926");
+      expect(copy?.classList.contains("copied")).toBe(true);
+      expect(copy?.textContent).toContain("已复制");
+      await act(async () => { await vi.advanceTimersByTimeAsync(COPY_FEEDBACK_MS); });
+      expect(copy?.classList.contains("copied")).toBe(false);
+      expect(copy?.textContent).toContain("复制 483926");
+
+      await act(async () => { cards[0]?.querySelector<HTMLButtonElement>(".secondary-button")?.click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+      expect(openMail).toHaveBeenCalledExactlyOnceWith(inbox);
+      await dispatch("mail.synced", { type: "mail.synced", payload: { accountId: "a1" } });
+      expect(host.querySelectorAll("article.verification-mail-toast")).toHaveLength(1);
+
+      const replacement: VerificationMailNotice = { ...inbox, uidValidity: "11", incarnation: "2026-01-01T00:01:00.000Z", subject: "Replacement sign-in", code: "721046" };
+      mocks.request.mockResolvedValue({ items: [replacement, junk] });
+      await dispatch("mail.verification.changed", { type: "mail.verification.changed", payload: {} });
+      const fresh = host.querySelectorAll("article.verification-mail-toast");
+      expect(fresh).toHaveLength(2);
+      expect(fresh[0]?.textContent).toContain("复制 721046");
+    } finally {
+      if (previousClipboard) Object.defineProperty(navigator, "clipboard", previousClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("picks up a verification email with push disabled and removes it at expiry", async () => {
+    vi.useFakeTimers();
+    await mount(false);
+    const notice: VerificationMailNotice = {
+      messageId: "otp", subject: "Verification code: 128460", fromName: "", fromAddress: "sender@example.test",
+      mailbox: "INBOX", uid: 2, uidValidity: "10", incarnation: "2026-01-01T00:00:00.000Z",
+      code: "128460", junk: false, source: "subject", excerpt: "", expiresAt: Date.now() + 20_000,
+    };
+    mocks.request.mockResolvedValue({ items: [notice] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(host.querySelectorAll("article.verification-mail-toast")).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(host.querySelectorAll("article.verification-mail-toast")).toHaveLength(0);
   });
 });

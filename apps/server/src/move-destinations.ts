@@ -8,7 +8,8 @@
  * it again before dialling. Keeping both spellings here is what stops the
  * acceptance and the engine from answering differently.
  */
-import type { DatabaseHandle } from "./db.js";
+import { findJunkFolder } from "@nami/agent-contracts";
+import { preparedStatement, type DatabaseHandle } from "./db.js";
 import { moveStatements, type MoveDestination } from "./sync-move-statements.js";
 
 export type MessageMoveTarget = "archive" | "trash" | "junk" | "inbox";
@@ -26,8 +27,6 @@ export const moveTargets: Record<MessageMoveTarget, { specialUses: string[]; una
     unavailableMessage: "这个邮箱没有提供可用的废纸篓文件夹。",
   },
   junk: {
-    // The provider's canonical spam folder; some providers expose it under a
-    // localized path, so resolve by SPECIAL-USE only.
     specialUses: ["\\Junk"],
     unavailableMessage: "这个邮箱没有提供可用的垃圾邮件文件夹。",
   },
@@ -88,5 +87,10 @@ export function resolveMoveDestination(
   // is shared, never the result.
   const destination = moveStatements(db).destinationBySpecialUseCount(specialUses.length)
     .get(accountId, ...specialUses) as MoveDestination | undefined;
-  return destination ?? null;
+  if (destination || target !== "junk") return destination ?? null;
+
+  const folders = preparedStatement(db, "SELECT path, special_use AS specialUse FROM folders WHERE account_id = ? ORDER BY path")
+    .all(accountId) as Array<{ path: string; specialUse: string | null }>;
+  const folder = findJunkFolder(folders);
+  return folder ? { path: folder.path, special_use: folder.specialUse } : null;
 }

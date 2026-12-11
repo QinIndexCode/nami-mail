@@ -7,7 +7,7 @@ import {
   isMailMatchingLocale,
 } from "../mailDomTranslation";
 import { llmTranslationErrorMessage, translationErrorMessage, extractMailVisualStyle } from "../translationPresentation";
-import { findVerificationCodes } from "../verificationCode";
+import { findVerificationCodes } from "@nami/agent-contracts";
 import { copyVerificationCodeToClipboard } from "./verificationClipboard";
 import {
   MAX_LLM_TRANSLATION_TEXT_LENGTH,

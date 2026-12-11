@@ -159,6 +159,7 @@ export const batchJobQuerySchema = z.object({
   archived: z.boolean().optional(),
   snoozed: z.boolean().optional(),
   hasAttachments: z.boolean().optional(),
+  attachmentsOnly: z.boolean().optional(),
   attachmentKind: z.enum(ATTACHMENT_KINDS as unknown as [AttachmentKind, ...AttachmentKind[]]).optional(),
   // Date bounds are normalized to UTC instants so the resolver can compare
   // them directly against the stored sent timestamps.

@@ -13,6 +13,7 @@ vi.mock("../src/mail.js", async (importOriginal) => {
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { openDatabase, type DatabaseHandle } from "../src/db.js";
+import { indexMessageFts } from "../src/message-search.js";
 
 function insertAccount(db: DatabaseHandle): void {
   db.prepare(`
@@ -32,7 +33,7 @@ let uidSequence = 0;
 
 function insertMessage(
   db: DatabaseHandle,
-  message: { id: string; sentAt: string; kinds: string[]; hasAttachments: boolean },
+  message: { id: string; mailbox?: string; sentAt: string; kinds: string[]; hasAttachments: boolean },
 ): void {
   uidSequence += 1;
   db.prepare(`
@@ -40,10 +41,11 @@ function insertMessage(
       id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
       sent_at, snippet, text_body, html_body, flags_json, has_attachments,
       attachment_kinds_json, size, created_at, encrypted_payload, payload_version
-    ) VALUES (?, 'account-1', 'INBOX', ?, 'subject', 'Sender', 'sender@example.com', '[]',
+    ) VALUES (?, 'account-1', ?, ?, 'subject', 'Sender', 'sender@example.com', '[]',
       ?, '', '', '', '[]', ?, ?, 0, ?, NULL, 0)
   `).run(
     message.id,
+    message.mailbox ?? "INBOX",
     uidSequence,
     message.sentAt,
     message.hasAttachments ? 1 : 0,
@@ -52,7 +54,7 @@ function insertMessage(
   );
 }
 
-describe("message list kind and date refinements", () => {
+describe("message list attachment and date refinements", () => {
   let db: DatabaseHandle;
   let app: FastifyInstance;
 
@@ -121,10 +123,39 @@ describe("message list kind and date refinements", () => {
   it("combines kind and date bounds", async () => {
     const response = await app.inject({
       method: "GET",
-      url: "/api/messages?attachmentKind=image&after=2026-07-15T00:00:00.000Z",
+      url: "/api/messages?attachmentsOnly=1&attachmentKind=image&after=2026-07-15T00:00:00.000Z",
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().items.map((item: { id: string }) => item.id)).toEqual(["message-mixed"]);
+  });
+
+  it("uses the same attachment-only selection for a global search total and batch flag patch", async () => {
+    insertMessage(db, {
+      id: "message-archive", mailbox: "Archive", sentAt: "2026-08-02T09:00:00.000Z",
+      kinds: ["zip"], hasAttachments: true,
+    });
+    for (const id of ["message-photo", "message-pdf", "message-mixed", "message-plain", "message-archive"]) {
+      indexMessageFts(db, id, {
+        subject: "subject", fromName: "Sender", fromAddress: "sender@example.com", textBody: "",
+      });
+    }
+    const query = {
+      folder: "INBOX", q: "subject", scope: "all", after: "2026-07-20T09:00:00.000Z", attachmentsOnly: true,
+    };
+    const expected = ["message-archive", "message-mixed", "message-pdf"];
+    const params = new URLSearchParams({ ...query, attachmentsOnly: "1" });
+    const list = await app.inject({ method: "GET", url: `/api/messages?${params}` });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().total).toBe(expected.length);
+    expect(list.json().items.map((item: { id: string }) => item.id)).toEqual(expected);
+
+    const batch = await app.inject({
+      method: "POST", url: "/api/batch-jobs", payload: { kind: "flags", patch: { seen: true }, query },
+    });
+    expect(batch.statusCode).toBe(200);
+    expect(batch.json()).toMatchObject({ ok: true, updated: expected.length, failed: 0 });
+    const changed = db.prepare("SELECT id FROM messages WHERE flags_json <> '[]' ORDER BY id").all() as { id: string }[];
+    expect(changed.map((row) => row.id)).toEqual(expected);
   });
 
   it("rejects unknown attachment kinds", async () => {

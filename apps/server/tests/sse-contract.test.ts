@@ -33,6 +33,7 @@ import { TASK_TERMINAL_STATUSES as WEB_TERMINAL_STATUSES } from "../../web/src/t
 const UNION_EVENT_NAMES: Record<ServerEvent["type"], true> = {
   "mail.received": true,
   "mail.synced": true,
+  "mail.verification.changed": true,
   "settings.changed": true,
   "sync.progress": true,
   "task-progress": true,

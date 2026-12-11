@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { collapseQuotedMailHtml, IMAGE_PROXY_PATH, messageQueryAccountScope, rewriteRemoteImagesToProxy, sanitizeMailHtml, splitBodyLinks, splitQuotedMailText } from "./app-utils";
+import { buildMessageQuery, collapseQuotedMailHtml, IMAGE_PROXY_PATH, messageQueryAccountScope, rewriteRemoteImagesToProxy, sanitizeMailHtml, splitBodyLinks, splitQuotedMailText } from "./app-utils";
 
 /** The exact shape the reader must emit for a remote image. */
 const proxyUrl = (remote: string) => `/api/images/proxy?url=${encodeURIComponent(remote)}`;
@@ -13,6 +13,35 @@ describe("messageQueryAccountScope", () => {
     // A global search spans every account, so its badges must too.
     expect(messageQueryAccountScope("acct-1", "invoice", "all")).toBeUndefined();
     expect(messageQueryAccountScope("acct-1", "   ", "all")).toBe("acct-1");
+  });
+});
+
+describe("buildMessageQuery", () => {
+  it("keeps the toolbar attachment filter within the folder and passes it on later pages", () => {
+    const query = new URLSearchParams(buildMessageQuery({
+      accountId: "acct-1", folder: "INBOX", messageView: "inbox", search: "", attachmentsOnly: true, cursor: "cursor+value=",
+    }));
+
+    expect(Object.fromEntries(query)).toEqual({
+      pageSize: "100", accountId: "acct-1", folder: "INBOX", attachmentsOnly: "1", cursor: "cursor+value=",
+    });
+  });
+
+  it("preserves attachment refinements in global search with no sidebar view restrictions", () => {
+    const query = new URLSearchParams(buildMessageQuery({
+      accountId: "acct-1", folder: "INBOX", messageView: "attachments", search: " invoice ", searchScope: "all",
+      attachmentsOnly: true, attachmentKind: "pdf",
+    }));
+
+    expect(Object.fromEntries(query)).toEqual({ pageSize: "100", q: "invoice", scope: "all", attachmentsOnly: "1", attachmentKind: "pdf" });
+  });
+
+  it("continues to send the Attachments view flag when the toolbar filter is off", () => {
+    const query = new URLSearchParams(buildMessageQuery({
+      accountId: "all", folder: "", messageView: "attachments", search: "", attachmentsOnly: false,
+    }));
+
+    expect(Object.fromEntries(query)).toEqual({ pageSize: "100", hasAttachments: "1" });
   });
 });
 

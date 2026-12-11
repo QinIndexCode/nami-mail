@@ -178,7 +178,13 @@ describe("buildMessageListSql", () => {
     expect(listIds(db, { accountId: "account-1", hasAttachments: true })).toEqual([
       "photo-mail", "pdf-mail", "mixed-mail", "copies-inbox", "lookup-less",
     ]);
-    // An explicitly selected folder still shows that folder's own copy.
+    // The checkbox preserves the inbox fallback and each folder's own copy.
+    expect(listIds(db, { accountId: "account-1", attachmentsOnly: true })).toEqual([
+      "photo-mail", "pdf-mail", "mixed-mail", "copies-inbox",
+    ]);
+    expect(listIds(db, { accountId: "account-1", folder: "[Gmail]/所有邮件", attachmentsOnly: true }))
+      .toEqual(["copies-all"]);
+    // Legacy hasAttachments callers that pass a folder keep their existing precedence.
     expect(listIds(db, { accountId: "account-1", folder: "[Gmail]/所有邮件", hasAttachments: true }))
       .toEqual(["copies-all"]);
   });

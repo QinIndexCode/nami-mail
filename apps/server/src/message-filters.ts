@@ -134,6 +134,8 @@ export type MessageListFilterQuery = {
   // selected account (all accounts when no accountId is bound). Replaces the
   // unified-inbox fallback, so it never needs a folder.
   hasAttachments?: boolean;
+  // An attachment filter within the current view or search results.
+  attachmentsOnly?: boolean;
   // Attachment-kind segmentation: only messages whose stored attachments
   // include the selected kind. Refines any view, including global search.
   attachmentKind?: AttachmentKind;
@@ -226,8 +228,10 @@ export function buildMessageListSql(query: MessageListFilterQuery, options: Mess
     // `idx_messages_unseen` is keyed on.
     filters.push(flagPredicate(UNSEEN_PREDICATE_SQL, EITHER_UNSEEN_PREDICATE_SQL));
   }
-  // Kind and date refinements apply to every mode, including global search:
-  // they narrow the candidate set, they never widen it.
+  // Attachment and date refinements apply to every mode, including global search.
+  if (query.attachmentsOnly) {
+    filters.push("m.has_attachments = 1");
+  }
   if (query.attachmentKind) {
     // The stored column is JSON text; the kind token is quoted so a kind can
     // never match another kind's substring by accident.

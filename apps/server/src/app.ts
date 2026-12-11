@@ -20,6 +20,7 @@ import { registerMessageRoutes } from "./routes/messages.js";
 import { registerTemplateRoutes } from "./routes/templates.js";
 import { registerOAuthRoutes } from "./routes/oauth.js";
 import { registerEventsRoutes } from "./routes/events.js";
+import { bindVerificationMailEvents, readVerificationMailNotices } from "./verification-mail-notices.js";
 import { registerBackupRoutes } from "./routes/backup.js";
 import { registerImagePolicyRoutes } from "./routes/image-policy.js";
 import { registerPortableBackupRoutes } from "./routes/portable-backup.js";
@@ -652,6 +653,11 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   );
 
   registerEventsRoutes(app, { context, log: app.log });
+  if (context.serverEvents) {
+    const unbindVerificationEvents = bindVerificationMailEvents(context.db, context.serverEvents);
+    app.addHook("onClose", async () => unbindVerificationEvents());
+  }
+  app.get("/api/mail/verification-notices", async () => ({ items: readVerificationMailNotices(context.db) }));
 
   registerSettingsRoutes(app, { context, log: app.log });
 
