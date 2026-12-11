@@ -13,6 +13,7 @@
 export const REALTIME_EVENT_NAMES = [
   "mail.received",
   "mail.synced",
+  "mail.verification.changed",
   "settings.changed",
   "sync.progress",
   "task-progress",

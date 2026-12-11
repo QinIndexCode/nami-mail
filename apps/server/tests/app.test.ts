@@ -1863,19 +1863,63 @@ it("keeps an Agent stream running after the client closes its response", async (
     expect(moved).toEqual({ mailbox: "Archive", uid: 101 });
   });
 
-  it("moves a predicate selection to the junk folder behind one job", async () => {
-    // Report-spam is the action this covers: the job endpoint accepted
-    // archive/trash only, so a predicate-wide "mark all matching as junk"
-    // answered 400 and no job was ever created. The job's target reaches the
-    // same move engine as the explicit path, which resolves the destination by
-    // SPECIAL-USE (some providers localise the folder path, so the path alone
-    // is not a match).
+  it("limits a cross-page predicate move to the visible local view", async () => {
+    const matchingCount = 101;
+    const mailClient = readyMailClient();
+    mailClient.messageMove.mockImplementation(async () => ({
+      uidMap: new Map(Array.from({ length: matchingCount }, (_, index) => [index + 1, index + 1001] as const)),
+      uidValidity: 1n,
+    }));
+    imapClientForAccount.mockReturnValue(mailClient);
+    const { now, insertMessage } = seedJobAccount("job-move-visible", true);
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("job-move-visible", "Trash", "Trash", "\\Trash", "1");
+    for (let index = 1; index <= matchingCount; index += 1) {
+      insertMessage.run(`visible-${index}`, "job-move-visible", "INBOX", index, "Visible unread attachment", "Demo", "demo@example.com", "[]", now, "m", "m", "", "[]", 1, 10, now);
+    }
+    // The server-confirmed flags are unread, but the local target is read while
+    // its earlier push is pending. The inbox list hides this row, so a view-wide
+    // move must not silently add it to the matches across both pages.
+    insertMessage.run("pending-read", "job-move-visible", "INBOX", matchingCount + 1, "Pending read attachment", "Demo", "demo@example.com", "[]", now, "m", "m", "", '["\\\\Seen"]', 1, 10, now);
+    db.prepare("UPDATE messages SET pending_flags_push = 1, pending_flags_base_json = '[]' WHERE id = ?").run("pending-read");
+    insertMessage.run("no-attachment", "job-move-visible", "INBOX", matchingCount + 2, "Unread without attachment", "Demo", "demo@example.com", "[]", now, "m", "m", "", "[]", 0, 10, now);
+
+    const visible = await app.inject({
+      method: "GET",
+      url: "/api/messages?accountId=job-move-visible&unread=1&attachmentsOnly=1&pageSize=100",
+    });
+    expect(visible.statusCode).toBe(200);
+    expect(visible.json()).toMatchObject({ total: matchingCount, pageSize: 100, nextCursor: expect.any(String) });
+    expect(visible.json().items).toHaveLength(100);
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/batch-jobs",
+      payload: { kind: "move", target: "trash", query: { accountId: "job-move-visible", unread: true, attachmentsOnly: true } },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json()).toMatchObject({ ok: true, updated: matchingCount, failed: 0 });
+    const job = await waitForJob(created.json().jobId);
+    expect(job.total).toBe(matchingCount);
+    expect(job.updated).toBe(matchingCount);
+
+    expect((db.prepare("SELECT mailbox FROM messages WHERE id = ?").get("pending-read") as { mailbox: string }).mailbox).toBe("INBOX");
+    expect((db.prepare("SELECT mailbox FROM messages WHERE id = ?").get("no-attachment") as { mailbox: string }).mailbox).toBe("INBOX");
+    const moved = db.prepare("SELECT COUNT(*) AS count FROM messages WHERE account_id = ? AND mailbox = 'Trash'").get("job-move-visible") as { count: number };
+    expect(moved.count).toBe(matchingCount);
+  });
+
+  it.each([
+    ["Junk", "\\Junk"],
+    ["Courrier indésirable", "\\Spam"],
+    ["[Gmail]/Spam", null],
+  ])("moves a predicate selection to the junk folder %s behind one job", async (path, specialUse) => {
     const mailClient = readyMailClient();
     mailClient.messageMove.mockImplementation(async () => ({ uidMap: new Map([[41, 101]]), uidValidity: 1n }));
     imapClientForAccount.mockReturnValue(mailClient);
     const { now, insertMessage } = seedJobAccount("job-move-junk");
     db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
-      .run("job-move-junk", "Junk", "Junk", "\\Junk", "1");
+      .run("job-move-junk", path, path, specialUse, "1");
     insertMessage.run("job-junk-1", "job-move-junk", "INBOX", 41, "Spam", "Demo", "demo@example.com", "[]", now, "s", "s", "", "[]", 0, 10, now);
 
     const created = await app.inject({
@@ -1888,7 +1932,7 @@ it("keeps an Agent stream running after the client closes its response", async (
     const job = await waitForJob(created.json().jobId);
     expect(job).toMatchObject({ kind: "move", status: "completed", total: 1, done: 1, updated: 1, failed: 0 });
     const moved = db.prepare("SELECT mailbox, uid FROM messages WHERE id = ?").get("job-junk-1") as { mailbox: string; uid: number };
-    expect(moved).toEqual({ mailbox: "Junk", uid: 101 });
+    expect(moved).toEqual({ mailbox: path, uid: 101 });
   });
 
   it("updates, exposes and clears an account display name", async () => {

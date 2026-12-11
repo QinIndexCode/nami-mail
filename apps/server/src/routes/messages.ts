@@ -84,6 +84,7 @@ import {
 } from "../message-cursor.js";
 import { messageRow } from "../message-wire.js";
 import { ROUTE_ERROR_CODES, routeErrorCodeForStatus, withErrorCode } from "./error-codes.js";
+import { registerMessageDetailRoute } from "./message-detail.js";
 
 export type MessageRouteDeps = {
   context: RuntimeContext;
@@ -255,13 +256,12 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
   // `nextCursor` continues it. A `page` parameter is still accepted and ignored
   // — it is not in the type, so nothing here reads it, and a stale link that
   // still carries one gets the first page rather than a 400.
-  app.get<{ Querystring: { accountId?: string; folder?: string; q?: string; cursor?: string; pageSize?: string; starred?: string; unread?: string; archived?: string; snoozed?: string; hasAttachments?: string; attachmentKind?: string; after?: string; before?: string; scope?: string } }>(
+  app.get<{ Querystring: { accountId?: string; folder?: string; q?: string; cursor?: string; pageSize?: string; starred?: string; unread?: string; archived?: string; snoozed?: string; hasAttachments?: string; attachmentsOnly?: string; attachmentKind?: string; after?: string; before?: string; scope?: string } }>(
     "/api/messages",
     async (request, reply) => {
       const pageSize = Math.min(100, Math.max(10, Number.parseInt(request.query.pageSize ?? "40", 10) || 40));
       const query = request.query.q?.trim();
-      // scope=all is resolved inside buildMessageListSql: it is search-only
-      // (needs q) and drops every view/account/folder restriction.
+      // buildMessageListSql applies scope=all to searches and drops view/account/folder restrictions.
       if (request.query.attachmentKind !== undefined && !isValidAttachmentKind(request.query.attachmentKind)) {
         return reply.code(400).send({ ok: false, code: ROUTE_ERROR_CODES.invalid_argument, message: "无效的附件类型。" });
       }
@@ -290,6 +290,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
         archived: request.query.archived === "1",
         snoozed: request.query.snoozed === "1",
         hasAttachments: request.query.hasAttachments === "1",
+        attachmentsOnly: request.query.attachmentsOnly === "1",
         attachmentKind: request.query.attachmentKind as AttachmentKind | undefined,
         after: afterBound ?? undefined,
         before: beforeBound ?? undefined,
@@ -312,11 +313,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
     },
   );
 
-  app.get<{ Params: { id: string } }>("/api/messages/:id", async (request, reply) => {
-    const row = messageRowById(context.db, request.params.id);
-    if (!row) return reply.code(404).send({ ok: false, code: ROUTE_ERROR_CODES.not_found, message: "邮件不存在。" });
-    return messageRow(row, context.masterKey);
-  });
+  registerMessageDetailRoute(app, context);
 
   // Gmail-style conversation: the web reader shows every message of the
   // thread, including members stored outside the currently loaded view (e.g.

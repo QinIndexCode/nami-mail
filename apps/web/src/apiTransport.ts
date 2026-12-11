@@ -1,5 +1,11 @@
 import { recordApiTiming } from "./perfTelemetry";
 
+export function verificationNoticeQuery(notice: { mailbox: string; uid: number; uidValidity: string | null; incarnation: string }): string {
+  const params = new URLSearchParams({ noticeMailbox: notice.mailbox, noticeUid: String(notice.uid), noticeIncarnation: notice.incarnation });
+  if (notice.uidValidity !== null) params.set("noticeUidValidity", notice.uidValidity);
+  return `?${params}`;
+}
+
 /**
  * Renderer transport primitives shared by every api.ts endpoint: the error
  * shape they reject with, the bare fetch wrapper, and the two bounded request

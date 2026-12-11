@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { demoMessageTotal } from "./app/app-utils";
 import {
   appendMessageCursorChain,
   canLoadMoreMessagePage,
@@ -291,6 +292,30 @@ describe("mail list state", () => {
         accountId: "all", folder: "", search: "", messageView: "attachments",
       })).toBe(false);
     }
+  });
+
+  it("counts the toolbar attachment filter in the demo and applies it to retained local moves", () => {
+    const withFile: Message = {
+      ...unreadMessage, id: "with-file", hasAttachments: true,
+      attachments: [{ partId: "2", filename: "report.pdf", contentType: "application/pdf", size: 100, related: false, disposition: "attachment" }],
+    };
+    const withInline: Message = {
+      ...unreadMessage, id: "with-inline", hasAttachments: true,
+      attachments: [{ partId: "2", filename: "logo.png", contentType: "image/png", size: 100, related: true, disposition: "inline" }],
+    };
+    const archivedFile = { ...withFile, id: "archived-file", mailbox: "Archive" };
+    const messages = [unreadMessage, withFile, withInline, archivedFile];
+    const query = { accountId: "account-1", folder: "INBOX", search: "project", messageView: "inbox" as const, attachmentsOnly: true };
+
+    expect(demoMessageTotal(messages, accounts, query)).toBe(1);
+    expect(demoMessageTotal(messages, accounts, { ...query, searchScope: "all" })).toBe(2);
+    expect(demoMessageTotal(messages, accounts, { ...query, attachmentsOnly: false })).toBe(3);
+
+    const pendingMoves = [archivedFile, { ...unreadMessage, mailbox: "Archive" }].map((snapshot) => ({
+      id: snapshot.id, accountId: snapshot.accountId, destination: snapshot.mailbox, snapshot,
+    }));
+    const merged = mergePendingArchiveMoves([], pendingMoves, accounts, { ...query, folder: "Archive" });
+    expect(merged).toEqual({ items: [archivedFile], retainedVisibleCount: 1 });
   });
 
   it("retains a pending archive move through an empty response and replaces its display snapshot only with the same local record", () => {

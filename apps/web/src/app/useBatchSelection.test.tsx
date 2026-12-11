@@ -2,9 +2,10 @@
 import { act, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { PendingLocalState } from "../mailListState";
+import { matchesServerMessageQuery, type MessageListQuery, type PendingLocalState } from "../mailListState";
 import type * as apiModule from "../api";
 import type { Account, Message, Stats } from "../types";
+import { mailListScopeKey } from "./mailListScope";
 import { createMailStore, type MailStore, type SnapshotContext } from "./mailStore";
 import { useBatchSelection, type BatchSelection } from "./useBatchSelection";
 
@@ -28,6 +29,10 @@ const original: Message = {
   mailbox: "INBOX", uid: 1, subject: "Test", from: { name: "Sender", address: "s@example.test" },
   to: [], cc: [], sentAt: "2026-10-15T00:00:00Z", snippet: "", textBody: "", htmlBody: "",
   flags: [], seen: false, flagged: false, hasAttachments: false, attachments: [], size: 1,
+};
+const attached: Message = {
+  ...original, id: "with-file", uid: 2, hasAttachments: true,
+  attachments: [{ partId: "2", filename: "invoice.pdf", contentType: "application/pdf", size: 100, related: false, disposition: "attachment" }],
 };
 const initialAccounts: Account[] = [{
   id: "a1", email: "a@example.test", provider: "custom", authMethod: "password", providerName: "Test",
@@ -97,8 +102,11 @@ function snapshotContextFor(target: MailStore): SnapshotContext {
   return { query: target.getQuery(), view: "inbox", recentlyReadIds: new Set(), pendingArchiveMoves: [] };
 }
 
-function Harness({ listScopeKey = "inbox" }: { listScopeKey?: string }) {
+const inboxQuery: MessageListQuery = { accountId: "all", folder: "", search: "", messageView: "inbox" };
+
+function Harness({ serverQuery = inboxQuery }: { serverQuery?: MessageListQuery }) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const filteredMessages = state.messages.filter((message) => matchesServerMessageQuery(message, state.accounts, serverQuery));
   const [selectAllPaged, setSelectAllPagedState] = useState(false);
   const [matchingTotal, setMatchingTotal] = useState(mailbox.length);
   const setSelectAllPaged = useCallback((value: boolean) => {
@@ -148,11 +156,9 @@ function Harness({ listScopeKey = "inbox" }: { listScopeKey?: string }) {
   reconcileRef.current = reconcile;
   current = useBatchSelection({
     isDemo: false, t: ((key: string) => key) as never, showToast: toast,
-    sortOrder: "newest", filteredMessages: state.messages, store,
-    loadedServerMessageCount: mailbox.length, currentMessageTotal: matchingTotal, searchScope: "view", debouncedQuery: "",
-    selectedAccount: "all", selectedFolder: "", view: "inbox", attachmentKindFilter: undefined,
-    dateBounds: { after: undefined, before: undefined }, loadRef,
-    reconcileRef, loadRequestRef, selectionEnabled: true, listScopeKey,
+    sortOrder: "newest", filteredMessages, store,
+    loadedServerMessageCount: filteredMessages.length, currentMessageTotal: matchingTotal, serverQuery, loadRef,
+    reconcileRef, loadRequestRef, selectionEnabled: true, listScopeKey: mailListScopeKey(serverQuery),
     selectAllPaged, setSelectAllPaged, pendingBatchDelete, setPendingBatchDelete,
   });
   displayed = state.messages;
@@ -464,12 +470,51 @@ it("preserves the new view's selection when an earlier batch is accepted", async
   await act(async () => { await current.batchUpdateFlags({ flagged: true }, "success"); });
   expect(mocks.create).toHaveBeenCalledTimes(1);
 
-  await act(async () => root.render(<Harness listScopeKey="unread" />));
+  await act(async () => root.render(<Harness serverQuery={{ ...inboxQuery, messageView: "unread" }} />));
   await act(async () => current.resetSelectionOnFullLoad(true));
   await act(async () => current.toggleMessageSelected("m1"));
   await act(async () => acceptBatch({ ok: true, jobId: null, updated: 1, failed: 0 }));
   expect(current.selectionMode).toBe(true);
   expect([...current.selectedMessageIds]).toEqual(["m1"]);
+});
+
+it("clears an older selection and limits a cross-page attachment batch to the current folder filter", async () => {
+  await remountWithMailbox([original, attached]);
+  await act(async () => current.toggleMessageSelected(original.id));
+  await act(async () => root.render(<Harness serverQuery={{ ...inboxQuery, accountId: "a1", folder: "INBOX", attachmentsOnly: true }} />));
+  await act(async () => current.resetSelectionOnFullLoad(true));
+  expect([...current.selectedMessageIds]).toEqual([]);
+
+  await act(async () => current.toggleSelectionMode());
+  await act(async () => current.selectAllVisibleMessages());
+  expect(pagedWrites.at(-1)).toBe(true);
+  expect([...current.selectedMessageIds]).toEqual([attached.id]);
+
+  mocks.create.mockImplementationOnce(() => new Promise(() => {}));
+  await act(async () => { await current.batchUpdateFlags({ seen: true }, "success"); });
+
+  expect(JSON.parse(JSON.stringify(mocks.create.mock.calls[0]?.[0]))).toEqual({
+    kind: "flags", patch: { seen: true }, query: { accountId: "a1", folder: "INBOX", attachmentsOnly: true },
+  });
+  expect(displayed.map((message) => [message.id, message.seen])).toEqual([[original.id, false], [attached.id, true]]);
+});
+
+it("checks matching rows loaded on a later page and supports deselecting one of them", async () => {
+  const serverQuery = { ...inboxQuery, attachmentsOnly: true };
+  await remountWithMailbox([attached]);
+  await act(async () => root.render(<Harness serverQuery={serverQuery} />));
+  await act(async () => setMatchingTotalState(3));
+  await act(async () => current.toggleSelectionMode());
+  await act(async () => current.selectAllVisibleMessages());
+  expect([...current.selectedMessageIds]).toEqual([attached.id]);
+
+  const later = { ...attached, id: "later-with-file", uid: 3 };
+  await act(async () => store.appendPage({ items: [later], total: 3, nextCursor: "next" }, { ...snapshotContext(), query: serverQuery }));
+  expect([...current.selectedMessageIds]).toEqual([attached.id, later.id]);
+
+  await act(async () => current.toggleMessageSelected(later.id));
+  expect(pagedWrites.at(-1)).toBe(false);
+  expect([...current.selectedMessageIds]).toEqual([attached.id]);
 });
 
 it("takes a predicate move's rows out of the view at acceptance, not at settlement", async () => {

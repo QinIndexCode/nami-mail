@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   useRealtimeSync,
   type RealtimeConnectionState,
@@ -7,8 +7,9 @@ import {
   type TaskSettledPayload,
 } from "../realtimeSync";
 import { useCloudSyncTasks, type CloudSyncTasks } from "./useCloudSyncTasks";
+import { useVerificationMailNotices } from "./useVerificationMailNotices";
 
-type AppRealtimeSyncOptions = Omit<RealtimeSyncOptions, "onTaskSettled" | "onTaskProgress" | "onMailChanged">;
+type AppRealtimeSyncOptions = Omit<RealtimeSyncOptions, "onTaskSettled" | "onTaskProgress" | "onMailChanged" | "onVerificationMailChanged">;
 
 /**
  * The shell's binding of the push stream to its own consequences.
@@ -22,7 +23,7 @@ type AppRealtimeSyncOptions = Omit<RealtimeSyncOptions, "onTaskSettled" | "onTas
  * rather than beside the thread panel.
  *
  * Both refresh triggers go through the shell's one visibility-gated entry
- * point (onRefresh). A hidden window must not start a new mailbox read, and the
+ * point (refreshMailbox). A hidden window defers its mailbox snapshot, and the
  * gate already coalesces the per-task burst a batch settlement produces.
  *
  * The cloud-sync list is composed here for the same reason: it reads the two
@@ -36,8 +37,15 @@ export function useAppRealtimeSync(options: AppRealtimeSyncOptions): {
   reconnect: () => void;
   threadRefreshTick: number;
   cloudSync: CloudSyncTasks;
+  verificationMail: ReturnType<typeof useVerificationMailNotices>;
 } {
-  const { onRefresh } = options;
+  const { onRefresh: refreshMailbox } = options;
+  const verificationMail = useVerificationMailNotices(options.enabled);
+  const { refresh: refreshVerificationMail } = verificationMail;
+  const onRefresh = useCallback(() => {
+    refreshMailbox();
+    refreshVerificationMail();
+  }, [refreshMailbox, refreshVerificationMail]);
   const [threadRefreshTick, setThreadRefreshTick] = useState(0);
   const bumpThreadRefresh = useCallback(() => setThreadRefreshTick((value) => value + 1), []);
   const cloudSync = useCloudSyncTasks(options.enabled);
@@ -54,6 +62,16 @@ export function useAppRealtimeSync(options: AppRealtimeSyncOptions): {
     bumpThreadRefresh();
     onRefresh();
   }, [bumpThreadRefresh, onRefresh]);
-  const handle = useRealtimeSync({ ...options, onTaskProgress, onTaskSettled, onMailChanged });
-  return { ...handle, threadRefreshTick, cloudSync };
+  const handle = useRealtimeSync({ ...options, onRefresh, onVerificationMailChanged: refreshVerificationMail, onTaskProgress, onTaskSettled, onMailChanged });
+  useEffect(() => {
+    if (!options.enabled) return;
+    if (handle.connectionState === "live") {
+      refreshVerificationMail();
+      return;
+    }
+    // The local feed stays available when the user disables push or the stream reconnects.
+    const timer = window.setInterval(refreshVerificationMail, 15_000);
+    return () => window.clearInterval(timer);
+  }, [handle.connectionState, options.enabled, refreshVerificationMail]);
+  return { ...handle, threadRefreshTick, cloudSync, verificationMail };
 }

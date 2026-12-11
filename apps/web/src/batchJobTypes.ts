@@ -29,6 +29,8 @@ export type BatchJobQuery = {
   snoozed?: boolean;
   /** Matches the server's hasAttachments: the Attachments view across folders. */
   hasAttachments?: boolean;
+  /** Toolbar attachment filter that narrows the current view or global search. */
+  attachmentsOnly?: boolean;
   /** Attachment-kind segmentation, mirroring the list filter. */
   attachmentKind?: string;
   /** Sent-date bounds as UTC instants ("after" inclusive, "before" exclusive). */

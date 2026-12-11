@@ -8,13 +8,14 @@
  * it again before dialling. Keeping both spellings here is what stops the
  * acceptance and the engine from answering differently.
  */
-import type { DatabaseHandle } from "./db.js";
+import { findJunkFolder } from "@nami/agent-contracts";
+import { preparedStatement, type DatabaseHandle } from "./db.js";
 import { moveStatements, type MoveDestination } from "./sync-move-statements.js";
 
 export type MessageMoveTarget = "archive" | "trash" | "junk" | "inbox";
 
 /** Exported for the refused-move vocabulary: `move-refusals.ts` reads its wording. */
-export const moveTargets: Record<MessageMoveTarget, { specialUses: string[]; unavailableMessage: string }> = {
+export const moveTargets = {
   archive: {
     // Some providers expose their archive view as \All. MOVE removes the source
     // mailbox membership and is therefore the provider-supported archive action.
@@ -26,9 +27,6 @@ export const moveTargets: Record<MessageMoveTarget, { specialUses: string[]; una
     unavailableMessage: "这个邮箱没有提供可用的废纸篓文件夹。",
   },
   junk: {
-    // The provider's canonical spam folder; some providers expose it under a
-    // localized path, so resolve by SPECIAL-USE only.
-    specialUses: ["\\Junk"],
     unavailableMessage: "这个邮箱没有提供可用的垃圾邮件文件夹。",
   },
   inbox: {
@@ -37,7 +35,7 @@ export const moveTargets: Record<MessageMoveTarget, { specialUses: string[]; una
     specialUses: ["\\Inbox"],
     unavailableMessage: "这个邮箱没有提供可用的收件箱。",
   },
-};
+} satisfies Record<MessageMoveTarget, { specialUses?: string[]; unavailableMessage: string }>;
 
 /**
  * The refusal an explicit-folder move answers when the folder is not in the
@@ -80,6 +78,12 @@ export function resolveMoveDestination(
   accountId: string,
   target: MessageMoveTarget,
 ): MoveDestination | null {
+  if (target === "junk") {
+    const folders = preparedStatement(db, "SELECT path, special_use AS specialUse FROM folders WHERE account_id = ? ORDER BY path")
+      .all(accountId) as Array<{ path: string; specialUse: string | null }>;
+    const folder = findJunkFolder(folders);
+    return folder ? { path: folder.path, special_use: folder.specialUse } : null;
+  }
   const specialUses = moveTargets[target].specialUses;
   // Only the `?` count varies in this statement, so it is compiled once per
   // width per connection (see `moveStatements`). The special-use names stay

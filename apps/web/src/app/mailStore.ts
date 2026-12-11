@@ -19,6 +19,7 @@ import {
 } from "../mailListState";
 import { hasVisibleAttachments } from "@nami/agent-contracts";
 import type { Account, Message, Stats } from "../types";
+import { mailListScopeKey } from "./mailListScope";
 
 /**
  * The one client-side owner of the mail list's target state.
@@ -40,6 +41,8 @@ import type { Account, Message, Stats } from "../types";
 
 export type MailStoreState = {
   messages: Message[];
+  /** Full-text matches returned for this scope, including rows loaded through earlier pages. */
+  serverSearchMatches: { scopeKey: string; ids: ReadonlySet<string> } | null;
   total: number;
   stats: Stats;
   accounts: Account[];
@@ -195,6 +198,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
   const pendingTargets = createPendingLocalState();
   let state: MailStoreState = {
     messages: [],
+    serverSearchMatches: null,
     total: 0,
     stats: { accounts: 0, messages: 0, unread: 0 },
     accounts: [],
@@ -218,7 +222,23 @@ export function createMailStore(options: MailStoreOptions): MailStore {
     for (const listener of listeners) listener();
   };
 
-  const queryIncludes = (message: Message): boolean => matchesServerMessageQuery(message, state.accounts, query);
+  const serverSearchMatchesFor = (activeQuery: MessageListQuery, serverItems: Message[], visibleItems: Message[]) => {
+    // Demo snapshots contain the entire fixture; only the server has queried its full-text index.
+    if (options.deriveCounts || !activeQuery.search.trim()) return null;
+    const scopeKey = mailListScopeKey(activeQuery);
+    const ids = new Set(serverItems.map((message) => message.id));
+    const previous = state.serverSearchMatches;
+    if (previous?.scopeKey === scopeKey) {
+      for (const message of visibleItems) if (previous.ids.has(message.id)) ids.add(message.id);
+    }
+    return { scopeKey, ids };
+  };
+
+  const queryIncludes = (message: Message): boolean => {
+    const matches = state.serverSearchMatches;
+    const matchedIds = matches && matches.scopeKey === mailListScopeKey(query) ? matches.ids : undefined;
+    return matchesServerMessageQuery(message, state.accounts, query, undefined, matchedIds);
+  };
   /** The list is in the unread view, which is what makes a read a count change. */
   const contextIsUnread = (): boolean => query.messageView === "unread";
 
@@ -262,6 +282,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
         accounts,
         stats: snapshot.stats,
         messages: nextMessages,
+        serverSearchMatches: serverSearchMatchesFor(context.query, snapshot.items, nextMessages),
         total: nextMessageTotalForSnapshot(snapshot.total, pendingMerge.items.length, context.view === "unread"),
       });
     },
@@ -295,6 +316,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
         accounts,
         stats: snapshot.stats,
         messages: settled,
+        serverSearchMatches: serverSearchMatchesFor(context.query, snapshot.items, settled),
         total: nextMessageTotalForSnapshot(
           snapshot.total,
           Math.max(pendingMerge.items.length, settled.length),
@@ -317,6 +339,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
       );
       publish({
         messages: chain.items,
+        serverSearchMatches: serverSearchMatchesFor(context.query, page.items, chain.items),
         total: nextMessageTotalForSnapshot(page.total, pendingMerge.items.length, context.view === "unread"),
       });
     },

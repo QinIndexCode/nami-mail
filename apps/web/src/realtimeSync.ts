@@ -59,6 +59,8 @@ export type RealtimeSyncOptions = {
   showToast: (message: string, kind?: ToastKind) => void;
   /** Refresh the mailbox snapshot (and the sidebar freshness lines). */
   onRefresh: () => void;
+  /** Refresh recent verification notices once a new one is available locally. */
+  onVerificationMailChanged?: () => void;
   /** Re-fetch and apply app settings after the Agent tool changed them. */
   onSettingsChanged: () => void;
   /** Live initial/full sync progress, for a "syncing history" banner. */
@@ -108,6 +110,7 @@ export function useRealtimeSync({
   t,
   showToast,
   onRefresh,
+  onVerificationMailChanged,
   onSettingsChanged,
   onSyncProgress,
   onTaskProgress,
@@ -117,6 +120,7 @@ export function useRealtimeSync({
   const sseHandlersRef = useRef<{
     mailReceived: (event: MessageEvent<string>) => void;
     mailSynced: () => void;
+    verificationMailChanged: () => void;
     settingsChanged: () => void;
     syncProgress: (event: MessageEvent<string>) => void;
     taskProgress: (event: MessageEvent<string>) => void;
@@ -125,6 +129,7 @@ export function useRealtimeSync({
   }>({
     mailReceived: () => undefined,
     mailSynced: () => undefined,
+    verificationMailChanged: () => undefined,
     settingsChanged: () => undefined,
     syncProgress: () => undefined,
     taskProgress: () => undefined,
@@ -161,6 +166,7 @@ export function useRealtimeSync({
     // account list is re-fetched inside the refresh so "尚未同步" never
     // lingers until the next poll tick.
     sseHandlersRef.current.mailSynced = () => { lastMailboxEventAtRef.current = Date.now(); void onRefresh(); };
+    sseHandlersRef.current.verificationMailChanged = () => onVerificationMailChanged?.();
     // The Agent settings tool changed app settings — re-fetch and apply them
     // so the running UI reflects the change immediately.
     sseHandlersRef.current.settingsChanged = onSettingsChanged;
@@ -271,6 +277,7 @@ export function useRealtimeSync({
     const handlers: Record<RealtimeEventName, (event: MessageEvent<string>) => void> = {
       "mail.received": (event) => sseHandlersRef.current.mailReceived(event),
       "mail.synced": () => sseHandlersRef.current.mailSynced(),
+      "mail.verification.changed": () => sseHandlersRef.current.verificationMailChanged(),
       "settings.changed": () => sseHandlersRef.current.settingsChanged(),
       "sync.progress": (event) => sseHandlersRef.current.syncProgress(event),
       "task-progress": (event) => sseHandlersRef.current.taskProgress(event),

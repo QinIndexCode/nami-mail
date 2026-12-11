@@ -15,6 +15,8 @@ export type CopyButtonProps = {
   ariaLabel: string;
   /** Accessible name while the checkmark is showing (when it should change). */
   copiedAriaLabel?: string;
+  /** IDs of elements that describe what will be copied. */
+  ariaDescribedBy?: string;
   /** Clipboard writer. Defaults to `copyTextToClipboard`; return `false` on failure. */
   copy?: (text: string) => Promise<boolean>;
   /** Visible label rendered next to the icon. */
@@ -47,6 +49,7 @@ export default function CopyButton({
   text,
   ariaLabel,
   copiedAriaLabel,
+  ariaDescribedBy,
   copy,
   label,
   copiedLabel,
@@ -110,6 +113,7 @@ export default function CopyButton({
         style={style}
         onClick={handleClick}
         aria-label={copied && copiedAriaLabel ? copiedAriaLabel : ariaLabel}
+        aria-describedby={ariaDescribedBy}
         data-tooltip={tooltip}
         disabled={disabled}
       >

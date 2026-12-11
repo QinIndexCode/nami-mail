@@ -1,7 +1,7 @@
 import { useImagePrivacy, ImagePrivacyNotice } from "./imagePrivacy";
 import { draftRecipientFields } from "./submissionRecipients";
 import { lazy, Profiler, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { hasVisibleAttachments, visibleAttachments as visibleAttachmentParts } from "@nami/agent-contracts";
+import { visibleAttachments as visibleAttachmentParts, type VerificationMailNotice } from "@nami/agent-contracts";
 import { computePosition, flip, offset, shift } from "@floating-ui/dom";
 import {
   Archive,
@@ -41,7 +41,7 @@ import {
 import { AgentMark } from "./AgentMark";
 import { CustomAvatar, SenderAvatar, accountTone } from "./SenderAvatar";
 import { WindowBar } from "./WindowBar";
-import { api, type MoveTarget } from "./api";
+import { api, ApiError, type MoveTarget } from "./api";
 import { calendarCache, contactsCache, templatesCache } from "./dialogPrefetch";
 import DatePicker from "./DatePicker";
 import { attachmentKinds, type AttachmentKind } from "./attachmentPresentation";
@@ -592,17 +592,18 @@ export default function App() {
     setPendingArchiveMoves(next);
   }, []);
 
-  const serverQuery = useMemo<Parameters<typeof buildMessageQuery>[0]>(() => ({
+  const serverQuery = useMemo<MessageListQuery>(() => ({
     accountId: selectedAccount,
     folder: selectedFolder,
     search: debouncedQuery,
     messageView: view,
     searchScope,
+    attachmentsOnly: filterAttachments,
     attachmentKind: attachmentKindFilter,
     after: dateBounds.after,
     before: dateBounds.before,
-  }), [attachmentKindFilter, dateBounds, debouncedQuery, searchScope, selectedAccount, selectedFolder, view]);
-  const listScopeKey = mailListScopeKey({ ...serverQuery, scope: searchScope, attachmentKind: attachmentKindFilter });
+  }), [attachmentKindFilter, dateBounds, debouncedQuery, filterAttachments, searchScope, selectedAccount, selectedFolder, view]);
+  const listScopeKey = mailListScopeKey(serverQuery);
   const loadedListScopeRef = useRef("");
   const fullLoadResetRef = useRef<(scopeChanged: boolean) => void>(() => {});
   const activeListLoadRef = useRef<Promise<void> | null>(null);
@@ -940,7 +941,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [query]);
   // The rail's cloud-sync panel reads from this same subscription.
-  const { connectionState: realtimeConnectionState, reconnect: reconnectRealtime, threadRefreshTick, cloudSync } =
+  const { connectionState: realtimeConnectionState, reconnect: reconnectRealtime, threadRefreshTick, cloudSync, verificationMail } =
     useAppRealtimeSync({
       enabled: !isDemo,
       pushEnabled: settings.realtimePushEnabled,
@@ -1091,19 +1092,23 @@ export default function App() {
     };
   }, []);
 
+  const listScopeLoaded = loadedListScopeRef.current === listScopeKey;
+  const serverSearchMatches = listScopeLoaded && deferredQuery.trim() === serverQuery.search.trim()
+    && mailState.serverSearchMatches?.scopeKey === listScopeKey ? mailState.serverSearchMatches.ids : undefined;
   const filteredMessages = useMemo(() => {
     const base = messages.filter((message) => matchesServerMessageQuery(
       message,
       accounts,
       filterQuery,
       unreadViewRecentlyReadIds,
-    ) && (!filterAttachments || hasVisibleAttachments(message.attachments)));
+      serverSearchMatches,
+    ));
     return sortMessages(base, sortOrder, {
       messages: base,
       accountEmails: new Set(accounts.map((account) => account.email.toLowerCase())),
       now: Date.now(),
     });
-  }, [accounts, filterAttachments, filterQuery, messages, sortOrder, unreadViewRecentlyReadIds]);
+  }, [accounts, filterQuery, messages, serverSearchMatches, sortOrder, unreadViewRecentlyReadIds]);
 
   const threadGroups = useMemo(() => groupMessagesByThread(filteredMessages), [filteredMessages]);
   const threadById = useMemo(() => {
@@ -1163,12 +1168,12 @@ export default function App() {
   const recentlyReadVisibleCount = useMemo(() => view === "unread"
     ? filteredMessages.filter((message) => message.seen && unreadViewRecentlyReadIds.has(message.id)).length
     : 0, [filteredMessages, unreadViewRecentlyReadIds, view]);
-  const messageCountDescription = view === "unread"
+  const messageCountDescription = !listScopeLoaded ? undefined : view === "unread"
     ? recentlyReadVisibleCount
       ? t("mail.count.unreadWithRetained", { count: currentMessageTotal, retained: recentlyReadVisibleCount })
       : t("mail.count.unread", { count: currentMessageTotal })
     : t("mail.count.total", { count: currentMessageTotal });
-  const listToolbarStatus = query
+  const listToolbarStatus = !listScopeLoaded ? (fatalError ? "" : t("mail.loading")) : query
     ? searchScope === "all"
       ? t("mail.search.resultsAll", { query })
       : t("mail.search.results", { query })
@@ -1178,7 +1183,7 @@ export default function App() {
         ? t("mail.loaded", { loaded: loadedServerMessageCount, total: currentMessageTotal })
         : t("mail.recentlySynced");
 
-  const selectionEnabled = !loading && !fatalError && loadedListScopeRef.current === listScopeKey
+  const selectionEnabled = !loading && !fatalError && listScopeLoaded
     && query.trim() === debouncedQuery.trim() && deferredQuery.trim() === debouncedQuery.trim();
   const {
     selectionMode: hasSelectionMode,
@@ -1206,13 +1211,7 @@ export default function App() {
     store,
     loadedServerMessageCount,
     currentMessageTotal,
-    searchScope,
-    debouncedQuery,
-    selectedAccount,
-    selectedFolder,
-    view,
-    attachmentKindFilter,
-    dateBounds,
+    serverQuery,
     loadRef,
     reconcileRef: silentRefreshRef,
     loadRequestRef,
@@ -1242,7 +1241,7 @@ export default function App() {
     // arriving while the user scrolls raises `currentMessageTotal` at the same
     // moment it is prepended above the loaded window, so `loaded >= total`
     // never became true and the old gate just kept paging past the end.
-    if (loading || loadingMoreRef.current || !canLoadMoreMessagePage({ items: messages, nextCursor: messageNextCursor })) return;
+    if (!listScopeLoaded || loading || loadingMoreRef.current || !canLoadMoreMessagePage({ items: messages, nextCursor: messageNextCursor })) return;
     loadingMoreRef.current = true;
     const requestId = loadRequestRef.current;
     try {
@@ -2113,7 +2112,7 @@ const emptyMessageList = useMemo(() => (query.trim()
     }
   }, [settings, testDesktopNotification]);
 
-  const openNotifiedMessage = useCallback(async (messageId: string) => {
+  const openNotifiedMessage = useCallback(async (messageId: string, notice?: VerificationMailNotice) => {
     if (isDemo) {
       const demo = await ensureDemoLoaded();
       const message = demo.demoMessages.find((item) => item.id === messageId);
@@ -2121,14 +2120,18 @@ const emptyMessageList = useMemo(() => (query.trim()
       return;
     }
     try {
-      const message = await api.message(messageId);
-      setMessages((items) => items.some((item) => item.id === message.id) ? items : [message, ...items]);
+      const message = await api.message(messageId, notice);
+      closeAgentWorkspace();
+      threadStripMembersRef.current = new Map([[message.id, message]]);
       await openMessage(message);
     } catch (error) {
-      showToast(mailErrorToastMessage(error, t("mail.error.openNew"), t), "error");
+      const staleNotice = notice && error instanceof ApiError && error.status === 404;
+      showToast(staleNotice ? t("mail.verification.notice.unavailable") : mailErrorToastMessage(error, t("mail.error.openNew"), t), "error");
       void loadRef.current({ silent: true });
     }
-  }, [openMessage, setMessages, showToast, t]);
+  }, [closeAgentWorkspace, openMessage, showToast, t]);
+
+  const openVerificationNotice = useCallback((notice: VerificationMailNotice) => openNotifiedMessage(notice.messageId, notice), [openNotifiedMessage]);
 
   const applyMailboxSelection = useCallback((next: MailboxSelection, restoreFocus = false) => {
     if (shouldShowLoading(mailLocation, next)) setLoading(true);
@@ -2185,16 +2188,7 @@ const emptyMessageList = useMemo(() => (query.trim()
       const demoAccounts = demo.createDemoAccounts(locale);
       const currentQuery = store.getQuery();
       const currentView = viewRef.current;
-      const demoTotal = demoMessageTotal(demo.demoMessages, demoAccounts, {
-        accountId: currentQuery.accountId,
-        folder: currentQuery.folder,
-        search: currentQuery.search,
-        messageView: currentView,
-        searchScope: currentQuery.searchScope ?? "view",
-        attachmentKind: currentQuery.attachmentKind,
-        after: currentQuery.after,
-        before: currentQuery.before,
-      });
+      const demoTotal = demoMessageTotal(demo.demoMessages, demoAccounts, { ...currentQuery, messageView: currentView });
       store.adoptSnapshot(
         { accounts: demoAccounts, stats: demo.demoStats, items: demo.demoMessages, total: demoTotal, nextCursor: null },
         {
@@ -2646,7 +2640,7 @@ const emptyMessageList = useMemo(() => (query.trim()
                 </div>
               )}
             </div>
-            <div className="header-actions"><span className="message-count" aria-label={messageCountDescription} data-tooltip={messageCountDescription}>{currentMessageTotal}</span><IconButton label={selectionMode ? t("mail.selection.done") : t("mail.selection.select")} className={selectionMode ? "selection-toggle active" : "selection-toggle"} onClick={toggleSelectionMode} disabled={!accounts.length || !selectionEnabled}><SquareCheckBig size={17} /></IconButton><IconButton label={t("mail.compose")} className="mobile-only mobile-compose-action" onClick={() => accounts.length ? actions.openCompose() : actions.openAddAccount()}><PenLine size={17} /></IconButton>{isDesktop && <IconButton label={theme === "light" ? t("app.switchDark") : t("app.switchLight")} onClick={toggleTheme}>{theme === "light" ? <Moon size={17} /> : <Sun size={17} />}</IconButton>}<IconButton label={t("mail.sync.action")} onClick={() => void sync()} disabled={syncing || !accounts.length}><RefreshCw className={syncing ? "spin" : ""} size={17} /></IconButton>{!demoPresentation && <button ref={agentLaunchButtonRef} className="agent-launch-button" type="button" onClick={() => openAgentWorkspace()} aria-label={t("agent.open")} data-tooltip={t("agent.open")}><span className="agent-launch-mark" aria-hidden="true"><AgentMark size={19} /></span><span>{t("agent.launch")}</span></button>}</div>
+            <div className="header-actions"><span className="message-count" aria-label={messageCountDescription} data-tooltip={messageCountDescription}>{listScopeLoaded ? currentMessageTotal : "—"}</span><IconButton label={selectionMode ? t("mail.selection.done") : t("mail.selection.select")} className={selectionMode ? "selection-toggle active" : "selection-toggle"} onClick={toggleSelectionMode} disabled={!accounts.length || !selectionEnabled}><SquareCheckBig size={17} /></IconButton><IconButton label={t("mail.compose")} className="mobile-only mobile-compose-action" onClick={() => accounts.length ? actions.openCompose() : actions.openAddAccount()}><PenLine size={17} /></IconButton>{isDesktop && <IconButton label={theme === "light" ? t("app.switchDark") : t("app.switchLight")} onClick={toggleTheme}>{theme === "light" ? <Moon size={17} /> : <Sun size={17} />}</IconButton>}<IconButton label={t("mail.sync.action")} onClick={() => void sync()} disabled={syncing || !accounts.length}><RefreshCw className={syncing ? "spin" : ""} size={17} /></IconButton>{!demoPresentation && <button ref={agentLaunchButtonRef} className="agent-launch-button" type="button" onClick={() => openAgentWorkspace()} aria-label={t("agent.open")} data-tooltip={t("agent.open")}><span className="agent-launch-mark" aria-hidden="true"><AgentMark size={19} /></span><span>{t("agent.launch")}</span></button>}</div>
           </header>
 
           {healthAlert && healthAlert.until > Date.now() && (
@@ -2693,7 +2687,7 @@ const emptyMessageList = useMemo(() => (query.trim()
               selectableCount={filteredMessages.length}
               matchingCount={currentMessageTotal}
               busy={batchBusy}
-              folderContext={selectionFolderContext(selectedFolderRecord?.specialUse, view === "archived", Boolean(query.trim() && searchScope === "all"))}
+              folderContext={selectionFolderContext(selectedFolderRecord?.specialUse, view === "archived", Boolean(query.trim() && searchScope === "all"), selectedFolder)}
               onSelectAll={selectAllVisibleMessages}
               onSetSeen={(seen) => void batchUpdateFlags({ seen }, seen ? "mail.selection.markedRead" : "mail.selection.markedUnread")}
               onSetFlagged={(flagged) => void batchUpdateFlags({ flagged }, flagged ? "mail.selection.starred" : "mail.selection.unstarred")}
@@ -2889,6 +2883,8 @@ const emptyMessageList = useMemo(() => (query.trim()
         setUpdatePromptOpen={setUpdatePromptOpen}
         autoReplyNotices={autoReplyNotices}
         setAutoReplyNotices={setAutoReplyNotices}
+        verificationMail={verificationMail}
+        openVerificationNotice={openVerificationNotice}
         pendingBatchDelete={pendingBatchDelete}
         batchDeleteConfirmClosing={batchDeleteConfirmClosing}
         batchBusy={batchBusy}

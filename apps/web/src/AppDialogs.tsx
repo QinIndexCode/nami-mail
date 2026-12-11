@@ -4,6 +4,7 @@ import { api, type MoveTarget } from "./api";
 import { desktopBridge, type DesktopAutoReplyNotice } from "./desktop";
 import { isDemoPromptRequested } from "./demoUpdateMock";
 import { AutoReplyToastStack, autoReplyNoticeKey } from "./AutoReplyToastStack";
+import { VerificationMailToast } from "./VerificationMailToast";
 import { ExternalPairingDialog } from "./settings/ExternalPairingDialog";
 import type { DialogRoutingActions, DialogRoutingState } from "./dialogRouting";
 import type { Translate } from "./i18n";
@@ -11,6 +12,8 @@ import type { useToastQueue } from "./notifications/useToastQueue";
 import type { useOutboundSubmissions } from "./app/useOutboundSubmissions";
 import type { useDesktopUpdateUi } from "./app/useDesktopUpdateUi";
 import type { useAttachmentExports } from "./app/useAttachmentExports";
+import { verificationNoticeKey, type useVerificationMailNotices } from "./app/useVerificationMailNotices";
+import type { VerificationMailNotice } from "@nami/agent-contracts";
 import type { Account, AppSettings, Message, ProviderInfo } from "./types";
 import type { AgentBootstrap } from "./agentTypes";
 
@@ -88,6 +91,8 @@ export interface AppDialogsProps {
   setUpdatePromptOpen: (open: boolean) => void;
   autoReplyNotices: DesktopAutoReplyNotice[];
   setAutoReplyNotices: Dispatch<SetStateAction<DesktopAutoReplyNotice[]>>;
+  verificationMail: Pick<ReturnType<typeof useVerificationMailNotices>, "notices" | "dismiss">;
+  openVerificationNotice: (notice: VerificationMailNotice) => Promise<void>;
   // Batch delete confirmation (state owned by useBatchSelection in App).
   pendingBatchDelete: boolean;
   batchDeleteConfirmClosing: boolean;
@@ -152,6 +157,8 @@ export function AppDialogs(props: AppDialogsProps) {
     setUpdatePromptOpen,
     autoReplyNotices,
     setAutoReplyNotices,
+    verificationMail,
+    openVerificationNotice,
     pendingBatchDelete,
     batchDeleteConfirmClosing,
     batchBusy,
@@ -270,7 +277,18 @@ export function AppDialogs(props: AppDialogsProps) {
           <button className="toast-dismiss" type="button" aria-label={t("common.closeNotification")} data-tooltip={t("common.closeNotification")} onClick={dismissToast}><X size={16} /></button>
         </div>
       )}
-      {autoReplyNotices.length > 0 && <AutoReplyToastStack behindModal={state.anyModalOpen} inAgent={agentOpen} notices={autoReplyNotices} onDismiss={(notice) => setAutoReplyNotices((items) => items.filter((item) => autoReplyNoticeKey(item) !== autoReplyNoticeKey(notice)))} />}
+      {(autoReplyNotices.length > 0 || verificationMail.notices.length > 0) && (
+        <AutoReplyToastStack
+          behindModal={state.anyModalOpen}
+          inAgent={agentOpen}
+          notices={autoReplyNotices}
+          onDismiss={(notice) => setAutoReplyNotices((items) => items.filter((item) => autoReplyNoticeKey(item) !== autoReplyNoticeKey(notice)))}
+        >
+          {verificationMail.notices.slice(-3).map((notice) => (
+            <VerificationMailToast key={verificationNoticeKey(notice)} notice={notice} onDismiss={() => verificationMail.dismiss(notice)} onOpen={openVerificationNotice} />
+          ))}
+        </AutoReplyToastStack>
+      )}
     </>
   );
 }

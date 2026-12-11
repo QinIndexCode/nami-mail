@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { resolve } from "node:path";
 
 /**
  * Real-chain smoke: renderer -> vite proxy -> Fastify -> SQLite.
@@ -28,7 +29,46 @@ async function api<T>(path: string): Promise<T> {
 
 type Stats = { messages: number; unread: number };
 type Account = { id: string; email: string; providerName: string };
-type Message = { id: string; subject: string; seen: boolean; textBody: string; htmlBody: string };
+type Message = { id: string; subject: string; seen: boolean; flagged: boolean; hasAttachments: boolean; snippet: string; textBody: string };
+type MessagePage = { items: Message[]; total: number; nextCursor: string | null };
+
+async function readFolderPages(folder = "INBOX"): Promise<Message[][]> {
+  const query = new URLSearchParams({ folder, pageSize: "100" });
+  const pages: Message[][] = [];
+  for (;;) {
+    const { items, nextCursor } = await api<MessagePage>(`/api/messages?${query}`);
+    pages.push(items);
+    if (!nextCursor) return pages;
+    query.set("cursor", nextCursor);
+  }
+}
+
+async function stagePendingReadControl(): Promise<void> {
+  const [{ openDatabase }, { loadOrCreateMasterKey }] = await Promise.all([
+    import("../apps/server/dist/db.js"),
+    import("../apps/server/dist/crypto.js"),
+  ]);
+  const fixtureDir = resolve("data/e2e-real");
+  const key = loadOrCreateMasterKey(resolve(fixtureDir, "master.key"));
+  const db = openDatabase(resolve(fixtureDir, "nami-mail.db"), { encryptionKey: key });
+  try {
+    const updated = db.prepare(`
+      UPDATE messages SET pending_flags_base_json = flags_json, pending_flags_push = 1,
+        flags_json = json_insert(flags_json, '$[#]', '\\Seen')
+      WHERE id = 'e2e-attachment-102'
+    `).run();
+    expect(updated.changes).toBe(1);
+  } finally {
+    db.close();
+    key.fill(0);
+  }
+}
+
+async function expectBatchSettled(result: { jobId: string | null; updated: number; failed: number }, updated: number): Promise<void> {
+  expect(result).toMatchObject({ jobId: expect.any(String), updated, failed: 0 });
+  await expect.poll(async () => (await api<{ job: unknown }>(`/api/batch-jobs/${result.jobId}`)).job)
+    .toMatchObject({ status: "completed", updated, failed: 0 });
+}
 
 /**
  * Opens the app the way a user does — no `?demo=1` — and waits for the first
@@ -47,6 +87,24 @@ async function bootRealApp(page: Page): Promise<void> {
 
 /** The fixture message this spec opens: its HTML body carries a remote image. */
 const TRACKING_SUBJECT = "含远程图片的邮件";
+
+function verificationFixture(messageId: string, incarnation: string, uidValidity: string) {
+  return {
+    messageId,
+    mailbox: "INBOX",
+    uid: 9001,
+    uidValidity,
+    incarnation,
+    subject: TRACKING_SUBJECT,
+    fromName: "示例发件人",
+    fromAddress: "login@example.test",
+    code: "483926",
+    source: "body",
+    excerpt: "你的登录验证码是 483926。",
+    junk: true,
+    expiresAt: Date.now() + 60_000,
+  };
+}
 
 /**
  * The list DTO deliberately omits `html_body` (a row is not a body), so the
@@ -166,5 +224,184 @@ test.describe("real chain (no demo fixtures)", () => {
     await expect(page.locator(".mail-html img").first()).toHaveAttribute("src", /\/api\/images\/proxy\?url=.*messageId=/);
 
     expect(directRequests, "the renderer fetched the sender's image host directly").toEqual([]);
+  });
+
+  test("shows server search hits beyond the preview when filtering for attachments", async ({ page }) => {
+    const searchTerm = "body-only-attachment-match";
+    const unfiltered = await api<MessagePage>(`/api/messages?q=${searchTerm}`);
+    expect(unfiltered.items.map((message) => message.id)).toEqual(["e2e-attachment-1", "e2e-inline-image"]);
+
+    await bootRealApp(page);
+    await page.getByRole("button", { name: "排序与筛选" }).click();
+    await page.getByRole("menuitemradio", { name: "仅带附件" }).click();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "搜索邮件", exact: true }).click();
+    const [searched] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/messages" && url.searchParams.get("q") === searchTerm
+          && url.searchParams.get("attachmentsOnly") === "1";
+      }),
+      page.getByRole("textbox", { name: "搜索邮件", exact: true }).fill(searchTerm),
+    ]);
+    expect(searched.ok()).toBe(true);
+    const { items, total }: MessagePage = await searched.json();
+    expect(total).toBe(1);
+    expect(items).toMatchObject([{ id: "e2e-attachment-1" }]);
+    expect(items[0].snippet + items[0].textBody).not.toContain(searchTerm);
+    await expect(page.locator(".message-count")).toHaveText("1");
+    await expect(page.locator(".message-list").getByText("附件筛选样本 #1", { exact: true })).toBeVisible();
+    await expect(page.locator(".message-list").getByText("仅含正文内嵌图片的邮件", { exact: true })).toHaveCount(0);
+  });
+
+  test("shows verification context and opens an original outside the list filter", async ({ page }) => {
+    const messageId = await trackingPixelMessage();
+    const detail = await api<{ sentAt: string }>(`/api/messages/${messageId}`);
+    const copied: string[] = [];
+    await page.exposeFunction("recordVerificationClipboard", (value: string) => { copied.push(value); });
+    await page.addInitScript(() => {
+      const testWindow = window as Window & { recordVerificationClipboard: (text: string) => Promise<void> };
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: testWindow.recordVerificationClipboard } });
+    });
+    // Server integration covers detection at IMAP sync. Here inject only the
+    // notice and use the real reader and filter when opening the linked mail.
+    await page.route("**/api/mail/verification-notices", (route) => route.fulfill({ json: { items: [verificationFixture(messageId, detail.sentAt, "1")] } }));
+    await bootRealApp(page);
+    const notice = page.getByRole("article", { name: "邮件验证码" });
+    await expect(notice).toContainText("垃圾邮件");
+    await expect(notice).toContainText("login@example.test");
+    await expect(notice).toContainText("你的登录验证码是 483926。");
+    const viewport = page.viewportSize()!;
+    await expect.poll(async () => {
+      const box = await notice.boundingBox();
+      return Boolean(box && box.x >= viewport.width / 2 && box.y + box.height >= viewport.height - 50);
+    }).toBe(true);
+    expect(copied).toEqual([]);
+    const copyButton = notice.locator(".copy-button");
+    await expect(copyButton).toHaveAccessibleName("复制 483926");
+    await copyButton.click();
+    await expect(copyButton).toHaveAccessibleName("已复制");
+    await expect(copyButton.locator(".copy-button-icon .lucide-check")).toHaveCSS("opacity", "1");
+    expect(copied).toEqual(["483926"]);
+    await expect(copyButton.locator(".copy-button-icon .lucide-copy")).toHaveCSS("opacity", "1");
+    await expect(copyButton).toHaveAccessibleName("复制 483926");
+
+    await page.getByRole("button", { name: "排序与筛选" }).click();
+    await page.getByRole("menuitemradio", { name: "仅带附件" }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".message-count")).toHaveText("102");
+    await notice.getByRole("button", { name: "查看原邮件" }).click();
+    await expect(page.locator(".mail-reader").getByRole("heading", { name: TRACKING_SUBJECT })).toBeVisible();
+    await expect(page.locator(".message-list").getByText(TRACKING_SUBJECT, { exact: true })).toHaveCount(0);
+  });
+
+  test("refuses the open action on a verification card from a stale mailbox generation", async ({ page }) => {
+    const messageId = await trackingPixelMessage();
+    const detail = await api<{ sentAt: string }>(`/api/messages/${messageId}`);
+    await page.route("**/api/mail/verification-notices", (route) => route.fulfill({ json: { items: [verificationFixture(messageId, detail.sentAt, "2")] } }));
+    await bootRealApp(page);
+    const notice = page.getByRole("article", { name: "邮件验证码" });
+    const [opened] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === `/api/messages/${messageId}`),
+      notice.getByRole("button", { name: "查看原邮件" }).click(),
+    ]);
+    expect(new URL(opened.url()).searchParams.get("noticeUidValidity")).toBe("2");
+    expect(opened.status()).toBe(404);
+    await expect(page.getByRole("alert").filter({ hasText: "此提醒对应的邮件已变更或移除。" })).toBeVisible();
+    await expect(page.locator(".mail-reader").getByRole("heading", { name: TRACKING_SUBJECT })).toHaveCount(0);
+  });
+
+  test("counts and stars only attachment matches across unloaded pages", async ({ page }) => {
+    const attachmentCount = 102;
+    const before = await readFolderPages();
+    expect(before[0]).toContainEqual(expect.objectContaining({
+      id: "e2e-tracking-pixel", hasAttachments: false, flagged: false,
+    }));
+    expect(before.slice(1).flat()).toContainEqual(expect.objectContaining({
+      id: "e2e-inline-image", hasAttachments: false, flagged: false,
+    }));
+    expect(before.flat().filter((message) => message.hasAttachments)).toHaveLength(attachmentCount);
+
+    await bootRealApp(page);
+    await page.getByRole("button", { name: "排序与筛选" }).click();
+    const [filtered] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/messages"
+          && url.searchParams.get("attachmentsOnly") === "1"
+          && !url.searchParams.has("cursor");
+      }),
+      page.getByRole("menuitemradio", { name: "仅带附件" }).click(),
+    ]);
+    await page.keyboard.press("Escape");
+    expect(filtered.ok()).toBe(true);
+    const firstPage: MessagePage = await filtered.json();
+    expect(firstPage.total).toBe(attachmentCount);
+    expect(firstPage.items).toHaveLength(100);
+    expect(firstPage.items.every((message) => message.hasAttachments)).toBe(true);
+    expect(firstPage.nextCursor).toEqual(expect.any(String));
+    await expect(page.locator(".message-count")).toHaveText(String(attachmentCount));
+    const list = page.locator(".message-list");
+    await expect(list.getByText("附件筛选样本 #1", { exact: true })).toBeVisible();
+    await expect(list.getByText(TRACKING_SUBJECT)).toHaveCount(0);
+
+    await page.getByRole("button", { name: "选择", exact: true }).click();
+    const selection = page.locator(".selection-toolbar");
+    await selection.getByRole("button", { name: "全选", exact: true }).click();
+    await expect(selection.getByRole("button", { name: `选择全部 ${attachmentCount} 封（匹配当前视图）` })).toBeVisible();
+    await expect(selection.locator(".selection-count")).toHaveText(`${attachmentCount} 封已选`);
+
+    const [batch] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/batch-jobs" && response.request().method() === "POST"),
+      selection.getByRole("button", { name: "添加星标" }).click(),
+    ]);
+    expect(batch.request().postDataJSON()).toMatchObject({
+      kind: "flags", patch: { flagged: true }, query: { attachmentsOnly: true },
+    });
+    expect(batch.ok()).toBe(true);
+    await expectBatchSettled(await batch.json(), attachmentCount);
+
+    // The batch response follows the SQLite commit. Read every unfiltered page
+    // to cover the offscreen matches and all messages outside the selection.
+    const after = await readFolderPages();
+    expect(after.flat().map(({ id, seen, flagged }) => ({ id, seen, flagged }))).toEqual(
+      before.flat().map(({ id, seen, flagged, hasAttachments }) => ({ id, seen, flagged: flagged || hasAttachments })),
+    );
+  });
+
+  test("moves only matching unread attachments across pages", async ({ page }) => {
+    // Set the local/server disagreement after startup and before reading the view.
+    await stagePendingReadControl();
+    const before = (await readFolderPages()).flat();
+    const matchingIds = before.filter((message) => !message.seen && message.hasAttachments).map((message) => message.id);
+    const excluded = before.filter((message) => message.seen || !message.hasAttachments);
+    const matches = matchingIds.length;
+    expect(matches).toBe(101);
+    expect(excluded).toContainEqual(expect.objectContaining({ id: "e2e-attachment-102", seen: true, hasAttachments: true }));
+
+    await bootRealApp(page);
+    await page.getByRole("navigation", { name: "邮件视图" }).getByRole("button", { name: /^未读/ }).click();
+    await page.getByRole("button", { name: "排序与筛选" }).click();
+    await page.getByRole("menuitemradio", { name: "仅带附件" }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".message-count")).toHaveText(String(matches));
+    await page.getByRole("button", { name: "选择", exact: true }).click();
+    const selection = page.locator(".selection-toolbar");
+    await selection.getByRole("button", { name: "全选", exact: true }).click();
+    await expect(selection.getByRole("button", { name: `选择全部 ${matches} 封（匹配当前视图）` })).toBeVisible();
+    await selection.getByRole("button", { name: "移至废纸篓" }).click();
+    const confirm = page.getByRole("alertdialog", { name: `将选中的 ${matches} 封邮件移至废纸篓？` });
+    const [accepted] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/batch-jobs" && response.request().method() === "POST"),
+      confirm.getByRole("button", { name: "移至废纸篓" }).click(),
+    ]);
+    expect(accepted.request().postDataJSON()).toMatchObject({ kind: "move", target: "trash", query: { unread: true, attachmentsOnly: true } });
+    expect(accepted.ok()).toBe(true);
+    await expectBatchSettled(await accepted.json(), matches);
+
+    const afterById = new Map((await readFolderPages()).flat().map((message) => [message.id, message]));
+    for (const { id, seen, flagged } of excluded) expect(afterById.get(id)).toMatchObject({ id, seen, flagged });
+    const movedIds = (await readFolderPages("[Gmail]/Trash")).flat().map((message) => message.id);
+    expect(new Set(movedIds)).toEqual(new Set(matchingIds));
   });
 });

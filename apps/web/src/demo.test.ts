@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDemoAccounts, createDemoSourceMessages, createDemoSubmissions, demoMessageTranslation, demoMessages, demoStats } from "./demo";
 import { createDemoConversation } from "./agent/agent-demo-data";
-import { findVerificationCodes } from "./verificationCode";
+import { findVerificationCodes } from "@nami/agent-contracts";
 import { createMailStore } from "./app/mailStore";
 import { isArchivedMessage, isInboxMessage } from "./mailListState";
 

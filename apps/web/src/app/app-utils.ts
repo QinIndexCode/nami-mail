@@ -1,17 +1,14 @@
 import DOMPurify from "dompurify";
-import { hasVisibleAttachments, visibleAttachments } from "@nami/agent-contracts";
-import type { MoveTarget } from "../api";
-import type { AttachmentKind } from "../attachmentPresentation";
-import { presentAttachment } from "../attachmentPresentation";
+import { findJunkFolder, MAIL_QUOTE_SELECTOR } from "@nami/agent-contracts";
+import type { BatchJobQuery, MoveTarget } from "../api";
 import { buildReplyQuote } from "../mailActions";
 import { mailBackgroundColor, mailReaderSurface, mailSurfaceForBackground, shouldResetMailForeground, type MailSurface } from "../mailHtmlTheme";
-import { isInboxMessage, isArchivedMessage, isSnoozedMessage, type MessageListView } from "../mailListState";
+import { matchesServerMessageQuery, type MessageListQuery } from "../mailListState";
 import type { AppSettings } from "../types";
 import type { Account, Message } from "../types";
 import type { Translate } from "../i18n";
 
-/** Which message list view is active. */
-export type MailView = MessageListView;
+export { splitQuotedMailText } from "@nami/agent-contracts";
 
 export const SWITCH_FADE_MS = 240;
 export const MAIL_FADE_STAGGER_MS = 60;
@@ -80,52 +77,39 @@ export function formatSyncFreshness(value: string | null, t: Translate): string 
   return t(elapsedDays === 1 ? "mail.sync.dayAgo" : "mail.sync.daysAgo", { count: elapsedDays });
 }
 
-export function buildMessageQuery({
+/** The shared server predicate for list pages and predicate-wide batch jobs. */
+export function buildMessageListFilter({
   accountId,
   folder,
   search,
   messageView,
   searchScope,
+  attachmentsOnly,
   attachmentKind,
   after,
   before,
-  cursor,
-}: {
-  accountId: string;
-  folder: string;
-  search: string;
-  messageView: MailView;
-  searchScope: "view" | "all";
-  attachmentKind?: AttachmentKind;
-  after?: string;
-  before?: string;
-  /**
-   * Where this page resumes from — the `nextCursor` of the page before it,
-   * echoed back verbatim. Absent for the first page. This replaces the old
-   * `page` number: an offset shifts by one every time mail arrives above it,
-   * so a scroll-through could skip rows outright, while a position in the
-   * list's order cannot be pushed around.
-   */
-  cursor?: string;
-}): string {
+}: MessageListQuery): BatchJobQuery {
+  const q = search.trim() || undefined;
+  const refinements = { q, attachmentsOnly: attachmentsOnly || undefined, attachmentKind, after, before };
+  if (searchScope === "all" && q) return { ...refinements, scope: "all" };
+  return {
+    ...refinements,
+    accountId: accountId === "all" ? undefined : accountId,
+    folder: folder || undefined,
+    starred: messageView === "starred" ? true : undefined,
+    unread: messageView === "unread" ? true : undefined,
+    archived: messageView === "archived" ? true : undefined,
+    snoozed: messageView === "snoozed" ? true : undefined,
+    hasAttachments: messageView === "attachments" ? true : undefined,
+  };
+}
+
+/** `cursor` echoes the preceding page's `nextCursor` verbatim. */
+export function buildMessageQuery({ cursor, ...filters }: MessageListQuery & { cursor?: string }): string {
   const query = new URLSearchParams({ pageSize: "100" });
   if (cursor) query.set("cursor", cursor);
-  const globalSearch = searchScope === "all" && search.trim() !== "";
-  if (!globalSearch) {
-    if (accountId !== "all") query.set("accountId", accountId);
-    if (folder) query.set("folder", folder);
-    if (messageView === "starred") query.set("starred", "1");
-    if (messageView === "unread") query.set("unread", "1");
-    if (messageView === "archived") query.set("archived", "1");
-    if (messageView === "snoozed") query.set("snoozed", "1");
-    if (messageView === "attachments") query.set("hasAttachments", "1");
-  }
-  if (attachmentKind) query.set("attachmentKind", attachmentKind);
-  if (after) query.set("after", after);
-  if (before) query.set("before", before);
-  if (search.trim()) {
-    query.set("q", search.trim());
-    if (globalSearch) query.set("scope", "all");
+  for (const [key, value] of Object.entries(buildMessageListFilter(filters))) {
+    if (value) query.set(key, value === true ? "1" : value);
   }
   return query.toString();
 }
@@ -139,66 +123,23 @@ export function buildMessageQuery({
 export function messageQueryAccountScope(
   accountId: string,
   search: string,
-  searchScope: "view" | "all",
+  searchScope: MessageListQuery["searchScope"],
 ): string | undefined {
   if (accountId === "all") return undefined;
   return searchScope === "all" && search.trim() !== "" ? undefined : accountId;
 }
 
-export function demoMessageTotal(messages: readonly Message[], accounts: readonly Account[], {
-  accountId,
-  folder,
-  search,
-  messageView,
-  searchScope,
-  attachmentKind,
-  after,
-  before,
-}: {
-  accountId: string;
-  folder: string;
-  search: string;
-  messageView: MailView;
-  searchScope: "view" | "all";
-  attachmentKind?: AttachmentKind;
-  after?: string;
-  before?: string;
-}): number {
-  const normalizedQuery = search.trim().toLowerCase();
-  return messages.filter((message) => {
-    if (!(searchScope === "all" && normalizedQuery)) {
-      if (accountId !== "all" && message.accountId !== accountId) return false;
-      if (folder && message.mailbox !== folder) return false;
-      if (!folder && messageView === "inbox" && !isInboxMessage(message, accounts)) return false;
-      if (messageView === "unread" && message.seen) return false;
-      if (messageView === "starred" && !message.flagged) return false;
-      if (messageView === "archived" && !isArchivedMessage(message, accounts)) return false;
-      if (messageView === "snoozed" && !isSnoozedMessage(message)) return false;
-      if (messageView === "attachments" && !hasVisibleAttachments(message.attachments)) return false;
-    }
-    if (attachmentKind
-      && !visibleAttachments(message.attachments).some((item) => presentAttachment(item.filename, item.contentType).kind === attachmentKind)) {
-      return false;
-    }
-    if (after || before) {
-      const sentTime = new Date(message.sentAt).getTime();
-      if (!Number.isFinite(sentTime)) return false;
-      if (after && sentTime < new Date(after).getTime()) return false;
-      if (before && sentTime >= new Date(before).getTime()) return false;
-    }
-    if (normalizedQuery && !`${message.subject} ${message.from.name} ${message.from.address} ${message.snippet}`.toLowerCase().includes(normalizedQuery)) return false;
-    return true;
-  }).length;
+export function demoMessageTotal(messages: readonly Message[], accounts: readonly Account[], query: MessageListQuery): number {
+  return messages.filter((message) => matchesServerMessageQuery(message, accounts, query)).length;
 }
 
 export function isCompactMailLayout(): boolean {
   return window.matchMedia("(max-width: 620px)").matches;
 }
 
-export const moveTargetSpecialUses: Record<MoveTarget, string[]> = {
+const moveTargetSpecialUses: Record<Exclude<MoveTarget, "junk">, string[]> = {
   archive: ["\\Archive", "\\All"],
   trash: ["\\Trash"],
-  junk: ["\\Junk"],
   inbox: ["\\Inbox"],
 };
 
@@ -211,6 +152,7 @@ export function moveActionKey(target: MoveTarget, selection: boolean): string {
 
 export function demoMoveDestination(accounts: readonly Account[], accountId: string, target: MoveTarget): string {
   const folders = accounts.find((account) => account.id === accountId)?.folders ?? [];
+  if (target === "junk") return findJunkFolder(folders)?.path ?? "";
   for (const specialUse of moveTargetSpecialUses[target]) {
     const folder = folders.find((item) => item.specialUse === specialUse);
     if (folder) return folder.path;
@@ -580,11 +522,6 @@ export function rewriteRemoteImagesToProxy(html: string, options: ImageRewriteOp
   return template.innerHTML;
 }
 
-/** Quote markers that identify quoted message bodies inside sanitized HTML.
- *  Gmail wraps its quotes in a gmail_quote div (with the "On … wrote:"
- *  attribution inside); most other clients emit plain blockquotes. */
-const QUOTE_WRAPPER_SELECTOR = "blockquote, div.gmail_quote";
-
 /** Folds the outermost quoted blocks of a sanitized HTML body into native
  *  <details> elements so long reply chains collapse to a one-line toggle
  *  (Gmail-style "Show quoted text"). Runs AFTER sanitization and only on the
@@ -598,8 +535,8 @@ export function collapseQuotedMailHtml(html: string, summaryLabel: string): stri
   // Decide the fold set against the pristine tree, then mutate once — doing
   // both interleaved would re-match quotes that a previous pass just nested
   // inside a <details>.
-  const foldables = [...template.content.querySelectorAll(QUOTE_WRAPPER_SELECTOR)]
-    .filter((element) => !element.parentElement?.closest(QUOTE_WRAPPER_SELECTOR));
+  const foldables = [...template.content.querySelectorAll(MAIL_QUOTE_SELECTOR)]
+    .filter((element) => !element.parentElement?.closest(MAIL_QUOTE_SELECTOR));
   if (!foldables.length) return html;
   for (const element of foldables) {
     const details = document.createElement("details");
@@ -611,51 +548,6 @@ export function collapseQuotedMailHtml(html: string, summaryLabel: string): stri
     details.append(element);
   }
   return template.innerHTML;
-}
-
-const QUOTE_LINE_PATTERN = /^\s*>/;
-/** Classic separator headers ("----- 原始邮件 -----") that old clients use
- *  instead of "> " prefixes to introduce quoted content. */
-const QUOTE_SEPARATOR_PATTERN = /^\s*[-—–]{2,}\s*(?:原始邮件|Original Message)\s*[-——–]{2,}\s*$/i;
-
-/** Splits a plain-text body into its own content and a trailing quoted
- *  block. The fold is deliberately conservative: only a block that runs to
- *  the end of the message is treated as the quote (interleaved replies stay
- *  inline), a separator line swallows everything below it, and the fold
- *  never consumes the whole message. */
-export function splitQuotedMailText(text: string): { body: string; quote: string } {
-  if (!text) return { body: "", quote: "" };
-  const lines = text.split(/\r?\n/);
-  let end = lines.length;
-  while (end > 0 && lines[end - 1].trim() === "") end -= 1;
-  if (end === 0) return { body: text, quote: "" };
-  // Walk backwards over the trailing quote-prefixed block, allowing blank
-  // lines between quoted paragraphs but not a blank line before a non-quote.
-  let quoteStart = end;
-  while (quoteStart > 0) {
-    const previous = lines[quoteStart - 1];
-    if (QUOTE_LINE_PATTERN.test(previous)) {
-      quoteStart -= 1;
-      continue;
-    }
-    if (previous.trim() === "" && quoteStart - 2 >= 0 && QUOTE_LINE_PATTERN.test(lines[quoteStart - 2])) {
-      quoteStart -= 1;
-      continue;
-    }
-    break;
-  }
-  // A separator header sits above the quoted content it introduces (which
-  // itself need not use "> " prefixes), so it wins when it sits earlier.
-  let separatorStart = -1;
-  for (let index = 0; index < end; index += 1) {
-    if (QUOTE_SEPARATOR_PATTERN.test(lines[index])) separatorStart = index;
-  }
-  const start = separatorStart >= 0 && separatorStart < quoteStart ? separatorStart : quoteStart;
-  if (start <= 0 || start >= end) return { body: text, quote: "" };
-  return {
-    body: lines.slice(0, start).join("\n").replace(/\n+$/, ""),
-    quote: lines.slice(start, end).join("\n"),
-  };
 }
 
 /** One run of a plain-text body: literal prose, or a linkable http(s) URL. */

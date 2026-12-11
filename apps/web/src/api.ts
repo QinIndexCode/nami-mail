@@ -8,7 +8,7 @@ import {
   boundedRequest,
   requestResponse,
   LOCAL_SERVICE_TIMEOUT_MESSAGE,
-  type BinaryRequestOptions,
+  type BinaryRequestOptions, verificationNoticeQuery,
 } from "./apiTransport";
 import { recordApiTiming } from "./perfTelemetry";
 import { createChatGptPlanApi } from "./chatGptPlanApi";
@@ -452,7 +452,7 @@ export const api = {
   // List rows carry no body (a bounded text preview, no HTML part); the
   // reader, quoting, translation and drafts ask for the message itself.
   messages: (query = "") => request<MessagePage>(`/api/messages${query ? `?${query}` : ""}`),
-  message: (id: string) => request<MessageDetail>(`/api/messages/${encodeURIComponent(id)}`),
+  message: (id: string, noticeIdentity?: Parameters<typeof verificationNoticeQuery>[0]) => request<MessageDetail>(`/api/messages/${encodeURIComponent(id)}${noticeIdentity ? verificationNoticeQuery(noticeIdentity) : ""}`),
   messageThread: (id: string) => request<{ items: MessageDetail[] }>(`/api/messages/${encodeURIComponent(id)}/thread`),
   translationStatus: () => request<TranslationServiceStatus>("/api/translation/status"),
   translationConfiguration: () => request<TranslationConfiguration>("/api/translation/configuration"),

@@ -157,13 +157,14 @@ describe("server event bus", () => {
       }),
       logout: vi.fn(async () => undefined),
     });
-    const app = await buildApp({ db, masterKey: Buffer.alloc(32, 9), serverEvents: bus });
+    const apiToken = `events-${randomUUID()}`;
+    const app = await buildApp({ db, masterKey: Buffer.alloc(32, 9), serverEvents: bus }, { localApiAccessToken: apiToken });
     try {
       const now = new Date().toISOString();
       db.prepare("INSERT INTO accounts (id, email, provider, provider_name, encrypted_password, imap_host, imap_port, imap_secure, imap_transport, smtp_host, smtp_port, smtp_secure, smtp_transport, username_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
         "00000000-0000-4000-8000-000000000001", "b@example.com", "custom", "Demo", "x", "imap.example.com", 993, 1, "tls", "smtp.example.com", 465, 1, "tls", "email", "connected", now,
       );
-      const response = await app.inject({ method: "POST", url: "/api/accounts/00000000-0000-4000-8000-000000000001/sync" });
+      const response = await app.inject({ method: "POST", url: "/api/accounts/00000000-0000-4000-8000-000000000001/sync", headers: { "x-nami-api-token": apiToken } });
       expect(response.statusCode).toBe(200);
       const syncedEvents = listener.mock.calls
         .map((call) => call[0])
@@ -173,6 +174,143 @@ describe("server event bus", () => {
         type: "mail.synced",
         payload: { accountId: "00000000-0000-4000-8000-000000000001", lastSyncedAt: expect.any(String), warningCode: null },
       });
+    } finally {
+      await app.close();
+      db.close();
+    }
+  });
+
+  it("offers contextual verification notices for freshly synced Inbox and Junk mail", async () => {
+    const db = openDatabase(":memory:");
+    const accountId = randomUUID();
+    const bus = new ServerEventBus();
+    const listener = vi.fn();
+    bus.subscribe(listener);
+    const now = Date.now();
+    const apiToken = `events-${randomUUID()}`;
+    const fixture = (uid: number, key: string, subject: string, body: string, options: { html?: boolean; seen?: boolean; older?: boolean } = {}) => {
+      const internalDate = new Date(now - (options.older ? 30 * 60_000 : 30_000));
+      const headers = [
+        "From: Acme Login <login@example.test>", `Message-ID: <${key}@example.test>`,
+        `Subject: ${subject}`, "MIME-Version: 1.0", `Content-Type: text/${options.html ? "html" : "plain"}; charset=utf-8`,
+      ];
+      const source = Buffer.from(`${headers.join("\r\n")}\r\n\r\n${body}`);
+      return { uid, internalDate, source, size: source.length, flags: new Set(options.seen ? ["\\Seen"] : []) };
+    };
+    const inboxCode = fixture(1, "login", "Acme sign-in", "Your verification code is 128460. It expires in 5 minutes.");
+    const boxes = new Map([
+      ["INBOX", { specialUse: "\\Inbox", messages: [inboxCode,
+        fixture(2, "tracking", "Package update", "Tracking number: 12345678."),
+        fixture(3, "old", "Acme sign-in", "Your verification code is 554123.", { older: true }),
+      ] }],
+      ["Filtrados", { specialUse: "\\Junk", messages: [
+        fixture(1, "junk", "Your Acme sign-in", "<p>Your login code is <strong>483926</strong>. It expires in 5 minutes.</p>", { html: true, seen: true }),
+        fixture(2, "uncertain", "Your Acme verification code", "Previous verification code: 375841.\r\nNew verification code: 502971."),
+        fixture(3, "quoted", "Re: Account update", '<p>Thanks, it worked.</p><div class="gmail_quote"><div>Your verification code is 642809.</div></div>', { html: true }),
+        fixture(4, "new", "Re: Account update", '<blockquote><blockquote>Your verification code is 642809.</blockquote></blockquote><p>Your new verification code is 721046.</p>', { html: true }),
+        fixture(5, "expired", "Acme account", "Your verification code 706915 has expired. Request a new one."),
+      ] }],
+      ["Custom", { specialUse: undefined, messages: [inboxCode] }],
+    ]);
+    let activeBox = boxes.get("INBOX")!;
+    imapClientForAccount.mockReturnValue({
+      usable: true,
+      connect: vi.fn(async () => undefined),
+      list: vi.fn(async () => Array.from(boxes, ([path, box]) => ({ path, name: path, specialUse: box.specialUse, listed: true, flags: new Set<string>() }))),
+      status: vi.fn(async (path: string) => ({ messages: boxes.get(path)!.messages.length })),
+      getMailboxLock: vi.fn(async (path: string) => { activeBox = boxes.get(path)!; return { release: vi.fn() }; }),
+      get mailbox() { return { exists: activeBox.messages.length, uidValidity: 1n }; },
+      fetch: vi.fn(async function* () { yield* activeBox.messages; }),
+      logout: vi.fn(async () => undefined),
+    });
+    const app = await buildApp({ db, masterKey: Buffer.alloc(32, 9), serverEvents: bus }, { localApiAccessToken: apiToken });
+    try {
+      db.prepare("INSERT INTO accounts (id, email, provider, provider_name, encrypted_password, imap_host, imap_port, imap_secure, imap_transport, smtp_host, smtp_port, smtp_secure, smtp_transport, username_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        accountId, "b@example.test", "custom", "Demo", "x", "imap.example.test", 993, 1, "tls", "smtp.example.test", 465, 1, "tls", "email", "connected", new Date(now).toISOString(),
+      );
+      const headers = { "x-nami-api-token": apiToken };
+      const sync = () => app.inject({ method: "POST", url: `/api/accounts/${accountId}/sync`, headers });
+      const feed = () => app.inject({ method: "GET", url: "/api/mail/verification-notices", headers });
+      expect((await feed()).json().items).toEqual([]);
+      expect((await sync()).statusCode).toBe(200);
+      const response = await feed();
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      const { items } = response.json();
+      expect(items).toHaveLength(5);
+      expect(items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "128460", junk: false, subject: "Acme sign-in", fromAddress: "login@example.test", source: "body" }),
+        expect.objectContaining({ code: "483926", junk: true, subject: "Your Acme sign-in", excerpt: expect.stringContaining("Your login code is 483926") }),
+        expect.objectContaining({ code: null, junk: true, subject: "Your Acme verification code" }),
+        expect.objectContaining({ code: "721046", junk: true, excerpt: "Your new verification code is 721046." }),
+        expect.objectContaining({ code: null, junk: true, subject: "Acme account" }),
+      ]));
+      const junk = items.find((item: { code: string | null }) => item.code === "483926");
+      expect((await app.inject({ method: "GET", url: `/api/messages/${junk.messageId}`, headers: { "x-nami-api-token": apiToken } })).json()).toMatchObject({ mailbox: "Filtrados", seen: true });
+      const emitted = listener.mock.calls.map(([event]) => event);
+      const syncedIndex = emitted.findIndex((event) => event.type === "mail.synced");
+      expect(syncedIndex).toBeGreaterThanOrEqual(0);
+      expect(emitted.slice(0, syncedIndex).filter((event) => event.type === "mail.verification.changed"))
+        .toEqual(Array.from({ length: 5 }, () => ({ type: "mail.verification.changed", payload: {} })));
+      expect(JSON.stringify(listener.mock.calls)).not.toMatch(/128460|483926|375841|502971|642809|721046|706915/);
+      expect((await sync()).statusCode).toBe(200);
+      expect((await feed()).json().items).toEqual(items);
+    } finally {
+      await app.close();
+      db.close();
+    }
+  });
+
+  it("refuses an already-rendered notice link after UIDVALIDITY reset and UID reuse", async () => {
+    const db = openDatabase(":memory:");
+    const accountId = randomUUID();
+    const apiToken = `events-${randomUUID()}`;
+    const now = Date.now();
+    const epochMail = (subject: string, code: string) => {
+      const source = Buffer.from(`From: Acme <login@example.test>\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour verification code is ${code}. It expires in 5 minutes.`);
+      return { uid: 1, internalDate: new Date(now - 20_000), source, size: source.length, flags: new Set<string>() };
+    };
+    let generation = 10n;
+    let message = epochMail("First Acme sign-in", "128460");
+    const lock = { release: vi.fn() };
+    imapClientForAccount.mockReturnValue({
+      usable: true,
+      connect: vi.fn(async () => undefined),
+      list: vi.fn(async () => [{ path: "Junk", name: "Junk", listed: true, flags: new Set<string>(), specialUse: "\\Junk" }]),
+      status: vi.fn(async () => ({ messages: 1, unseen: 1 })),
+      getMailboxLock: vi.fn(async () => lock),
+      get mailbox() { return { exists: 1, uidValidity: generation }; },
+      fetch: vi.fn(async function* () { yield message; }),
+      logout: vi.fn(async () => undefined),
+    });
+    const app = await buildApp({ db, masterKey: Buffer.alloc(32, 9), serverEvents: new ServerEventBus() }, { localApiAccessToken: apiToken });
+    try {
+      db.prepare("INSERT INTO accounts (id, email, provider, provider_name, encrypted_password, imap_host, imap_port, imap_secure, imap_transport, smtp_host, smtp_port, smtp_secure, smtp_transport, username_mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        accountId, "b@example.test", "custom", "Demo", "x", "imap.example.test", 993, 1, "tls", "smtp.example.test", 465, 1, "tls", "email", "connected", new Date(now).toISOString(),
+      );
+      const headers = { "x-nami-api-token": apiToken };
+      const sync = () => app.inject({ method: "POST", url: `/api/accounts/${accountId}/sync`, headers });
+      const feed = () => app.inject({ method: "GET", url: "/api/mail/verification-notices", headers });
+      expect((await sync()).statusCode).toBe(200);
+      const oldNotice = (await feed()).json().items[0];
+      expect(oldNotice).toMatchObject({ code: "128460", uid: 1, uidValidity: "10", mailbox: "Junk" });
+      const openNotice = (notice: typeof oldNotice) => app.inject({
+        method: "GET",
+        url: `/api/messages/${notice.messageId}?noticeMailbox=${encodeURIComponent(notice.mailbox)}&noticeUid=${notice.uid}&noticeUidValidity=${notice.uidValidity}&noticeIncarnation=${encodeURIComponent(notice.incarnation)}`,
+        headers,
+      });
+      expect((await openNotice(oldNotice)).statusCode).toBe(200);
+
+      generation = 11n;
+      message = epochMail("Second Acme sign-in", "483926");
+      expect((await sync()).statusCode).toBe(200);
+      expect((await openNotice(oldNotice)).statusCode).toBe(404);
+      const notices = (await feed()).json().items;
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ messageId: oldNotice.messageId, code: "483926", uid: 1, uidValidity: "11", mailbox: "Junk" });
+      const openedFresh = await openNotice(notices[0]);
+      expect(openedFresh.statusCode).toBe(200);
+      expect(openedFresh.json()).toMatchObject({ id: notices[0].messageId, mailbox: "Junk", uid: 1, subject: "Second Acme sign-in" });
     } finally {
       await app.close();
       db.close();

@@ -3,6 +3,7 @@
  * functions: they never touch the database or the network, so the rules are
  * unit-testable and cheap to run for every synced message.
  */
+import { isJunkMailbox } from "@nami/agent-contracts";
 
 export const autoReplyIgnoreReasons = [
   "junk-folder",
@@ -40,12 +41,6 @@ export type AutoReplyScreeningInput = {
 export type AutoReplyScreeningResult =
   | { keep: true; threadKey: string | null }
   | { keep: false; reason: AutoReplyIgnoreReason };
-
-function isJunkMailbox(mailbox: string, specialUse?: string | null): boolean {
-  if (specialUse === "\\Junk" || specialUse === "\\Spam") return true;
-  const folded = mailbox.toUpperCase();
-  return folded === "JUNK" || folded === "SPAM" || folded.includes("/JUNK") || folded.includes("/SPAM") || folded.includes("垃圾邮件");
-}
 
 const gmailCategoryLabels = new Set(["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"]);
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type BatchJobCreatePayload, type BatchJobQuery, type MoveTarget } from "../api";
+import { api, type BatchJobCreatePayload, type MoveTarget } from "../api";
 import { createBatchJobRunner, type BatchJobRunOptions } from "../batchJobRunner";
 import { beginSpan } from "../perfTelemetry";
 import { useDismissTransition } from "../hooks/useDismissTransition";
@@ -9,15 +9,13 @@ import {
   type MessageListQuery,
   type MessageListSortOrder,
 } from "../mailListState";
-import { demoMoveDestination, moveActionKey } from "./app-utils";
+import { buildMessageListFilter, demoMoveDestination, moveActionKey } from "./app-utils";
 import type { MailStore } from "./mailStore";
 import type { useToastQueue } from "../notifications/useToastQueue";
 import type { Translate } from "../i18n";
-import type { AttachmentKind } from "../attachmentPresentation";
 import type { Message } from "../types";
 
 type ShowToast = ReturnType<typeof useToastQueue>["showToast"];
-type MailView = MessageListQuery["messageView"];
 
 /**
  * The most ids one batch request may carry. The server's `batchMessageIdsSchema`
@@ -44,13 +42,7 @@ export interface BatchSelectionOptions {
   store: MailStore;
   loadedServerMessageCount: number;
   currentMessageTotal: number;
-  searchScope: "view" | "all";
-  debouncedQuery: string;
-  selectedAccount: string;
-  selectedFolder: string;
-  view: MailView;
-  attachmentKindFilter: AttachmentKind | undefined;
-  dateBounds: { after: string | undefined; before: string | undefined };
+  serverQuery: MessageListQuery;
   /** Latest `load`, read through a ref so a running job reloads the list on screen. */
   loadRef: { current: (options?: BatchSelectionLoadOptions) => Promise<void> };
   /**
@@ -119,13 +111,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     store,
     loadedServerMessageCount,
     currentMessageTotal,
-    searchScope,
-    debouncedQuery,
-    selectedAccount,
-    selectedFolder,
-    view,
-    attachmentKindFilter,
-    dateBounds,
+    serverQuery,
     loadRef,
     reconcileRef,
     loadRequestRef,
@@ -138,7 +124,12 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
   } = options;
 
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedMessageIds, setSelectedMessageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [explicitSelection, setExplicitSelection] = useState<ReadonlySet<string>>(() => new Set());
+  // A predicate selection covers matching rows loaded after Select All.
+  const pagedSelection = useMemo(() => (
+    selectAllPaged ? new Set(filteredMessages.map((message) => message.id)) : null
+  ), [filteredMessages, selectAllPaged]);
+  const selectedMessageIds = pagedSelection ?? explicitSelection;
   const currentListScopeRef = useRef(listScopeKey);
   currentListScopeRef.current = listScopeKey;
   const [batchBusy, setBatchBusy] = useState(false);
@@ -169,13 +160,13 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     // exits a predicate-wide selection back to explicit ids.
     setSelectionMode(true);
     setSelectAllPaged(false);
-    setSelectedMessageIds((current) => {
-      const next = new Set(current);
+    setExplicitSelection((current) => {
+      const next = new Set(pagedSelection ?? current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }, [selectionEnabled, setSelectAllPaged]);
+  }, [pagedSelection, selectionEnabled, setSelectAllPaged]);
 
   const selectMessageRange = useCallback((ids: string[]) => {
     if (!selectionEnabled) return;
@@ -183,24 +174,25 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     // selection mode is a no-op when it is already active.
     setSelectionMode(true);
     setSelectAllPaged(false);
-    setSelectedMessageIds((current) => {
-      if (ids.every((id) => current.has(id))) return current;
-      const next = new Set(current);
+    setExplicitSelection((current) => {
+      const base = pagedSelection ?? current;
+      if (ids.every((id) => base.has(id))) return base;
+      const next = new Set(base);
       for (const id of ids) next.add(id);
       return next;
     });
-  }, [selectionEnabled, setSelectAllPaged]);
+  }, [pagedSelection, selectionEnabled, setSelectAllPaged]);
 
   const selectAllVisibleMessages = useCallback(() => {
     if (!selectionEnabled) return;
-    setSelectedMessageIds(new Set(filteredMessages.map((message) => message.id)));
+    setExplicitSelection(new Set(filteredMessages.map((message) => message.id)));
     // The server materializes the whole selection when more matches exist.
-    if (!isDemo && loadedServerMessageCount < currentMessageTotal) setSelectAllPaged(true);
+    setSelectAllPaged(!isDemo && loadedServerMessageCount < currentMessageTotal);
   }, [currentMessageTotal, filteredMessages, isDemo, loadedServerMessageCount, selectionEnabled, setSelectAllPaged]);
 
   const exitSelectionMode = useCallback(() => {
     setSelectionMode(false);
-    setSelectedMessageIds(new Set());
+    setExplicitSelection(new Set());
     setSelectAllPaged(false);
     setPendingBatchDelete(false);
   }, [setPendingBatchDelete, setSelectAllPaged]);
@@ -220,37 +212,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
     else setSelectAllPaged(false);
   }, [exitSelectionMode, setSelectAllPaged]);
 
-  // The current view expressed as a server-side filter scope for predicate
-  // batch operations. Mirrors buildMessageQuery so the job touches exactly
-  // what the list shows.
-  const selectionJobQuery = useMemo<BatchJobQuery | null>(() => {
-    if (!selectAllPaged || isDemo) return null;
-    if (searchScope === "all" && debouncedQuery.trim()) {
-      // Global search selection: no account/folder/view restriction, the
-      // server matches the same FTS candidate set the list shows. Kind and
-      // date refinements still narrow the selection like the visible list.
-      return {
-        q: debouncedQuery.trim(),
-        scope: "all",
-        attachmentKind: attachmentKindFilter,
-        after: dateBounds.after,
-        before: dateBounds.before,
-      };
-    }
-    return {
-      accountId: selectedAccount === "all" ? undefined : selectedAccount,
-      folder: selectedFolder || undefined,
-      q: debouncedQuery || undefined,
-      unread: view === "unread" ? true : undefined,
-      archived: view === "archived" ? true : undefined,
-      starred: view === "starred" ? true : undefined,
-      snoozed: view === "snoozed" ? true : undefined,
-      hasAttachments: view === "attachments" ? true : undefined,
-      attachmentKind: attachmentKindFilter,
-      after: dateBounds.after,
-      before: dateBounds.before,
-    };
-  }, [attachmentKindFilter, dateBounds, debouncedQuery, isDemo, searchScope, selectAllPaged, selectedAccount, selectedFolder, view]);
+  const selectionJobQuery = selectAllPaged && !isDemo ? buildMessageListFilter(serverQuery) : null;
 
   // Batch job state machine lives in batchJobRunner.ts (unit-tested there);
   // the caller wires the React-side callbacks: busy state, toasts, reload and
@@ -499,7 +461,7 @@ export function useBatchSelection(options: BatchSelectionOptions): BatchSelectio
             // liveness check gates.
             if (batchOperationRef.current === operationId && currentListScopeRef.current === listScopeKey) {
               setSelectionMode(true);
-              setSelectedMessageIds(new Set(failedIds));
+              setExplicitSelection(new Set(failedIds));
             }
           }
         };
