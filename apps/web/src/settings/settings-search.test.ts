@@ -76,14 +76,14 @@ describe("settings search", () => {
   });
 
   it.each([
-    ["内置工具", "mcp", "panel-tools-builtin", "builtin"],
-    ["stdio", "mcp", "panel-tools-mcp", "mcp"],
-    ["Cursor", "connections", "connections-mcp-panel", "mcp"],
+    ["内置工具", "mcp", "tab-tools-builtin", "builtin"],
+    ["stdio", "mcp", "tab-tools-mcp", "mcp"],
+    ["Cursor", "connections", "connections-mcp-tab", "mcp"],
     ["MCP权限", "connections", "agent-mcp-access-level-conn", "mcp"],
-    ["namimail pair", "connections", "connections-cli-panel", "cli"],
-    ["CLI", "connections", "connections-cli-panel", "cli"],
+    ["namimail pair", "connections", "connections-cli-tab", "cli"],
+    ["CLI", "connections", "connections-cli-tab", "cli"],
     ["CLI Access Level", "connections", "agent-cli-access-level-conn", "cli"],
-    ["撤销配对", "connections", "connections-pairings-panel", "pairings"],
+    ["撤销配对", "connections", "connections-pairings-tab", "pairings"],
   ])("routes %s to %s and activates the matching tab", (query, categoryId, targetId, tab) => {
     const firstResult = searchSettings(query, "en-US", true)?.[0];
     expect(firstResult?.categoryId).toBe(categoryId);
@@ -100,7 +100,7 @@ describe("settings search", () => {
   it.each([
     ["  ＣＨＡＴＧＰＴ，订阅！ ", "models-chatgpt-plan-title"],
     ["ＭＣＰ：访问权限", "agent-mcp-access-level-conn"],
-    ["  ＮＡＭＩＭＡＩＬ：ＰＡＩＲ ", "connections-cli-panel"],
+    ["  ＮＡＭＩＭＡＩＬ：ＰＡＩＲ ", "connections-cli-tab"],
     ["SHEN SE", "settings-theme"],
     ["shēn sè", "settings-theme"],
     ["shen1 se4", "settings-theme"],

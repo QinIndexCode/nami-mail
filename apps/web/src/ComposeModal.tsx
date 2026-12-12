@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type RefObject } from "react";
 import { CalendarClock, FilePenLine, LoaderCircle, Maximize2, Minimize2, Paperclip, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { api } from "./api";
 import { presentAttachment } from "./attachmentPresentation";
@@ -6,7 +6,7 @@ import { summarizeComposeAttachments } from "./attachmentWorkflow";
 import { mailErrorMessage } from "./errorPresentation";
 import { applyTemplateToDraft } from "./mailTemplateInsert";
 import { pollSubmittingSubmission, submissionInFlight } from "./sendingStatus";
-import DatePicker from "./DatePicker";
+import ComposeSchedulePopover from "./ComposeSchedulePopover";
 import ThemedSelect from "./ThemedSelect";
 import { useDialogFocus } from "./hooks/useDialogFocus";
 import { useDismissTransition } from "./hooks/useDismissTransition";
@@ -15,7 +15,7 @@ import { ComposePolishControls, useComposePolish } from "./composePolish";
 import ComposeRecipients from "./ComposeRecipients";
 import { rejectedRecipientsMessage } from "./submissionRecipients";
 import type { Account, MailTemplate, OutboundAttachment } from "./types";
-import { AttachmentFileIcon, formatFileSize, datetimeLocalFromDate, isoFromDatetimeLocal, IconButton, type ComposeDraft, type PendingAttachmentUpload, type ToastKind } from "./mailUi";
+import { AttachmentFileIcon, formatFileSize, isoFromDatetimeLocal, IconButton, type ComposeDraft, type PendingAttachmentUpload, type ToastKind } from "./mailUi";
 import { durableGet, durableSet } from "./durablePreferences";
 import ComposeMarkdownToolbar, { type ComposeViewMode } from "./ComposeMarkdownToolbar";
 import ComposeMarkdownPreview from "./ComposeMarkdownPreview";
@@ -67,8 +67,8 @@ export function ComposeModal({ accounts, draft, onClose, onSent, onDraftSaved, o
   } = useComposeMarkdown({ setText, initialViewMode });
   const polish = useComposePolish({ text, applyText: setText, notify: onSent, t, markdownEnabled });
 
-
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const scheduleTriggerRef = useRef<HTMLButtonElement>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragCounterRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -100,29 +100,6 @@ export function ComposeModal({ accounts, draft, onClose, onSent, onDraftSaved, o
   const hasPendingUploads = pendingUploads.length > 0;
   const hasUploadErrors = pendingUploads.some((upload) => upload.phase === "error");
   const scheduled = Boolean(sendAtLocal);
-  // Quick schedule presets the compose window offers next to the custom field.
-  const scheduleOptions = useMemo(() => [
-    { key: "inOneHour", label: t("compose.schedule.inOneHour"), compute: () => new Date(Date.now() + 60 * 60_000) },
-    { key: "tonight", label: t("compose.schedule.tonight"), compute: () => {
-      const date = new Date();
-      date.setHours(23, 0, 0, 0);
-      if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1);
-      return date;
-    } },
-    { key: "tomorrowMorning", label: t("compose.schedule.tomorrowMorning"), compute: () => {
-      const date = new Date();
-      date.setDate(date.getDate() + 1);
-      date.setHours(9, 0, 0, 0);
-      return date;
-    } },
-    { key: "nextMondayMorning", label: t("compose.schedule.nextMondayMorning"), compute: () => {
-      const date = new Date();
-      const daysUntilMonday = date.getDay() === 0 ? 1 : 8 - date.getDay();
-      date.setDate(date.getDate() + daysUntilMonday);
-      date.setHours(9, 0, 0, 0);
-      return date;
-    } },
-  ], [t]);
   const attachmentSummary = summarizeComposeAttachments(attachments, pendingUploads);
   const attachmentStatus = [
     attachmentSummary.uploadingCount > 0 ? t("compose.attachment.uploadingCount", { count: attachmentSummary.uploadingCount }) : "",
@@ -194,17 +171,23 @@ export function ComposeModal({ accounts, draft, onClose, onSent, onDraftSaved, o
     durableSet(COMPOSE_MAXIMIZED_STORAGE_KEY, isMaximized ? "true" : "false");
   }, [isMaximized]);
 
+  const closeSchedule = useCallback(() => {
+    setScheduleOpen(false);
+    scheduleTriggerRef.current?.focus();
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       if (confirmAction) { requestConfirmClose(); return; }
+      if (scheduleOpen) { closeSchedule(); return; }
       if (isMaximized) { setIsMaximized(false); return; }
       requestClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmAction, isMaximized, requestClose, requestConfirmClose]);
+  }, [closeSchedule, confirmAction, isMaximized, requestClose, requestConfirmClose, scheduleOpen]);
 
   const chooseFiles = () => fileInputRef.current?.click();
 
@@ -649,20 +632,18 @@ export function ComposeModal({ accounts, draft, onClose, onSent, onDraftSaved, o
               ) : null}
               <div className="compose-send-split">
                 <button className="primary-button compose-send-main" type="submit" disabled={busy || uploading || discarding || hasPendingUploads || !accountId}>{busy ? <LoaderCircle className="spin" size={17} /> : scheduled ? <CalendarClock size={17} /> : <Send size={17} />}{busy ? t("compose.sending") : scheduled ? t("compose.scheduleSend") : t("compose.send")}</button>
-                <button className="primary-button compose-schedule-toggle" type="button" aria-label={t("compose.schedule")} disabled={busy || uploading || discarding || !accountId} onClick={() => setScheduleOpen((open) => !open)}><CalendarClock size={15} /></button>
+                <button ref={scheduleTriggerRef} className="primary-button compose-schedule-toggle" type="button" aria-label={t("compose.schedule")} aria-expanded={scheduleOpen} aria-haspopup="dialog" disabled={busy || uploading || discarding || !accountId} onClick={() => setScheduleOpen((open) => !open)}><CalendarClock size={15} /></button>
                 {scheduleOpen && (
-                  <div className="compose-schedule-popover" role="dialog" aria-label={t("compose.schedule")}>
-                    <div className="compose-schedule-field">
-                      <CalendarClock size={15} className="compose-schedule-icon" />
-                      <DatePicker mode="datetime" value={sendAtLocal} onChange={(val) => { setSendAtLocal(val); setScheduleOpen(false); }} disabled={busy || discarding} aria-label={t("compose.schedule")} panelHost={composeDialogRef} />
-                      {sendAtLocal ? <button className="compose-schedule-clear" type="button" onClick={() => setSendAtLocal("")} disabled={busy || discarding} aria-label={t("compose.schedule.clear")}><X size={15} /></button> : null}
-                    </div>
-                    <div className="compose-schedule-quick" role="group" aria-label={t("compose.schedule.quickLabel")}>
-                      {scheduleOptions.map((option) => (
-                        <button key={option.key} type="button" className={`schedule-chip${sendAtLocal === datetimeLocalFromDate(option.compute()) ? " active" : ""}`} onClick={() => { setSendAtLocal(datetimeLocalFromDate(option.compute())); setScheduleOpen(false); }} disabled={busy || discarding}>{option.label}</button>
-                      ))}
-                    </div>
-                  </div>
+                  <ComposeSchedulePopover
+                    value={sendAtLocal}
+                    disabled={busy || discarding}
+                    panelHost={composeDialogRef}
+                    onSelect={(value) => {
+                      setSendAtLocal(value);
+                      closeSchedule();
+                    }}
+                    onClear={() => setSendAtLocal("")}
+                  />
                 )}
               </div>
             </div>

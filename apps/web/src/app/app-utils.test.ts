@@ -36,6 +36,12 @@ describe("buildMessageQuery", () => {
     expect(Object.fromEntries(query)).toEqual({ pageSize: "100", q: "invoice", scope: "all", attachmentsOnly: "1", attachmentKind: "pdf" });
   });
 
+  it("sends oldest order only when chronological oldest-first is selected", () => {
+    const filters = { accountId: "all", folder: "", messageView: "inbox" as const, search: "" };
+    expect(new URLSearchParams(buildMessageQuery(filters)).has("order")).toBe(false);
+    expect(new URLSearchParams(buildMessageQuery(filters, "oldest")).get("order")).toBe("oldest");
+    expect(new URLSearchParams(buildMessageQuery({ ...filters, cursor: "page-two" }, "oldest")).get("cursor")).toBe("page-two");
+  });
   it("continues to send the Attachments view flag when the toolbar filter is off", () => {
     const query = new URLSearchParams(buildMessageQuery({
       accountId: "all", folder: "", messageView: "attachments", search: "", attachmentsOnly: false,

@@ -24,6 +24,9 @@ npm.cmd run smoke:installer
 
 按风险可运行单个 workspace，例如 `npm.cmd --workspace @nami/server run test`。Electron `better-sqlite3` ABI 与 Node ABI 不同；在 Electron smoke 前必须运行相应验证/重建步骤，不能将 ABI 故障误判为 Agent 逻辑失败。
 
+- `npm.cmd run test:e2e` 检查 840×520 下的写信操作栏、定时发送弹层的逐级 Esc、搜索与日期筛选，以及设置搜索后的键盘焦点和标签页切换。
+- 构建后运行 `npm.cmd run test:e2e:real`，通过浏览器和独立的 SQLite 夹具验证「最早优先」跨页顺序，以及切换排序后仅正文命中的邮件仍可见。
+
 ## 测试矩阵
 
 | 层级 | 重点 |

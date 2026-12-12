@@ -506,6 +506,13 @@ describe("GET /api/messages cursor contract", () => {
 
   const query = (extra: string) => `/api/messages?accountId=account-1&pageSize=10${extra}`;
 
+  it("returns the same fallback date the cursor uses when the sent date is missing", async () => {
+    db.prepare("UPDATE messages SET sent_at = NULL WHERE id = ?").run("route-05");
+    const response = await app.inject({ method: "GET", url: query("&order=oldest") });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items[5]).toMatchObject({ id: "route-05", sentAt: "2026-01-01T00:05:00.000Z" });
+  });
+
   it("answers a page with a cursor that continues it, and null on the last one", async () => {
     const first = await app.inject({ method: "GET", url: query("") });
     expect(first.statusCode).toBe(200);

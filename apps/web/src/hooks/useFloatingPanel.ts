@@ -36,8 +36,8 @@ type FloatingPanelOptions = {
 /**
  * Places a popup panel that lives outside its trigger's DOM subtree.
  *
- * Panels are expected to be portaled to `document.body`: every dialog card
- * clips its overflow, and two of them are scroll containers, so an in-dialog
+ * Panels are portaled outside clipping containers, usually to `document.body`.
+ * Dialog cards clip their overflow, and two of them are scroll containers, so an in-dialog
  * `position: absolute` panel is both cut off and pushed along with the content.
  * Floating-UI owns placement once the panel is out there: `flip` picks the side
  * with room, `shift` keeps it inside the viewport, `autoUpdate` repositions it
@@ -47,8 +47,8 @@ type FloatingPanelOptions = {
  *
  *   max-height: min(280px, 44dvh, var(--floating-panel-max-height, 100dvh));
  *
- * `fixed` is the correct strategy for a body portal: the panel has no
- * transformed ancestor, so its containing block is the viewport.
+ * `fixed` uses the viewport as the containing block. Keep the portal's host
+ * clear of transforms and other properties that establish a fixed containing block.
  *
  * `panelHost` only matters for panels that take focus (the date picker's grid
  * buttons do; a select's options stay at tabIndex -1). Portaling puts them

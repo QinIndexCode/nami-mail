@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { bootDemoShell } from "./helpers";
+import { bootDemo, bootDemoShell } from "./helpers";
 
 /**
  * Geometry baseline for the reading pane and the shell.
@@ -122,5 +122,32 @@ test.describe("geometry across themes", () => {
     const color = await page.locator(".mail-text, .mail-html").first().evaluate((el) => getComputedStyle(el).color);
     const [r, g, b] = (color.match(/\d+/g) ?? ["0", "0", "0"]).map(Number);
     expect((r ?? 0) + (g ?? 0) + (b ?? 0), `dark prose colour should be light, got ${color}`).toBeGreaterThan(380);
+  });
+});
+
+test.describe("compose action bar at compact height", () => {
+  test.use({ viewport: { width: 840, height: 520 } });
+
+  test("keeps Send and Save draft visible in the default and maximized composer", async ({ page }) => {
+    await bootDemo(page, "/?demo=1&desktop=1&platform=win32");
+    await page.locator(".compose-button").click();
+    const dialog = page.getByRole("dialog", { name: "新邮件" });
+    await expect(dialog).toBeVisible();
+
+    const assertActionsVisible = async () => {
+      for (const name of ["发送", "保存草稿"]) {
+        const action = dialog.getByRole("button", { name, exact: true });
+        await expect.poll(() => action.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return rect.top >= 0 && rect.bottom <= window.innerHeight && element.contains(hit);
+        }), { message: `${name} can receive pointer input without scrolling` }).toBe(true);
+      }
+    };
+
+    await assertActionsVisible();
+    await dialog.getByRole("button", { name: "展开为整页" }).click();
+    await expect(dialog).toHaveClass(/is-maximized/);
+    await assertActionsVisible();
   });
 });

@@ -243,7 +243,8 @@ describe("styles.css size ratchet", () => {
   // 2026-12-08 外部客户端授权卡复用设置行与问号提示，补入原生模态框、字段值和邮箱列表的样式。
   // 相对已提交的样式净增 62 行，实测 18_920，保留 12 行缓冲。
   // Translation and connection panels reuse shared spacing and controls. The measured total is 18_915.
-  const FROZEN_AGGREGATED_MAX_LINES = 18_926;
+  // 2026-12-12 保留写信操作栏，按邮件列宽调整搜索行和按钮，并限制筛选浮层高度。实测 18_940 行，保留 10 行缓冲。
+  const FROZEN_AGGREGATED_MAX_LINES = 18_950;
   const STALENESS_WINDOW = 900;
 
   it("maintains a clean, modular root entry stylesheet", () => {
