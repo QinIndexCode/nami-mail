@@ -168,7 +168,12 @@ export function sortMessages(
 ): Message[] {
   if (order === "sender") return [...messages].sort(compareSender);
   if (order === "newest" || order === "oldest") {
-    return [...messages].sort((left, right) => (order === "newest" ? timeDesc(left, right) : -timeDesc(left, right)));
+    return [...messages].sort((left, right) => {
+      // The list cursor uses IDs to break timestamp ties in the same direction.
+      const byId = left.id > right.id ? -1 : left.id < right.id ? 1 : 0;
+      const newestFirst = timeDesc(left, right) || byId;
+      return order === "newest" ? newestFirst : -newestFirst;
+    });
   }
   // Importance: build the sender-frequency table once, then rank in one pass.
   const counts = senderFrequencyCounts(messages);

@@ -131,6 +131,12 @@ describe("sortMessages", () => {
     expect(sortMessages(base.messages, "oldest", base).map((item) => item.id)).toEqual(["old", "mid", "fresh"]);
   });
 
+  it("uses the cursor's ID ordering for matching timestamps", () => {
+    const base = ctx([message({ id: "b" }), message({ id: "a" }), message({ id: "c" })]);
+    expect(sortMessages(base.messages, "oldest", base).map(({ id }) => id)).toEqual(["a", "b", "c"]);
+    expect(sortMessages(base.messages, "newest", base).map(({ id }) => id)).toEqual(["c", "b", "a"]);
+  });
+
   it("groups by sender initial A-Z with newest first inside each bucket", () => {
     const zed = message({ id: "zed", from: { name: "Zoe", address: "zoe@example.com" }, sentAt: "2026-07-24T00:00:00.000Z" });
     const zedOlder = message({ id: "zed-older", from: { name: "Zoe", address: "zoe@example.com" }, sentAt: "2026-07-18T00:00:00.000Z" });

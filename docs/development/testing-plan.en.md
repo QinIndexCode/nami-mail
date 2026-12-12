@@ -24,6 +24,9 @@ npm.cmd run smoke:installer
 
 Run a single workspace as risk requires, for example `npm.cmd --workspace @nami/server run test`. Electron `better-sqlite3` ABI differs from Node ABI; run the matching verification/rebuild before Electron smoke and do not label an ABI failure as Agent logic failure.
 
+- `npm.cmd run test:e2e` checks the compose action bar at 840×520, Escape handling for nested scheduled-send panels, search and date filters, and keyboard focus and tab switching after a settings search.
+- After building, run `npm.cmd run test:e2e:real` to verify oldest-first pagination through the browser with an isolated SQLite fixture and confirm that body-only search matches stay visible when the sort order changes.
+
 ## Test matrix
 
 | Layer | Focus |

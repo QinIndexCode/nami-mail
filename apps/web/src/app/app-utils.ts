@@ -105,9 +105,10 @@ export function buildMessageListFilter({
 }
 
 /** `cursor` echoes the preceding page's `nextCursor` verbatim. */
-export function buildMessageQuery({ cursor, ...filters }: MessageListQuery & { cursor?: string }): string {
+export function buildMessageQuery({ cursor, ...filters }: MessageListQuery & { cursor?: string }, order: "newest" | "oldest" = "newest"): string {
   const query = new URLSearchParams({ pageSize: "100" });
   if (cursor) query.set("cursor", cursor);
+  if (order === "oldest") query.set("order", order);
   for (const [key, value] of Object.entries(buildMessageListFilter(filters))) {
     if (value) query.set(key, value === true ? "1" : value);
   }

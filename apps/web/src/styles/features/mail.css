@@ -193,6 +193,7 @@ background:color-mix(in srgb, var(--panel-solid) var(--bg-panel-opacity), transp
 flex-direction:column;
 flex:1;
 min-width:0;
+container:mail-list/inline-size;
 display:flex
 }
 .mail-shell.has-open-message .message-column
@@ -212,6 +213,12 @@ display:flex
 flex:1;
 min-width:0
 }
+.column-header h1,.column-header .eyebrow
+{
+text-overflow:ellipsis;
+white-space:nowrap;
+overflow:hidden
+}
 .column-header .search-wrap
 {
 background:0 0;
@@ -230,6 +237,18 @@ border-color:var(--line-strong);
 background:var(--panel-muted);
 width:252px;
 padding:4px 8px 4px 4px
+}
+@container mail-list (width <= 760px)
+{
+.column-header:has(.search-wrap.expanded)
+{
+flex-wrap:wrap;
+height:auto;
+padding-block:8px;
+row-gap:6px
+}
+.column-header .search-wrap { transition-property:border-color,background }
+.column-header .search-wrap.expanded { order:1; width:100% }
 }
 .column-header .search-wrap .search-toggle
 {
@@ -334,6 +353,12 @@ border-radius:var(--radius-compact);corner-shape:var(--corner-shape);
 place-items:center;
 display:grid;
 overflow:hidden
+}
+@container mail-list (width <= 620px)
+{
+.agent-launch-button { width:34px; padding:4px }
+.agent-launch-button>span:last-child { display:none }
+.agent-launch-mark { width:24px; height:24px }
 }
 .agent-launch-button:hover
 {
@@ -468,8 +493,7 @@ color:var(--text)
 }
 .list-filter-wrap
 {
-flex:none;
-position:relative
+flex:none
 }
 .list-filter-toggle
 {
@@ -505,16 +529,16 @@ outline:none
 }
 .list-filter-panel
 {
-z-index:20;
+z-index:18;
 border:1px solid var(--line-strong);
 background:var(--panel-solid);
 border-radius:var(--radius-md);corner-shape:var(--corner-shape);
-width:210px;
+width:min(320px,calc(100vw - 24px));
+max-height:var(--floating-panel-max-height,100dvh);
+overflow-y:auto;
 padding:5px;
 animation:.14s both fade-in;
-position:absolute;
-top:calc(100% + 6px);
-right:0;
+position:fixed;
 box-shadow:var(--shadow-raised)
 }
 .list-filter-group
@@ -588,13 +612,6 @@ animation:.14s both fade-in
 background:var(--line);
 height:1px;
 margin:2px 6px
-}
-/* The extended filter groups (attachment kind segments, date range) need
-more room than the compact sort column; the pickers also keep their popovers
-inside the viewport width. */
-.list-filter-panel.wide
-{
-width:min(320px,calc(100vw - 24px))
 }
 .kind-chip-row
 {

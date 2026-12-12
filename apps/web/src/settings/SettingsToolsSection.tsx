@@ -31,6 +31,7 @@ import { ModelFeedbackLine } from "./SettingsModelDialog";
 import SettingsModelMcpDialog from "./SettingsModelMcpDialog";
 import { SettingsFieldHelp } from "./SettingsUIComponents";
 import { mcpDotClass, mcpSummary } from "./settings-models";
+import { handleSettingsTabKeyDown } from "./settings-utils";
 import { useMcpServers } from "./useSettingsModels";
 
 type ToolsTab = "builtin" | "mcp";
@@ -138,12 +139,13 @@ export default function SettingsToolsSection({
       </div>
 
       {/* Tabs */}
-      <div className="connections-tabs" role="tablist" aria-label={t("settings.tools.title")}>
+      <div className="connections-tabs" role="tablist" aria-label={t("settings.tools.title")} onKeyDown={handleSettingsTabKeyDown}>
         <button
           type="button"
           role="tab"
           id="tab-tools-builtin"
           aria-selected={activeTab === "builtin"}
+          tabIndex={activeTab === "builtin" ? 0 : -1}
           aria-controls="panel-tools-builtin"
           className={`connections-tab-btn${activeTab === "builtin" ? " active" : ""}`}
           onClick={() => setActiveTab("builtin")}
@@ -157,6 +159,7 @@ export default function SettingsToolsSection({
           role="tab"
           id="tab-tools-mcp"
           aria-selected={activeTab === "mcp"}
+          tabIndex={activeTab === "mcp" ? 0 : -1}
           aria-controls="panel-tools-mcp"
           className={`connections-tab-btn${activeTab === "mcp" ? " active" : ""}`}
           onClick={() => setActiveTab("mcp")}

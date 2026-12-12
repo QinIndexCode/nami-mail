@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react";
 import type { Translate } from "../i18n";
 import { mailErrorMessage } from "../errorPresentation";
 import type { AgentAccessLevel, AppSettingsPatch, AppTheme, BackgroundPreset, CloseBehavior, ListDensity, NotificationSound } from "../types";
@@ -54,6 +55,25 @@ export function expandedThemedSelectOwnsEscape(
   const selectControl = eventTarget?.closest(".select-control")
     ?? activeElement?.closest(".select-control");
   return Boolean(selectControl?.querySelector('[role="combobox"][aria-expanded="true"]'));
+}
+
+export function handleSettingsTabKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+  const { key, altKey, ctrlKey, metaKey } = event;
+  if (altKey || ctrlKey || metaKey || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+  const current = tabs.findIndex((tab) => tab === event.target);
+  if (current === -1) return;
+
+  const direction = key === "ArrowLeft" ? -1 : 1;
+  let index = (current + direction + tabs.length) % tabs.length;
+  if (key === "Home") index = 0;
+  if (key === "End") index = tabs.length - 1;
+  const next = tabs[index];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+  next.click();
 }
 
 export type BackgroundPresetOption = {

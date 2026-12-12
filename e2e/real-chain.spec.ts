@@ -119,6 +119,45 @@ async function trackingPixelMessage(): Promise<string> {
 }
 
 test.describe("real chain (no demo fixtures)", () => {
+  test("oldest-first pagination starts globally at the oldest row and continues without gaps", async ({ page }) => {
+    const expected = (await readFolderPages()).flat().reverse().map(({ id }) => id);
+    expect(expected.length).toBeGreaterThan(100);
+    await bootRealApp(page);
+
+    const list = page.locator(".message-list");
+    const row = (index: number) => list.locator(`[data-index="${index}"][data-message-id]`);
+    await expect(row(0)).toHaveAttribute("data-message-id", expected.at(-1)!);
+    const filter = page.getByRole("button", { name: "排序与筛选" });
+    await filter.click();
+    const firstResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/messages" && url.searchParams.get("order") === "oldest" && !url.searchParams.has("cursor");
+    });
+    await page.getByRole("menuitemradio", { name: "最早优先" }).click();
+    await page.keyboard.press("Escape");
+    const firstPage: MessagePage = await (await firstResponse).json();
+    expect(firstPage.items.map(({ id }) => id)).toEqual(expected.slice(0, 100));
+    expect(firstPage.nextCursor).toEqual(expect.any(String));
+    await expect(row(0)).toHaveAttribute("data-message-id", expected[0]);
+    await expect(list).not.toHaveAttribute("aria-busy", "true");
+
+    const nextResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/messages" && url.searchParams.get("cursor") === firstPage.nextCursor;
+    });
+    await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    const response = await nextResponse;
+    expect(new URL(response.url()).searchParams.get("order")).toBe("oldest");
+    const nextPage: MessagePage = await response.json();
+    expect(nextPage.items.map(({ id }) => id)).toEqual(expected.slice(100, 200));
+    await expect(row(99)).toHaveAttribute("data-message-id", expected[99]);
+    await expect(row(100)).toHaveAttribute("data-message-id", expected[100]);
+
+    await filter.click();
+    await page.getByRole("menuitemradio", { name: "最新优先" }).click();
+    await page.keyboard.press("Escape");
+    await expect(row(0)).toHaveAttribute("data-message-id", expected.at(-1)!);
+  });
   test("renders the seeded account and server-backed message list", async ({ page }) => {
     const stats = await api<Stats>("/api/stats");
     const accounts = await api<Account[]>("/api/accounts");
@@ -252,6 +291,17 @@ test.describe("real chain (no demo fixtures)", () => {
     await expect(page.locator(".message-count")).toHaveText("1");
     await expect(page.locator(".message-list").getByText("附件筛选样本 #1", { exact: true })).toBeVisible();
     await expect(page.locator(".message-list").getByText("仅含正文内嵌图片的邮件", { exact: true })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "排序与筛选" }).click();
+    const oldestResponse = page.waitForResponse((response) => {
+      const params = new URL(response.url()).searchParams;
+      return params.get("q") === searchTerm && params.get("order") === "oldest";
+    });
+    await page.getByRole("menuitemradio", { name: "最早优先" }).click();
+    await page.keyboard.press("Escape");
+    await oldestResponse;
+    await expect(page.locator(".message-list")).not.toHaveAttribute("aria-busy", "true");
+    await expect(page.locator(".message-list").getByText("附件筛选样本 #1", { exact: true })).toBeVisible();
   });
 
   test("shows verification context and opens an original outside the list filter", async ({ page }) => {

@@ -40,7 +40,7 @@ export const monolithRatchets = [
   ["apps/web/src/agent/useAgentSession.ts", 1037],
   ["apps/web/src/CalendarDialog.tsx", 971],
   ["apps/web/src/api.ts", 843],
-  ["apps/web/src/ComposeModal.tsx", 686],
+  ["apps/web/src/ComposeModal.tsx", 667],
   ["apps/desktop/src/desktop-smoke.mts", 1325],
   ["apps/desktop/src/agent/cli.mts", 901],
   ["apps/desktop/src/agent/desktop-broker.mts", 899],

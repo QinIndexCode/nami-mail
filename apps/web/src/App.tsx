@@ -8,7 +8,6 @@ import {
   ArrowDown,
   AtSign,
   Calendar,
-  Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -20,7 +19,6 @@ import {
   Layers3,
   LayoutTemplate,
   ListChecks,
-  ListFilter,
   LoaderCircle,
   Mail,
   Menu,
@@ -43,8 +41,7 @@ import { CustomAvatar, SenderAvatar, accountTone } from "./SenderAvatar";
 import { WindowBar } from "./WindowBar";
 import { api, ApiError, type MoveTarget } from "./api";
 import { calendarCache, contactsCache, templatesCache } from "./dialogPrefetch";
-import DatePicker from "./DatePicker";
-import { attachmentKinds, type AttachmentKind } from "./attachmentPresentation";
+import type { AttachmentKind } from "./attachmentPresentation";
 import { FolderNavigationIcon, IconButton, SidebarCount } from "./mailUi";
 import { useCalendarReminders } from "./calendar/useCalendarReminders";
 import { useToastQueue } from "./notifications/useToastQueue";
@@ -100,6 +97,7 @@ import type { ReaderAiLaunchIntent } from "./readerAiActions";
 import { AppDialogs } from "./AppDialogs";
 import { CloudSyncRailItem } from "./CloudSyncRailItem";
 import { SelectionToolbar } from "./SelectionToolbar";
+import MailListFilter from "./MailListFilter";
 import { MailReader } from "./MailReader";
 import MessageList from "./MessageList";
 import {
@@ -302,6 +300,7 @@ export default function App() {
   /** Search reach: within the current view, or every account and mailbox. */
   const [searchScope, setSearchScope] = useState<"view" | "all">("view");
   const [sortOrder, setSortOrder] = useState<MessageListSortOrder>("newest");
+  const serverSortOrder = sortOrder === "oldest" ? "oldest" : "newest";
   const [filterAttachments, setFilterAttachments] = useState(false);
   /** Whether the compact sort/filter panel (list toolbar) is open. */
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -386,14 +385,15 @@ export default function App() {
     splashDismissedRef,
   } = useSplashDismiss();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const appFrameRef = useRef<HTMLDivElement>(null);
+  const searchToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const agentLaunchButtonRef = useRef<HTMLButtonElement>(null);
   const readerTitleRef = useRef<HTMLHeadingElement>(null);
   const readerMoreRef = useRef<HTMLDivElement>(null);
-  /** Anchors the compact sort/filter panel and closes it on outside clicks. */
-  const listToolbarRef = useRef<HTMLDivElement>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement>(null);
   /** Anchors the collapsible header search box so an outside click closes it. */
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const messageButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -604,16 +604,17 @@ export default function App() {
     before: dateBounds.before,
   }), [attachmentKindFilter, dateBounds, debouncedQuery, filterAttachments, searchScope, selectedAccount, selectedFolder, view]);
   const listScopeKey = mailListScopeKey(serverQuery);
+  const pagingScopeKey = JSON.stringify([listScopeKey, serverSortOrder]);
   const loadedListScopeRef = useRef("");
   const fullLoadResetRef = useRef<(scopeChanged: boolean) => void>(() => {});
   const activeListLoadRef = useRef<Promise<void> | null>(null);
 
   const loadSnapshot = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     const requestId = ++loadRequestRef.current;
-    const scopeChanged = loadedListScopeRef.current !== listScopeKey;
+    const scopeChanged = loadedListScopeRef.current !== pagingScopeKey;
     if (scopeChanged) fullLoadResetRef.current(true);
     const commitScope = () => {
-      loadedListScopeRef.current = listScopeKey;
+      loadedListScopeRef.current = pagingScopeKey;
       if (!silent && !scopeChanged) fullLoadResetRef.current(false);
     };
     try {
@@ -647,7 +648,7 @@ export default function App() {
         applyDemoSubmissions(sortSubmissions(demo.createDemoSubmissions(locale)), true);
         commitScope();
       } else {
-        const messageQuery = buildMessageQuery(serverQuery);
+        const messageQuery = buildMessageQuery(serverQuery, serverSortOrder);
         const [nextAccounts, nextProviders, firstPage, nextStats] = await Promise.all([
           api.accounts(),
           api.providers(),
@@ -701,7 +702,7 @@ export default function App() {
         reportSubmissionsLoadFailure(mailErrorToastMessage(error, t("sending.error.load"), t));
       }
     }
-  }, [applyDemoSubmissions, listScopeKey, locale, refreshSubmissions, reportSubmissionsLoadFailure, serverQuery, store, t]);
+  }, [applyDemoSubmissions, locale, pagingScopeKey, refreshSubmissions, reportSubmissionsLoadFailure, serverQuery, serverSortOrder, store, t]);
 
   const load = useCallback(async (options?: Parameters<typeof loadSnapshot>[0]): Promise<void> => {
     // Navigation owns the next full snapshot. Follow-up work waits and reads the
@@ -797,7 +798,7 @@ export default function App() {
       return silentRefreshRef.current();
     }
     // Recover a failed navigation by replacing its snapshot before merging.
-    if (loadedListScopeRef.current !== listScopeKey) return loadRef.current();
+    if (loadedListScopeRef.current !== pagingScopeKey) return loadRef.current();
     // Interval telemetry: refreshes fire from SSE events, the desktop new-mail
     // bridge and the poll fallback — a gap far below/above the norm (a burst
     // or a stalled feed) is exactly the race territory around batch jobs.
@@ -805,7 +806,7 @@ export default function App() {
     captureScrollAnchor();
     const requestId = ++loadRequestRef.current;
     try {
-      const messageQuery = buildMessageQuery(serverQuery);
+      const messageQuery = buildMessageQuery(serverQuery, serverSortOrder);
       const [nextAccounts, nextProviders, firstPage, nextStats] = await Promise.all([
         api.accounts(),
         api.providers(),
@@ -837,7 +838,7 @@ export default function App() {
     } catch {
       // Silent refresh must never disturb the current list; the next tick retries.
     }
-  }, [captureScrollAnchor, listScopeKey, refreshSubmissions, serverQuery, store, view]);
+  }, [captureScrollAnchor, pagingScopeKey, refreshSubmissions, serverQuery, serverSortOrder, store, view]);
   // The store's reconcile entry point: a manual request is a full load (it
   // resets paging and the view), every background trigger is the silent merge.
   reconcileRunnerRef.current = (reason) => reason === "manual" ? load() : silentRefresh();
@@ -1092,7 +1093,7 @@ export default function App() {
     };
   }, []);
 
-  const listScopeLoaded = loadedListScopeRef.current === listScopeKey;
+  const listScopeLoaded = loadedListScopeRef.current === pagingScopeKey;
   const serverSearchMatches = listScopeLoaded && deferredQuery.trim() === serverQuery.search.trim()
     && mailState.serverSearchMatches?.scopeKey === listScopeKey ? mailState.serverSearchMatches.ids : undefined;
   const filteredMessages = useMemo(() => {
@@ -1173,15 +1174,13 @@ export default function App() {
       ? t("mail.count.unreadWithRetained", { count: currentMessageTotal, retained: recentlyReadVisibleCount })
       : t("mail.count.unread", { count: currentMessageTotal })
     : t("mail.count.total", { count: currentMessageTotal });
-  const listToolbarStatus = !listScopeLoaded ? (fatalError ? "" : t("mail.loading")) : query
-    ? searchScope === "all"
-      ? t("mail.search.resultsAll", { query })
-      : t("mail.search.results", { query })
-    : recentlyReadVisibleCount
-      ? t("mail.unread.retained", { count: recentlyReadVisibleCount })
-      : currentMessageTotal > loadedServerMessageCount
-        ? t("mail.loaded", { loaded: loadedServerMessageCount, total: currentMessageTotal })
-        : t("mail.recentlySynced");
+  const searchTerm = query.trim();
+  const searchTitle = searchOpen ? t("mail.search.resultsTitle") : t("mail.search.results", { query: searchTerm });
+  const listToolbarStatus = !listScopeLoaded ? (fatalError ? "" : t("mail.loading"))
+    : searchTerm ? ""
+    : recentlyReadVisibleCount ? t("mail.unread.retained", { count: recentlyReadVisibleCount })
+    : currentMessageTotal > loadedServerMessageCount ? t("mail.loaded", { loaded: loadedServerMessageCount, total: currentMessageTotal })
+    : t("mail.recentlySynced");
 
   const selectionEnabled = !loading && !fatalError && listScopeLoaded
     && query.trim() === debouncedQuery.trim() && deferredQuery.trim() === debouncedQuery.trim();
@@ -1245,7 +1244,7 @@ export default function App() {
     loadingMoreRef.current = true;
     const requestId = loadRequestRef.current;
     try {
-      const nextQuery = buildMessageQuery({ ...serverQuery, cursor: messageNextCursor ?? undefined });
+      const nextQuery = buildMessageQuery({ ...serverQuery, cursor: messageNextCursor ?? undefined }, serverSortOrder);
       const nextPage = await api.messages(nextQuery);
       if (requestId !== loadRequestRef.current) return;
       // Paging is another place a server snapshot meets the local list, so the
@@ -1664,46 +1663,29 @@ const emptyMessageList = useMemo(() => (query.trim()
     };
   }, [readerMoreOpen, beginReaderMoreClose]);
 
-  // The compact sort/filter panel behaves like the other popovers: close on
-  // outside click and Escape.
   useEffect(() => {
-    if (!filterPanelOpen) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (listToolbarRef.current?.contains(event.target as Node)) return;
-      setFilterPanelOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFilterPanelOpen(false);
-    };
-    window.addEventListener("pointerdown", closeOnOutsidePointer);
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("pointerdown", closeOnOutsidePointer);
-      window.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [filterPanelOpen]);
+    if (state.anyModalOrSidebar || updatePromptOpen) setFilterPanelOpen(false);
+  }, [state.anyModalOrSidebar, updatePromptOpen]);
 
   // Auto-focus the search input once the box expands.
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
   }, [searchOpen]);
 
-  // Collapse the header search box on outside click or Escape.
+  const focusSearch = useCallback(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+    else setSearchOpen(true);
+  }, [searchOpen]);
+
+  // Collapse the header search box on outside click.
   useEffect(() => {
     if (!searchOpen) return;
     const closeOnOutsidePointer = (event: PointerEvent) => {
       if (searchWrapRef.current?.contains(event.target as Node)) return;
       setSearchOpen(false);
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSearchOpen(false);
-    };
     window.addEventListener("pointerdown", closeOnOutsidePointer);
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("pointerdown", closeOnOutsidePointer);
-      window.removeEventListener("keydown", closeOnEscape);
-    };
+    return () => window.removeEventListener("pointerdown", closeOnOutsidePointer);
   }, [searchOpen]);
 
   // R10: reply/reply-all/forward quote the FULL message, not the list row's
@@ -1886,8 +1868,8 @@ const emptyMessageList = useMemo(() => (query.trim()
   const clearSearch = useCallback(() => {
     setQuery("");
     setDebouncedQuery("");
-    searchInputRef.current?.focus();
-  }, []);
+    focusSearch();
+  }, [focusSearch]);
 
   // Perf telemetry: the list is the largest commit surface in the app; a slow
   // commit here (bulk flag flips, a big silent refresh) is the jank the user
@@ -2261,6 +2243,20 @@ const emptyMessageList = useMemo(() => (query.trim()
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !state.anyModalOrSidebar && !updatePromptOpen) {
+        if (filterPanelOpen) {
+          event.preventDefault();
+          setFilterPanelOpen(false);
+          filterTriggerRef.current?.focus();
+          return;
+        }
+        if (searchOpen) {
+          event.preventDefault();
+          setSearchOpen(false);
+          searchToggleRef.current?.focus();
+          return;
+        }
+      }
       const decision = dialogKeydownDecision(event, {
         updatePromptOpen,
         settingsOpen: state.settingsOpen,
@@ -2300,7 +2296,7 @@ const emptyMessageList = useMemo(() => (query.trim()
         // fallback (e.g. while the lazy drawer chunk is still loading).
         case "close_attachment_preview": actions.closeAttachmentPreview(); return;
         case "close_reader": closeReader(true); return;
-        case "focus_search": searchInputRef.current?.focus(); return;
+        case "focus_search": focusSearch(); return;
         case "compose": actions.openCompose(); return;
         case "add_account": actions.openAddAccount(); return;
         case "reply": openReply(); return;
@@ -2315,7 +2311,7 @@ const emptyMessageList = useMemo(() => (query.trim()
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [accounts.length, actions, state.addOpen, state.calendarOpen, closeReader, state.composeOpen, filteredMessages, state.mobileSidebar, openForward, openMessage, openReply, openReplyAll, selectMessageRange, selected, selectedId, state.contactsOpen, state.templatesOpen, state.accountsOpen, state.sendingStatusOpen, state.translationTermsOpen, state.attachmentPreview, state.settingsOpen, state.agentOpen, state.batchDeleteOpen, updatePromptOpen]);
+  }, [accounts.length, actions, state.addOpen, state.calendarOpen, closeReader, state.composeOpen, filteredMessages, filterPanelOpen, focusSearch, state.mobileSidebar, openForward, openMessage, openReply, openReplyAll, searchOpen, selectMessageRange, selected, selectedId, state.contactsOpen, state.templatesOpen, state.accountsOpen, state.anyModalOrSidebar, state.sendingStatusOpen, state.translationTermsOpen, state.attachmentPreview, state.settingsOpen, state.agentOpen, state.batchDeleteOpen, updatePromptOpen]);
 
   const sync = async () => {
     if (!accounts.length || syncing) return;
@@ -2412,7 +2408,7 @@ const emptyMessageList = useMemo(() => (query.trim()
           aria-hidden="true"
         />
       )}
-      <div className={`app-frame${isDesktop ? " desktop-app" : ""}`} data-platform={desktopPlatform}>
+      <div ref={appFrameRef} className={`app-frame${isDesktop ? " desktop-app" : ""}`} data-platform={desktopPlatform}>
       <WindowBar t={t} theme={theme} onToggleTheme={toggleTheme} platform={desktopPlatform} isDesktop={isDesktop} />
 
       <main className={`mail-shell${selected ? " has-open-message" : ""}${agentOpen ? " has-agent-open" : ""}`} data-agent-phase={agentPhase}>
@@ -2598,48 +2594,20 @@ const emptyMessageList = useMemo(() => (query.trim()
         <section className="message-column">
           <header className="column-header">
             <IconButton label={t("navigation.openMenu")} className="mobile-only" buttonRef={mobileMenuButtonRef} onClick={() => actions.openMobileSidebar()}><Menu size={19} /></IconButton>
-            <div><span className="eyebrow">{selectedAccount === "all" ? t("mail.unifiedMailbox") : selectedAccountRecord ? localizedProviderName(selectedAccountRecord).toUpperCase() : ""}</span><h1>{query.trim() ? t("mail.search.resultsTitle", { query: query.trim() }) : view === "unread" ? t("mail.unread") : view === "starred" ? t("mail.starred") : view === "archived" ? t("mail.action.archive") : view === "snoozed" ? t("mail.snoozed") : view === "attachments" ? t("mail.attachments") : selectedFolderName || t("mail.inbox")}</h1></div>
-            <div className={`search-wrap${searchOpen ? " expanded" : ""}`} ref={searchWrapRef}><IconButton label={searchOpen ? t("mail.search.collapse") : t("mail.search")} className="search-toggle" tourAction="mail-search-toggle" onClick={() => setSearchOpen((open) => !open)} expanded={searchOpen}><Search size={17} /></IconButton><label className="visually-hidden" htmlFor="mail-search">{t("mail.search")}</label><input id="mail-search" data-tour-target="mail-search" ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("mail.searchPlaceholder")} />{query && <IconButton label={t("mail.clearSearch")} className="search-clear" onClick={() => { setQuery(""); setDebouncedQuery(""); searchInputRef.current?.focus(); }}><X size={15} /></IconButton>}</div>
-            <div className="list-filter-wrap" ref={listToolbarRef}>
-              <button type="button" className={`list-filter-toggle${filterPanelOpen ? " active" : ""}`} onClick={() => setFilterPanelOpen((open) => !open)} aria-expanded={filterPanelOpen} aria-haspopup="menu" aria-label={t("mail.listFilter.menuLabel")} data-tooltip={t("mail.listFilter.menuLabel")}><ListFilter size={16} /></button>
-              {filterPanelOpen && (
-                <div className="list-filter-panel wide" role="menu" aria-label={t("mail.listFilter.menuLabel")}>
-                  <div className="list-filter-group" role="group" aria-label={t("mail.sort.label")}>
-                    <span className="list-filter-heading">{t("mail.sort.label")}</span>
-                    <button type="button" role="menuitemradio" aria-checked={sortOrder === "newest"} className={`list-filter-option${sortOrder === "newest" ? " active" : ""}`} onClick={() => setSortOrder("newest")}><span>{t("mail.sort.newest")}</span>{sortOrder === "newest" && <Check size={13} className="list-filter-option-check" />}</button>
-                    <button type="button" role="menuitemradio" aria-checked={sortOrder === "oldest"} className={`list-filter-option${sortOrder === "oldest" ? " active" : ""}`} onClick={() => setSortOrder("oldest")}><span>{t("mail.sort.oldest")}</span>{sortOrder === "oldest" && <Check size={13} className="list-filter-option-check" />}</button>
-                    <button type="button" role="menuitemradio" aria-checked={sortOrder === "sender"} className={`list-filter-option${sortOrder === "sender" ? " active" : ""}`} onClick={() => setSortOrder("sender")}><span>{t("mail.sort.sender")}</span>{sortOrder === "sender" && <Check size={13} className="list-filter-option-check" />}</button>
-                    <button type="button" role="menuitemradio" aria-checked={sortOrder === "importance"} className={`list-filter-option${sortOrder === "importance" ? " active" : ""}`} onClick={() => setSortOrder("importance")}><span>{t("mail.sort.importance")}</span>{sortOrder === "importance" && <Check size={13} className="list-filter-option-check" />}</button>
-                    {sortOrder === "importance" && <span className="list-filter-option-hint">{t("mail.sort.importanceHint")}</span>}
-                  </div>
-                  <div className="list-filter-divider" role="separator" />
-                  <div className="list-filter-group" role="group" aria-label={t("mail.filter.label")}>
-                    <span className="list-filter-heading">{t("mail.filter.label")}</span>
-                    <button type="button" role="menuitemradio" aria-checked={!filterAttachments} className={`list-filter-option${!filterAttachments ? " active" : ""}`} onClick={() => setFilterAttachments(false)}><span>{t("mail.filter.all")}</span>{!filterAttachments && <Check size={13} className="list-filter-option-check" />}</button>
-                    <button type="button" role="menuitemradio" aria-checked={filterAttachments} className={`list-filter-option${filterAttachments ? " active" : ""}`} onClick={() => setFilterAttachments(true)}><span>{t("mail.filter.attachments")}</span>{filterAttachments && <Check size={13} className="list-filter-option-check" />}</button>
-                  </div>
-                  <div className="list-filter-divider" role="separator" />
-                  <div className="list-filter-group" role="group" aria-label={t("mail.filter.attachmentKind")}>
-                    <span className="list-filter-heading">{t("mail.filter.attachmentKind")}</span>
-                    <div className="kind-chip-row" role="radiogroup" aria-label={t("mail.filter.attachmentKind")}>
-                      <button type="button" role="radio" aria-checked={attachmentKindFilter === undefined} className={`kind-chip${attachmentKindFilter === undefined ? " active" : ""}`} onClick={() => setAttachmentKindFilter(undefined)}>{t("mail.filter.anyKind")}</button>
-                      {attachmentKinds.map((kind) => (
-                        <button key={kind} type="button" role="radio" aria-checked={attachmentKindFilter === kind} className={`kind-chip${attachmentKindFilter === kind ? " active" : ""}`} onClick={() => setAttachmentKindFilter(attachmentKindFilter === kind ? undefined : kind)}>{t(`attachment.${kind}`)}</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="list-filter-divider" role="separator" />
-                  <div className="list-filter-group" role="group" aria-label={t("mail.filter.dateRange")}>
-                    <span className="list-filter-heading">{t("mail.filter.dateRange")}</span>
-                    <div className="date-range-row">
-                      <DatePicker key={`filter-from-${filterPanelOpen}`} mode="date" value={dateFrom} onChange={setDateFrom} className="date-range-picker" placeholder={t("mail.filter.fromDate")} aria-label={t("mail.filter.fromDate")} maxDate={dateTo || undefined} />
-                      <DatePicker key={`filter-to-${filterPanelOpen}`} mode="date" value={dateTo} onChange={setDateTo} className="date-range-picker" placeholder={t("mail.filter.toDate")} aria-label={t("mail.filter.toDate")} minDate={dateFrom || undefined} />
-                      {(dateFrom || dateTo) && <IconButton label={t("mail.filter.clearDates")} className="date-range-clear" onClick={() => { setDateFrom(""); setDateTo(""); }}><X size={13} /></IconButton>}
-                    </div>
-                  </div>
-                </div>
-              )}
+            <div><span className="eyebrow">{selectedAccount === "all" ? t("mail.unifiedMailbox") : selectedAccountRecord ? localizedProviderName(selectedAccountRecord).toUpperCase() : ""}</span><h1>{searchTerm ? searchTitle : view === "unread" ? t("mail.unread") : view === "starred" ? t("mail.starred") : view === "archived" ? t("mail.action.archive") : view === "snoozed" ? t("mail.snoozed") : view === "attachments" ? t("mail.attachments") : selectedFolderName || t("mail.inbox")}</h1></div>
+            <div className={`search-wrap${searchOpen ? " expanded" : ""}`} ref={searchWrapRef}>
+              <IconButton label={searchOpen ? t("mail.search.collapse") : t("mail.search")} className="search-toggle" buttonRef={searchToggleRef} tourAction="mail-search-toggle" onClick={() => setSearchOpen((open) => !open)} expanded={searchOpen}><Search size={17} /></IconButton>
+              <label className="visually-hidden" htmlFor="mail-search">{t("mail.search")}</label>
+              <input id="mail-search" data-tour-target="mail-search" ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("mail.searchPlaceholder")} tabIndex={searchOpen ? 0 : -1} aria-hidden={!searchOpen} />
+              {query && <IconButton label={t("mail.clearSearch")} className="search-clear" onClick={clearSearch}><X size={15} /></IconButton>}
             </div>
+            <MailListFilter
+              open={filterPanelOpen} onOpenChange={setFilterPanelOpen} triggerRef={filterTriggerRef} overlayHostRef={appFrameRef}
+              sortOrder={sortOrder} onSortChange={setSortOrder}
+              attachmentsOnly={filterAttachments} onAttachmentsOnlyChange={setFilterAttachments}
+              attachmentKind={attachmentKindFilter} onAttachmentKindChange={setAttachmentKindFilter}
+              dateFrom={dateFrom} onDateFromChange={setDateFrom} dateTo={dateTo} onDateToChange={setDateTo}
+            />
             <div className="header-actions"><span className="message-count" aria-label={messageCountDescription} data-tooltip={messageCountDescription}>{listScopeLoaded ? currentMessageTotal : "—"}</span><IconButton label={selectionMode ? t("mail.selection.done") : t("mail.selection.select")} className={selectionMode ? "selection-toggle active" : "selection-toggle"} onClick={toggleSelectionMode} disabled={!accounts.length || !selectionEnabled}><SquareCheckBig size={17} /></IconButton><IconButton label={t("mail.compose")} className="mobile-only mobile-compose-action" onClick={() => accounts.length ? actions.openCompose() : actions.openAddAccount()}><PenLine size={17} /></IconButton>{isDesktop && <IconButton label={theme === "light" ? t("app.switchDark") : t("app.switchLight")} onClick={toggleTheme}>{theme === "light" ? <Moon size={17} /> : <Sun size={17} />}</IconButton>}<IconButton label={t("mail.sync.action")} onClick={() => void sync()} disabled={syncing || !accounts.length}><RefreshCw className={syncing ? "spin" : ""} size={17} /></IconButton>{!demoPresentation && <button ref={agentLaunchButtonRef} className="agent-launch-button" type="button" onClick={() => openAgentWorkspace()} aria-label={t("agent.open")} data-tooltip={t("agent.open")}><span className="agent-launch-mark" aria-hidden="true"><AgentMark size={19} /></span><span>{t("agent.launch")}</span></button>}</div>
           </header>
 
@@ -2672,7 +2640,7 @@ const emptyMessageList = useMemo(() => (query.trim()
 
           <div className={`list-toolbar-frame${selectionMode ? " selection-on" : ""}`}>
             <div className="list-toolbar list-status-bar">
-              <span className={recentlyReadVisibleCount ? "unread-retention-note" : ""} aria-live={recentlyReadVisibleCount ? "polite" : undefined}>{listToolbarStatus}</span>
+              {listToolbarStatus && <span className={recentlyReadVisibleCount ? "unread-retention-note" : ""} aria-live={recentlyReadVisibleCount ? "polite" : undefined}>{listToolbarStatus}</span>}
               {query.trim() && (
                 <span className="search-scope-switch" role="radiogroup" aria-label={t("mail.search.scopeLabel")}>
                   <button type="button" role="radio" aria-checked={searchScope === "view"} onClick={() => setSearchScope("view")}>{t("mail.search.scopeCurrent")}</button>

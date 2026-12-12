@@ -66,21 +66,21 @@ export function resolveMessageIds(db: DatabaseHandle, selection: MessageListSqlS
  * SQLite from the current row, so the index answers the ordering and the LIMIT
  * without a sorter and no write point has to keep it in step.
  *
- * `id DESC` is the tiebreak the generated column cannot provide. sort_key is
+ * `id` breaks ties in the same direction as `sort_key`. The sort key is
  * not unique — a sync that lands several messages in the same second writes
  * several rows with the same value — and an ORDER BY over a non-total order
  * cannot be continued by a cursor: two rows with one sort_key have no defined
  * "next". It costs nothing, because both list indexes carry `id` as a suffix.
  */
-const MESSAGE_LIST_ORDER = "ORDER BY m.sort_key DESC, m.id DESC";
+const MESSAGE_LIST_ORDER = { newest: "ORDER BY m.sort_key DESC, m.id DESC", oldest: "ORDER BY m.sort_key ASC, m.id ASC" } as const;
 /**
- * Row-wise "strictly after the cursor, newest first", in the same terms as the
+ * Row-wise "strictly after the cursor" in the same terms as either
  * ORDER BY. Written as an OR of two comparisons rather than
  * `(sort_key, id) < (?, ?)` because SQLite compares tuples element-wise only
  * via a row value, which cannot use an index range the way the expanded form
  * does. Both branches keep the account/mailbox prefix seekable.
  */
-const MESSAGE_CURSOR_PREDICATE = "(m.sort_key < ? OR (m.sort_key = ? AND m.id < ?))";
+const MESSAGE_CURSOR_PREDICATE = { newest: "(m.sort_key < ? OR (m.sort_key = ? AND m.id < ?))", oldest: "(m.sort_key > ? OR (m.sort_key = ? AND m.id > ?))" } as const;
 
 /**
  * One page of a list view plus the cursor that continues it.
@@ -95,10 +95,10 @@ export type MessageListPage = {
 };
 
 /**
- * One page of a list view, newest first, joined with the owning account.
+ * One page of a list view in the requested time direction, joined with the owning account.
  *
- * `cursor` is the position to resume from; omitting it starts at the head of
- * the list. It narrows the *same* selection the filters build, so the cursor
+ * `order` chooses the time direction. The `cursor` resumes within that order.
+ * Without a cursor, the query starts at the head of the same filtered list. The cursor
  * composes with every view: the account, folder, flag, kind, date and search
  * predicates stay in force and the keyset predicate is ANDed onto them, which
  * is why a cursor can never widen the set it was issued for.
@@ -106,12 +106,12 @@ export type MessageListPage = {
 export function listMessagePage(
   db: DatabaseHandle,
   selection: MessageListSqlSelection,
-  { limit, cursor }: { limit: number; cursor?: MessageListCursor },
+  { limit, cursor, order = "newest" }: { limit: number; cursor?: MessageListCursor; order?: "newest" | "oldest" },
 ): MessageListPage {
   const params = [...selection.params];
   let where = selection.where;
   if (cursor) {
-    where = where === "" ? `WHERE ${MESSAGE_CURSOR_PREDICATE}` : `${where} AND ${MESSAGE_CURSOR_PREDICATE}`;
+    where = where === "" ? `WHERE ${MESSAGE_CURSOR_PREDICATE[order]}` : `${where} AND ${MESSAGE_CURSOR_PREDICATE[order]}`;
     params.push(cursor.sortKey, cursor.sortKey, cursor.id);
   }
   // One row past the page is the has-more probe. It is never returned; it only
@@ -125,7 +125,7 @@ export function listMessagePage(
           ${selection.join}
           JOIN accounts a ON a.id = m.account_id
           ${where}
-          ${MESSAGE_LIST_ORDER}
+          ${MESSAGE_LIST_ORDER[order]}
           LIMIT ?
         `,
     )

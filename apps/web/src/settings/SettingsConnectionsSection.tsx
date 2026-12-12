@@ -33,7 +33,7 @@ import type { Translate } from "../i18n";
 import { SettingsFieldHelp } from "./SettingsUIComponents";
 import ThemedSelect from "../ThemedSelect";
 import CopyButton from "../CopyButton";
-import { agentAccessLevelOptions } from "./settings-utils";
+import { agentAccessLevelOptions, handleSettingsTabKeyDown } from "./settings-utils";
 
 type ConnectionsTab = "mcp" | "cli" | "pairings";
 
@@ -328,13 +328,14 @@ export default function SettingsConnectionsSection({
       )}
 
       {/* Primary Sub-Navigation */}
-      <div className="connections-tabs" role="tablist" aria-labelledby="connections-settings">
+      <div className="connections-tabs" role="tablist" aria-labelledby="connections-settings" onKeyDown={handleSettingsTabKeyDown}>
         <button
           type="button"
           role="tab"
           id="connections-mcp-tab"
           aria-controls="connections-mcp-panel"
           aria-selected={activeTab === "mcp"}
+          tabIndex={activeTab === "mcp" ? 0 : -1}
           className={`connections-tab-btn${activeTab === "mcp" ? " active" : ""}`}
           onClick={() => setActiveTab("mcp")}
         >
@@ -348,6 +349,7 @@ export default function SettingsConnectionsSection({
           id="connections-cli-tab"
           aria-controls="connections-cli-panel"
           aria-selected={activeTab === "cli"}
+          tabIndex={activeTab === "cli" ? 0 : -1}
           className={`connections-tab-btn${activeTab === "cli" ? " active" : ""}`}
           onClick={() => setActiveTab("cli")}
         >
@@ -361,6 +363,7 @@ export default function SettingsConnectionsSection({
           id="connections-pairings-tab"
           aria-controls="connections-pairings-panel"
           aria-selected={activeTab === "pairings"}
+          tabIndex={activeTab === "pairings" ? 0 : -1}
           className={`connections-tab-btn${activeTab === "pairings" ? " active" : ""}`}
           onClick={() => setActiveTab("pairings")}
         >

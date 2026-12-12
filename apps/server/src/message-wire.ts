@@ -59,7 +59,7 @@ export function messageRow(row: MessageStorageRow, masterKey: Buffer, options: M
   // MessageStorageRow itself; assert here once instead of at every call site.
   const accountEmail = row.account_email as string;
   const providerName = row.provider_name as string;
-  const sentAt = row.sent_at as string;
+  const sentAt = (row.sent_at ?? row.created_at) as string;
   const size = row.size as number;
   const snoozedUntil = (row.snoozed_until ?? null) as string | null;
   const body = options.body !== false

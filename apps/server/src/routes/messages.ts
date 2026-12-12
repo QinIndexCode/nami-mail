@@ -256,7 +256,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
   // `nextCursor` continues it. A `page` parameter is still accepted and ignored
   // — it is not in the type, so nothing here reads it, and a stale link that
   // still carries one gets the first page rather than a 400.
-  app.get<{ Querystring: { accountId?: string; folder?: string; q?: string; cursor?: string; pageSize?: string; starred?: string; unread?: string; archived?: string; snoozed?: string; hasAttachments?: string; attachmentsOnly?: string; attachmentKind?: string; after?: string; before?: string; scope?: string } }>(
+  app.get<{ Querystring: { accountId?: string; folder?: string; q?: string; cursor?: string; pageSize?: string; starred?: string; unread?: string; archived?: string; snoozed?: string; hasAttachments?: string; attachmentsOnly?: string; attachmentKind?: string; after?: string; before?: string; scope?: string; order?: string } }>(
     "/api/messages",
     async (request, reply) => {
       const pageSize = Math.min(100, Math.max(10, Number.parseInt(request.query.pageSize ?? "40", 10) || 40));
@@ -297,7 +297,7 @@ export function registerMessageRoutes(app: FastifyInstance, deps: MessageRouteDe
         scope: request.query.scope === "all" ? "all" : undefined,
       });
       const total = countMessageRows(context.db, selection);
-      const page = listMessagePage(context.db, selection, { limit: pageSize, cursor });
+      const page = listMessagePage(context.db, selection, { limit: pageSize, cursor, order: request.query.order === "oldest" ? "oldest" : "newest" });
       // The list answers with body-less rows: the reader loads one message at
       // a time, and a page that carried every stored body is what turns a
       // handful of oversized messages into a frozen inbox refresh.
