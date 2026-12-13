@@ -67,6 +67,32 @@ const unreadMessage: Message = {
 
 
 describe("mail list state", () => {
+  it("searches the same recipient and filename fields as the mail index, without exposing Bcc or a missing preview", () => {
+    const message: Message = {
+      ...unreadMessage, textBody: undefined,
+      to: [{ name: "林青", address: "lin@studio.test" }],
+      cc: [{ name: "Review Team", address: "team@review.test" }],
+      bcc: [{ name: "Private", address: "blind@example.test" }],
+      hasAttachments: true,
+      attachments: [{ partId: "2", filename: "Report_20%.pdf", contentType: "application/pdf", size: 42, related: false, disposition: "attachment" }],
+    };
+    const query = { accountId: "all", folder: "", messageView: "inbox" as const };
+    for (const search of ["林青", "LIN@studio", "Review Team", "team@review", "_20%.pdf"]) {
+      expect(demoMessageTotal([message], accounts, { ...query, search }), search).toBe(1);
+    }
+    for (const search of ["blind@", "Private", "undefined", "update Alice", "reportX20"]) {
+      expect(demoMessageTotal([message], accounts, { ...query, search }), search).toBe(0);
+    }
+    expect(matchesServerMessageQuery(message, accounts, { ...query, search: "lin@", attachmentKind: "image" })).toBe(false);
+  });
+
+  it("keeps active snoozes out of the unread inbox but searchable across all mail", () => {
+    const snoozed = { ...unreadMessage, snoozedUntil: "2100-01-01T00:00:00.000Z" };
+    const query = { accountId: "all", folder: "", messageView: "unread" as const, search: "Project" };
+    expect(matchesServerMessageQuery(snoozed, accounts, query)).toBe(false);
+    expect(matchesServerMessageQuery(snoozed, accounts, { ...query, searchScope: "all" })).toBe(true);
+  });
+
   it("keeps inbox total and unread badges semantically distinct", () => {
     expect(sidebarBadgeCounts({ accounts: 1, messages: 5, unread: 3 })).toEqual({ inbox: 5, unread: 3, starred: 0, snoozed: 0, attachments: 0 });
   });

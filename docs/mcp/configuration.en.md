@@ -30,4 +30,8 @@ The interface must not auto-start a service, replace pairing with HTTP retries, 
 
 ## Concurrency and timeout requirements
 
-A client may keep one MCP child process and correlate responses with MCP SDK request IDs. After timeout it should cancel its local wait and honor a later `CANCELLED` or `UPDATE_IN_PROGRESS` result; it must not replay the same signed Broker frame. Retryable errors may use bounded backoff only.
+When writes require approval, the default Windows pipe reserves 2 of its 10 seconds for the reply, leaving at most about 8 seconds to approve in the desktop app. `CONFIRMATION_EXPIRED` means the write never started. Switching MCP access to read-only or revoking the pairing during the prompt also blocks the write. If the client times out first, check the outcome before retrying.
+
+Each MCP child process submits tool calls to the Broker in order and accepts up to 32 outstanding calls. It can answer `ping` while a tool is waiting. Match responses by request ID, keeping numeric and string IDs distinct.
+
+Send `notifications/cancelled` to skip a queued request. If the Broker has already received it, cancellation suppresses the reply and the operation may still complete. Verify the outcome in the desktop app before retrying a write. Never replay a signed Broker frame.

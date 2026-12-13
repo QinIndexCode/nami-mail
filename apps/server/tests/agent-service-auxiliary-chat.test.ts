@@ -5,7 +5,7 @@ import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
 import { openDatabase, type DatabaseHandle } from "../src/db.js";
-import type { ProviderChatRequest } from "@nami/agent-contracts";
+import { providerChatRequestSchema, type ProviderChatRequest } from "@nami/agent-contracts";
 
 // Assembled at runtime so secret scanners do not flag the synthetic test key.
 const PROVIDER_SECRET_CANARY = ["provider", "secret", "canary"].join("-");
@@ -115,6 +115,7 @@ function fixture() {
     // R06: the built-in tool schemas count against the budget (R06b); a
     // realistic window keeps these non-budget tests inside it.
     contextWindowTokens: 131_072,
+    maxOutputTokens: 1536,
     makeDefault: true,
   });
   const conversation = service.createConversation({
@@ -347,8 +348,9 @@ describe("Agent service auxiliary provider calls ride the runtime seam", () => {
 
     expect(decision).toEqual({ replyValue: "high", sensitive: false, replyText: "Thanks, got it.", decision: { providerId: provider.id, strategy: "chat-prompt" } });
     expect(streamChat).toHaveBeenCalledTimes(1);
-    expect(requests[0]?.chat).toMatchObject({
-      requestId: expect.stringMatching(/^auto-reply-/),
+    expect(requests[0]?.requestId).toMatch(/^auto-reply-/);
+    expect(providerChatRequestSchema.parse(requests[0]?.chat)).toMatchObject({
+      maxOutputTokens: 1536,
       providerId: provider.id,
       model: "test-model",
       tools: [],
@@ -526,7 +528,8 @@ describe("Agent service translation rides the runtime seam", () => {
     expect(deltas).toEqual(["你好", "，世界"]);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.requestId).toMatch(/^translation-/);
-    expect(requests[0]?.chat).toMatchObject({
+    expect(providerChatRequestSchema.parse(requests[0]?.chat)).toMatchObject({
+      maxOutputTokens: 1536,
       providerId: provider.id,
       model: "test-model",
       tools: [],

@@ -36,7 +36,7 @@ namimail <组> <操作> [选项]
 | `messages set-flag` | 设置一封邮件的已读或已标记状态。 | 按权限档位 | `--message`、`--flag`（`seen`\|`flagged`）、`--value`（`true`\|`false`） |
 | `messages send` | 撰写并发送一封邮件。 | 按权限档位 | `--account`、`--to`、`--cc`、`--subject`、`--body` |
 | `mail reply` | 为某封原邮件创建回复草稿。 | 按权限档位 | `--account`、`--message`、`--to`、`--cc`、`--subject`、`--body` |
-| `mcp start` | 在 stdio 上启动 MCP 桥接。 | 启动器 | `--profile`、`--output` |
+| `mcp start` | 在 stdio 上启动 MCP 桥接。 | 启动器 | `--profile` |
 | `service start` | 显式启动安装包中的无界面 AgentHost。 | 启动器 | `--output` |
 | `service stop` | 停止正在运行的 AgentHost。 | 启动器 | `--profile`、`--output` |
 | `service restart` | 重启 AgentHost。 | 启动器 | `--profile`、`--output` |
@@ -62,5 +62,7 @@ rag rebuild
 ```
 
 在桌面设置中把 CLI 权限提升为"操作前确认"（`send-confirmed`）后，这些命令可用，但每次写操作都会在 Nami Mail 桌面端弹出可见确认；确认绑定不可变内容摘要、账户代际和一次性 token，必须由用户在界面中批准。`--yes` 不是授权令牌——解析器对外部命令一律拒绝 `--yes`，因此无法绕过确认。提升为"完全自动"（`full-access`）后自动执行，不再逐项确认，但范围与审计仍然生效。
+
+默认 Windows 管道会等待宿主响应 10 秒，其中预留 2 秒返回结果，因此最多约有 8 秒可以确认。收到 `CONFIRMATION_EXPIRED` 表示此次确认已失效，写入未开始。等待期间将 CLI 改为只读或撤销配对也会阻止写入。如果只收到连接超时，请先核对操作结果，避免重复执行。
 
 每个命令的成功 `data` 由宿主注册的 schema 决定。脚本必须将其视为命令特定的 JSON，而不要把表格或文本输出当成 API。完整包络见[输出 Schema](output-schema.zh-CN.md)。

@@ -65,7 +65,7 @@ export function ComposeModal({ accounts, draft, onClose, onSent, onDraftSaved, o
     handleFormat,
     handleBodyKeyDown,
   } = useComposeMarkdown({ setText, initialViewMode });
-  const polish = useComposePolish({ text, applyText: setText, notify: onSent, t, markdownEnabled });
+  const polish = useComposePolish({ text, applyText: setText, notify: onSent, t, markdownEnabled, isDemo });
 
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const scheduleTriggerRef = useRef<HTMLButtonElement>(null);

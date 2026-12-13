@@ -190,22 +190,35 @@ export function copyUidEvidence(
  *
  * `confirmed`: the response named a usable destination UID *and* a generation
  * the cache recorded and agrees with, so the row may be rebound to it.
- * `unverified`: a UID was named but the cache has no generation to attribute it
- * to, or the response's generation conflicts; binding by the number could claim
- * or delete another message's row, so the caller must reconcile and must not
- * report the move as done.
+ * `unverified`: the UID is ambiguous or the generation is missing or conflicts.
+ * Binding by the number could delete another message's row. The caller must
+ * leave the position for reconciliation.
  * `absent`: the server named no UID at all (no UIDPLUS).
  */
 export type CopyUidLanding = "confirmed" | "unverified" | "absent";
 
+/** A COPYUID must be one-to-one. Detect collisions before any destination row
+ * is replaced, including a collision with an unexpected source in the reply. */
+export function duplicateCopyUids(uidMap?: ReadonlyMap<number, number>): ReadonlySet<number> {
+  const seen = new Set<number>();
+  const duplicates = new Set<number>();
+  for (const uid of uidMap?.values() ?? []) {
+    if (seen.has(uid)) duplicates.add(uid);
+    seen.add(uid);
+  }
+  return duplicates;
+}
+
 export function copyUidLanding(
-  moved: { uidValidity?: bigint },
+  moved: { uidValidity?: bigint; uidMap?: ReadonlyMap<number, number> },
   cachedGeneration: string | null,
   destinationUid: number | undefined,
+  duplicates = duplicateCopyUids(moved.uidMap),
 ): CopyUidLanding {
   const namesDestinationUid =
     typeof destinationUid === "number" && Number.isSafeInteger(destinationUid) && destinationUid > 0;
   if (!namesDestinationUid) return "absent";
+  if (duplicates.has(destinationUid)) return "unverified";
   const evidence = copyUidEvidence(moved, cachedGeneration);
   return cachedGeneration !== null && !evidence.conflict && evidence.uidValidity !== undefined
     ? "confirmed"

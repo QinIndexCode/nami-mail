@@ -107,7 +107,10 @@ export function useDialogFocus(
         : focusableElements(dialog)[0];
       (initialControl ?? dialog).focus({ preventScroll });
     };
-    const focusAnimationFrame = deferInitialFocus ? null : window.requestAnimationFrame(focusInitialControl);
+    const focusAnimationFrame = deferInitialFocus ? null : window.requestAnimationFrame(() => {
+      // A user can already be editing a field before the first frame paints.
+      if (!isWithinDialogFocus(dialog, document.activeElement)) focusInitialControl();
+    });
 
     const keepFocusInDialog = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || suspendedRef.current) return;

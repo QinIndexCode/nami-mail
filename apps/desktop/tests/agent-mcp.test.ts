@@ -163,6 +163,7 @@ test("MCP rejects obsolete tools and malformed External Mail v1 inputs before br
     // of the v1 surface, so an unknown name still fails closed.
     { name: "namimail_messages_semantic_search", arguments: {}, code: "TOOL_NOT_FOUND" },
     { name: "namimail_accounts_list", arguments: { unexpected: true }, code: "TOOL_INPUT_INVALID" },
+    { name: "namimail_accounts_list", arguments: null, code: "TOOL_INPUT_INVALID" },
     { name: "namimail_folders_list", arguments: {}, code: "TOOL_INPUT_INVALID" },
     { name: "namimail_message_get", arguments: {}, code: "TOOL_INPUT_INVALID" },
     { name: "namimail_messages_batch_get", arguments: {}, code: "TOOL_INPUT_INVALID" },
@@ -244,6 +245,27 @@ test("MCP stdio session requires initialization, lists read and write tools, and
   assert.equal(callResult.structuredContent.success, true);
 });
 
+test("MCP never runs an uncorrelated tool call or answers a notification", async () => {
+  let calls = 0;
+  const session = new NamiMailMcpStdioSession({
+    mcpProtocolVersion,
+    serverInfo: { name: "NamiMail", version: "0.7.0" },
+    toolAdapter: adapterWith({ transport: "windows-named-pipe", async invoke() { calls++; return null; } }),
+  });
+  const init = { jsonrpc: "2.0", method: "initialize", params: { protocolVersion: mcpProtocolVersion } };
+  assert.equal(await session.handle(init), undefined);
+  assert.equal((await session.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))?.error?.code, -32002);
+  await session.handle({ ...init, id: 2 });
+  const call = { jsonrpc: "2.0", method: "tools/call", params: {
+    name: "namimail_draft_delete", arguments: { accountId: "account-1", draftId: "draft-1" },
+  } };
+  assert.equal(await session.handle(call), undefined);
+  assert.equal((await session.handle({ ...call, id: null }))?.error?.code, -32600);
+  assert.equal(calls, 0);
+  await session.handle({ ...call, id: 0 });
+  assert.equal(calls, 1);
+});
+
 test("MCP stdio writes only JSON-RPC responses to stdout", async () => {
   const adapter = adapterWith({
     transport: "windows-named-pipe",
@@ -267,6 +289,87 @@ test("MCP stdio writes only JSON-RPC responses to stdout", async () => {
   assert.equal(lines.every((line) => line.jsonrpc === "2.0"), true);
 });
 
+test("MCP handles ping and queued cancellation while the broker is busy without parallel invocations", async () => {
+  const commands: string[] = [];
+  const replies: (string | number)[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const adapter = adapterWith({
+    transport: "windows-named-pipe",
+    async invoke(request) {
+      commands.push(request.command);
+      if (commands.length === 1) await blocked;
+      return null;
+    },
+  });
+  const output = new PassThrough();
+  output.on("data", (chunk: Buffer) => replies.push(JSON.parse(chunk.toString()).id));
+  const input = Readable.from([
+    { id: 1, method: "initialize", params: { protocolVersion: mcpProtocolVersion } },
+    { id: 2, method: "tools/call", params: { name: "namimail_accounts_list" } },
+    { id: "3", method: "tools/call", params: { name: "namimail_draft_delete", arguments: { accountId: "a", draftId: "d" } } },
+    { id: 3, method: "tools/call", params: { name: "namimail_folders_list", arguments: { accountId: "a" } } },
+    { method: "notifications/cancelled", params: { requestId: "3" } },
+    { id: 4, method: "ping" },
+  ].map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`));
+  const running = runNamiMailMcpStdio({
+    mcpProtocolVersion, serverInfo: { name: "NamiMail", version: "test" }, toolAdapter: adapter, input, output,
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(commands, ["accounts.list"]);
+    assert.deepEqual(replies, [1, 4]);
+  } finally {
+    release();
+    await running;
+  }
+  assert.deepEqual(commands, ["accounts.list", "folders.list"]);
+  assert.deepEqual(replies, [1, 4, 2, 3]);
+});
+
+test("MCP suppresses late replies after dispatch and never duplicates a broker operation", async () => {
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const session = new NamiMailMcpStdioSession({
+    mcpProtocolVersion, serverInfo: { name: "NamiMail", version: "test" },
+    toolAdapter: adapterWith({
+      transport: "windows-named-pipe",
+      async invoke() { calls += 1; await blocked; return null; },
+    }),
+  });
+  await session.handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: mcpProtocolVersion } });
+  const request = { jsonrpc: "2.0", id: "busy", method: "tools/call", params: { name: "namimail_accounts_list" } };
+  const inFlight = session.handle(request);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(calls, 1);
+    const duplicate = await session.handle(request);
+    assert.equal(duplicate?.error?.code, -32600);
+    assert.equal(duplicate?.id, null);
+    await session.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: request.id } });
+  } finally {
+    release();
+  }
+  assert.equal(await inFlight, undefined);
+  assert.equal(calls, 1);
+  assert.equal((await session.handle({ ...request, id: "next" }))?.id, "next");
+  assert.equal(calls, 2);
+});
+
+test("MCP limits the waiting queue and admits calls after it drains", async () => {
+  const session = new NamiMailMcpStdioSession({
+    mcpProtocolVersion, serverInfo: { name: "NamiMail", version: "test" },
+    toolAdapter: adapterWith({ transport: "windows-named-pipe", async invoke() { return null; } }),
+  });
+  await session.handle({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: mcpProtocolVersion } });
+  const call = (id: number) => session.handle({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "namimail_accounts_list" } });
+  const requests = Array.from({ length: 32 }, (_, index) => call(index + 1));
+  assert.equal((await call(33))?.error?.code, -32000);
+  assert.ok((await Promise.all(requests)).every((reply) => reply?.result));
+  assert.ok((await call(34))?.result);
+});
+
 test("MCP accepts notifications/cancelled without error or response", async () => {
   const adapter = adapterWith({
     transport: "windows-named-pipe",
@@ -286,7 +389,7 @@ test("MCP accepts notifications/cancelled without error or response", async () =
   });
   assert.equal(beforeInit, undefined, "notifications/cancelled must not produce a response before initialize");
 
-  // After initialize: still accepted as a no-op notification.
+  // A cancellation that names no pending request is also a no-op.
   await session.handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: mcpProtocolVersion } });
   const afterInit = await session.handle({
     jsonrpc: "2.0",

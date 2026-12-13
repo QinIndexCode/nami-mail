@@ -73,7 +73,7 @@ function message(id: string): Message {
 
 const six = () => Array.from({ length: 6 }, (_, index) => message(`m-${index + 1}`));
 
-const emptyMessageList: MessageListEmptyState = { title: "没有邮件", description: "描述", canClearSearch: false };
+const emptyMessageList: MessageListEmptyState = { title: "没有邮件", description: "描述" };
 
 let container: HTMLDivElement;
 let root: Root;
@@ -90,7 +90,6 @@ function renderIntoRoot(props: Partial<Parameters<typeof MessageList>[0]>) {
           selectedId={null}
           selectionMode={false}
           selectedMessageIds={new Set<string>()}
-          view="inbox"
           unreadViewRecentlyReadIds={new Set<string>()}
           threadById={new Map()}
           listDensity="comfortable"
@@ -101,7 +100,6 @@ function renderIntoRoot(props: Partial<Parameters<typeof MessageList>[0]>) {
           messageButtonRefs={{ current: new Map<string, HTMLButtonElement>() }}
           onReconnect={() => {}}
           onAddAccount={() => {}}
-          onClearSearch={() => {}}
           onOpenMessage={() => {}}
           onToggleSelected={() => {}}
           onSelectRange={() => {}}

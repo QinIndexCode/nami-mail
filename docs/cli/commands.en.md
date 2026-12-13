@@ -36,7 +36,7 @@ Every data command except `version` and `help` requires a running, paired host. 
 | `messages set-flag` | Sets the seen or flagged state of one message. | By access level | `--message`, `--flag` (`seen`\|`flagged`), `--value` (`true`\|`false`) |
 | `messages send` | Composes and sends one message. | By access level | `--account`, `--to`, `--cc`, `--subject`, `--body` |
 | `mail reply` | Creates a reply draft for one original message. | By access level | `--account`, `--message`, `--to`, `--cc`, `--subject`, `--body` |
-| `mcp start` | Starts the MCP stdio bridge. | Launcher | `--profile`, `--output` |
+| `mcp start` | Starts the MCP stdio bridge. | Launcher | `--profile` |
 | `service start` | Explicitly starts the packaged headless AgentHost. | Launcher | `--output` |
 | `service stop` | Stops the running AgentHost. | Launcher | `--profile`, `--output` |
 | `service restart` | Restarts the AgentHost. | Launcher | `--profile`, `--output` |
@@ -62,5 +62,7 @@ rag rebuild
 ```
 
 After raising the CLI permission in desktop settings to "confirm before operations" (`send-confirmed`), these commands are available, but every write raises a visible confirmation in the Nami Mail desktop app; the confirmation binds an immutable content digest, account generation, and one-time token, and must be approved by the user in the UI. `--yes` is not an authorization token: the parser rejects `--yes` for external commands, so confirmation cannot be bypassed. At the "fully automatic" (`full-access`) level, writes execute automatically without per-item confirmation, but scope and audit still apply.
+
+The default Windows pipe waits 10 seconds for the host and reserves 2 seconds for the reply, leaving at most about 8 seconds to approve. `CONFIRMATION_EXPIRED` means the approval window closed before the write started. Switching CLI access to read-only or revoking the pairing during the prompt also blocks the write. If the connection itself times out, check the outcome before retrying to avoid duplicate actions.
 
 The success `data` for each command is defined by the host-registered schema. Scripts must treat it as command-specific JSON, never treat table or text output as an API. See the full envelope in [Output schema](output-schema.en.md).

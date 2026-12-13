@@ -343,6 +343,8 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
 
   const scope = useMemo(() => agentScopeFor(scopeTarget, accounts), [accounts, scopeTarget]);
   const providers = useMemo(() => bootstrap?.providers ?? [], [bootstrap]);
+  const hasOnlyInteractiveChatProviders = !providers.some((p) => p.configured && p.roles.includes("chat"))
+    && providers.some((p) => p.configured && p.roles.includes("interactive-chat"));
   // Manual Chat also lists subscription models that cannot serve tool runs.
   const configuredProviders = useMemo(
     () => providers.filter((provider) => provider.configured
@@ -355,6 +357,9 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
   // Sending still requires a ready provider; the composer may show an
   // unconfigured default model but must not claim it can send with it.
   const hasConfiguredProvider = Boolean(selectedProvider && selectedProvider.configured);
+  const subscriptionSelectionRequired = mode === "chat" && hasOnlyInteractiveChatProviders && !hasConfiguredProvider;
+  const showConfigureProviderAction = !hasConfiguredProvider && !subscriptionSelectionRequired;
+  const modelPickerLabel = t(subscriptionSelectionRequired ? "agent.chatgptPlan.selectModel" : "agent.provider.label");
   const filteredConversations = useMemo(() => {
     const query = conversationSearch.trim().toLocaleLowerCase(locale);
     if (!query) return conversations;
@@ -1896,7 +1901,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
               )}
             </div>
             <button className="agent-mobile-conversations-button" type="button" aria-label={mobileConversationsOpen ? t("agent.conversation.closeList") : t("agent.conversation.openList")} aria-expanded={mobileConversationsOpen} data-tooltip={mobileConversationsOpen ? t("agent.conversation.closeList") : t("agent.conversation.openList")} onClick={() => setMobileConversationsOpen((open) => !open)}><PanelLeftClose size={17} /></button>
-            {!hasConfiguredProvider ? <button className="agent-configure-provider-action" type="button" onClick={() => onOpenModelSettings?.()}><Wrench size={15} />{t("agent.providers.configure")}</button> : null}
+            {showConfigureProviderAction ? <button className="agent-configure-provider-action" type="button" onClick={() => onOpenModelSettings?.()}><Wrench size={15} />{t("agent.providers.configure")}</button> : null}
             {hasConfiguredProvider && <button className="icon-button" type="button" onClick={() => onOpenModelSettings?.()} aria-label={t("agent.provider.settings")} data-tooltip={t("agent.provider.settings")} data-tooltip-placement="bottom"><Wrench size={17} /></button>}
             {!demoPresentation && <button className="icon-button" type="button" onClick={onClose} aria-label={t("agent.workspace.close")} data-tooltip={t("agent.workspace.close")} data-tooltip-placement="bottom"><ArrowLeft size={20} strokeWidth={2.4} /></button>}
           </div>
@@ -1915,7 +1920,34 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
         <div className="agent-transcript" ref={transcriptRef} aria-live="polite" onContextMenu={handleTranscriptContextMenu}>
           {loadError && <div className="agent-error-panel" role="status"><CircleAlert size={18} /><span><strong>{t("agent.error.title")}</strong><small>{loadError}</small></span><button className="secondary-button" type="button" onClick={() => void loadBootstrap()}>{t("common.retry")}</button></div>}
           {(restoringConversation || (loadingConversationId === active?.id && active)) && <AgentTranscriptSkeleton />}
-          {!loading && !restoringConversation && !active && <div className="agent-empty-state"><span className="agent-wordmark" aria-hidden="true">{"NamiMailAgent".split("").map((char, index) => <span key={index} style={{ animationDelay: `${index * 0.05}s` }}>{char}</span>)}</span>{hasConfiguredProvider ? <div className="agent-suggestion-cards"><button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.today"))}><CalendarDays size={17} /><span>{t("agent.suggestion.today")}</span></button><button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.actionItems"))}><ClipboardList size={17} /><span>{t("agent.suggestion.actionItems")}</span></button><button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.reply"))}><Reply size={17} /><span>{t("agent.suggestion.reply")}</span></button></div> : <button className="agent-configure-provider-button" type="button" onClick={() => onOpenModelSettings?.()}><Wrench size={16} />{t("agent.providers.configure")}</button>}</div>}
+          {!loading && !restoringConversation && !active && (
+            <div className="agent-empty-state">
+              <span className="agent-wordmark" aria-hidden="true">
+                {"NamiMailAgent".split("").map((char, index) => <span key={index} style={{ animationDelay: `${index * 0.05}s` }}>{char}</span>)}
+              </span>
+              {hasConfiguredProvider && mode === "agent" && (
+                <div className="agent-suggestion-cards">
+                  <button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.today"))}><CalendarDays size={17} /><span>{t("agent.suggestion.today")}</span></button>
+                  <button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.actionItems"))}><ClipboardList size={17} /><span>{t("agent.suggestion.actionItems")}</span></button>
+                  <button className="agent-suggestion-card" type="button" onClick={() => setComposer(t("agent.suggestion.reply"))}><Reply size={17} /><span>{t("agent.suggestion.reply")}</span></button>
+                </div>
+              )}
+              {hasOnlyInteractiveChatProviders && mode === "agent" && (
+                <>
+                  <p>{t("agent.chatgptPlan.agentModeHint")}</p>
+                  <button className="agent-configure-provider-button" type="button" onClick={() => setMode("chat")}>
+                    <MessageCircle size={16} />{t("agent.chatgptPlan.switchToChat")}
+                  </button>
+                </>
+              )}
+              {subscriptionSelectionRequired && <p>{t("agent.chatgptPlan.selectModelHint")}</p>}
+              {!hasConfiguredProvider && !hasOnlyInteractiveChatProviders && (
+                <button className="agent-configure-provider-button" type="button" onClick={() => onOpenModelSettings?.()}>
+                  <Wrench size={16} />{t("agent.providers.configure")}
+                </button>
+              )}
+            </div>
+          )}
           {active?.messages.map((message, index) => (
             <AgentMessageRow
               key={message.id}
@@ -2144,7 +2176,12 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                 event.preventDefault();
                 void sendMessage();
               }
-            }} placeholder={t("agent.composer.placeholder")} disabled={composerDisabled} rows={1} aria-expanded={(slashMenu !== null && slashMenu.length > 0) || mentionOpen} aria-controls={slashMenu !== null && slashMenu.length > 0 ? "agent-slash-menu" : mentionOpen ? "agent-mention-menu" : undefined} aria-activedescendant={slashMenu !== null && slashMenu.length > 0 ? (activeSlashIndex >= 0 ? `agent-slash-menu-item-${activeSlashIndex}` : undefined) : mentionOpen && mentionItems.length > 0 ? (activeMentionIndex >= 0 ? `agent-mention-menu-item-${activeMentionIndex}` : undefined) : undefined} />
+            }}
+              placeholder={t(mode === "chat" ? "agent.composer.chatPlaceholder" : "agent.composer.placeholder")}
+              disabled={composerDisabled} rows={1}
+              aria-expanded={(slashMenu !== null && slashMenu.length > 0) || mentionOpen}
+              aria-controls={slashMenu !== null && slashMenu.length > 0 ? "agent-slash-menu" : mentionOpen ? "agent-mention-menu" : undefined}
+              aria-activedescendant={slashMenu !== null && slashMenu.length > 0 ? (activeSlashIndex >= 0 ? `agent-slash-menu-item-${activeSlashIndex}` : undefined) : mentionOpen && mentionItems.length > 0 ? (activeMentionIndex >= 0 ? `agent-mention-menu-item-${activeMentionIndex}` : undefined) : undefined} />
             <ComposerMenus
               slashMenu={slashMenu}
               activeSlashIndex={activeSlashIndex}
@@ -2236,8 +2273,8 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                 {(streaming || ghostConversationId === active?.id) && <LoaderCircle size={13} className="spin agent-composer-loading" aria-label={t("agent.composer.stop")} />}
                 {configuredProviders.length > 0 && (
                   <div className="agent-composer-model-wrap" ref={modelPickerRef}>
-                    <button type="button" className="agent-composer-model" onClick={() => setModelPickerOpen((open) => !open)} aria-expanded={modelPickerOpen} aria-haspopup="menu" aria-controls="agent-model-picker" aria-label={t("agent.provider.label")} disabled={streaming}>
-                      <span title={selectedProvider?.model} data-tooltip={selectedProvider?.model}>{selectedProvider?.label ?? t("agent.provider.label")}</span>
+                    <button type="button" className="agent-composer-model" onClick={() => setModelPickerOpen((open) => !open)} aria-expanded={modelPickerOpen} aria-haspopup="menu" aria-controls="agent-model-picker" aria-label={modelPickerLabel} disabled={streaming}>
+                      <span title={selectedProvider?.model} data-tooltip={selectedProvider?.model}>{subscriptionSelectionRequired ? modelPickerLabel : selectedProvider?.label ?? modelPickerLabel}</span>
                       <ChevronDown size={11} className={`agent-model-chevron${modelPickerOpen ? " open" : ""}`} aria-hidden="true" />
                     </button>
                     {modelPopover.mounted && (

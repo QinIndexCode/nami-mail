@@ -1,6 +1,21 @@
 ## [Unreleased]
 
-- 0.7.0 is cut; changes from here on accumulate for the next release.
+- Read Jev probabilities and usage counters correctly. Incomplete decisions stop drafting, local sensitivity flags survive model review, and shutdown cancels pending evaluations.
+- Verify the signature of ID tokens returned during ChatGPT plan sign-in and renewal. The workspace explains how to select a subscription model in Chat.
+- Apply the configured output limit consistently to translation, polishing, retrieval expansion and auto-reply text requests.
+
+- Prevent external CLI and MCP writes after an approval expires or a pairing is revoked. The desktop host rechecks access and account scope at approval time.
+- Stop the mail assistant while it connects to MCP servers or discovers tools. Disabled or replaced connections can no longer register stale tools.
+- Honor JSON output for CLI argument errors. The MCP bridge rejects invalid arguments and avoids sending replies to notifications.
+
+- Search mail by recipient, Cc or attachment filename. The message list highlights matches, and bulk selection uses the same search criteria.
+- Active filters stay visible above the list. Clear them in one step while keeping the search terms, scope and sort order. Narrow windows and keyboard navigation are easier to use.
+- Fix unread counts and reader behavior when unsnoozing a message during an all-mail search. Refreshing the list now removes stale results without dropping current matches.
+- Switching between To, Cc and Bcc dismisses old contact suggestions. Confirming text with an input method no longer selects a contact.
+- In demo mode the composer skips model configuration requests and explains why polishing is unavailable.
+- Load the composer's HTML renderer on demand and bundle icons together to reduce startup downloads.
+- Keep the active language available during development hot reloads. If the main window fails to render at startup, the splash screen clears to reveal the reload button.
+- Keep local copies pending reconciliation when a mail server assigns the same destination UID to multiple moved messages.
 
 ## [0.7.0] - 2026-11-20
 

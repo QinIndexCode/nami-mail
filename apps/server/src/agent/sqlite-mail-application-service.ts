@@ -21,7 +21,7 @@ import {
 import { syncAccount } from "../sync.js";
 import { moveActionBlockedError } from "../message-storage.js";
 import { moveRefusalMessage } from "../move-refusals.js";
-import { ftsLikeEscape, ftsLikeEscapeSuffix, ftsLikePattern, MESSAGE_FTS_CROSS_JOIN, MESSAGE_FTS_TABLE } from "../message-search.js";
+import { ftsLikeEscape, ftsLikeEscapeSuffix, ftsLikePattern, ftsSubstringFilter, MESSAGE_FTS_CROSS_JOIN, MESSAGE_FTS_TABLE } from "../message-search.js";
 import type { MessageFlagsPatch } from "../message-flags.js";
 import {
   FLAGGED_PREDICATE_SQL,
@@ -383,10 +383,9 @@ export class SqliteMailApplicationService implements MailApplicationService {
       // Below the trigram floor, so MATCH cannot see it; LIKE on the outer FTS
       // alias keeps substring semantics. The CROSS JOIN below pins the scan to
       // one pass over the index instead of a correlated re-scan per message.
-      const pattern = `%${ftsLikeEscape(keyword)}%`;
-      where.push(`(fts.subject LIKE ? ESCAPE '\\' OR fts.from_name LIKE ? ESCAPE '\\' OR fts.from_address LIKE ? ESCAPE '\\'
-        OR fts."to" LIKE ? ESCAPE '\\' OR fts."cc" LIKE ? ESCAPE '\\' OR fts.attachment LIKE ? ESCAPE '\\' OR fts.body LIKE ? ESCAPE '\\')`);
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+      const match = ftsSubstringFilter(keyword);
+      where.push(match.sql);
+      params.push(...match.params);
     } else {
       // MATCH's left operand is the FTS table itself; an alias (`f MATCH ?`)
       // is a syntax error in SQLite ("no such column: f"). The name is

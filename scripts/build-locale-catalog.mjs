@@ -47,6 +47,7 @@ const nativeCopyKeys = {
   externalConfirmTitle: "native.externalConfirm.title",
   externalConfirmCaller: "native.externalConfirm.caller",
   externalConfirmOperation: "native.externalConfirm.operation",
+  externalConfirmExpiry: "native.externalConfirm.expiry",
   externalConfirmApprove: "native.externalConfirm.approve",
   externalConfirmReject: "native.externalConfirm.reject",
   externalAccessDriftTitle: "native.externalAccess.drift.title",

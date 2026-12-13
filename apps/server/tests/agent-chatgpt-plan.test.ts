@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
@@ -546,6 +546,72 @@ describe("ChatGptPlanOAuthService lifecycle", () => {
 });
 
 describe("createOAuth4WebApiTransport", () => {
+  // Exercise the production OAuth library against an entirely local issuer
+  // fixture. A mocked exchangeCode would skip signature checks altogether.
+  function signedSession() {
+    const { db, store } = createStore();
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const key = { ...publicKey.export({ format: "jwk" }), kid: "fixture", alg: "RS256", use: "sig" };
+    const clientId = "oaiapp_signed_fixture";
+    const redirectUri = "http://127.0.0.1:3210/auth/callback";
+    const tokenUrl = `${SIWC_ISSUER}/api/accounts/oauth/token`;
+    const jwksUrl = `${SIWC_ISSUER}/.well-known/jwks.json`;
+    let idToken: string;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      if (String(url) === `${SIWC_ISSUER}/.well-known/openid-configuration`) {
+        return Response.json({ issuer: SIWC_ISSUER, token_endpoint: tokenUrl, jwks_uri: jwksUrl });
+      }
+      if (String(url) === jwksUrl) return Response.json({ keys: [key] });
+      if (String(url) !== tokenUrl) throw new Error("Unexpected OAuth request");
+      return Response.json({
+        token_type: "Bearer", id_token: idToken, access_token: "local-access", refresh_token: "local-refresh",
+        scope: `openid offline_access resource.invoke ${SIWC_REQUIRED_SCOPE}`, expires_in: 3600,
+      });
+    });
+    const service = new ChatGptPlanOAuthService(store, createOAuth4WebApiTransport({ fetchImpl }));
+    const started = service.start({ redirectUri });
+    const params = new URL(started.authorizationUrl).searchParams;
+    const callback = `${redirectUri}?code=fixture&client_id=${clientId}&state=${params.get("state")}`;
+    const issue = (subject: string, invalid = false) => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const body = [
+        encode({ alg: key.alg, kid: key.kid }),
+        encode({ iss: SIWC_ISSUER, aud: clientId, sub: subject, nonce: params.get("nonce"), iat: timestamp, exp: timestamp + 300 }),
+      ].join(".");
+      const signature = sign("sha256", Buffer.from(body), privateKey);
+      if (invalid) signature[0] = signature[0]! ^ 1;
+      idToken = `${body}.${signature.toString("base64url")}`;
+    };
+    return { db, service, callback, issue, fetchImpl, jwksUrl };
+  }
+
+  it("rejects an invalid ID-token signature before creating a profile", async () => {
+    const { db, service, callback, issue } = signedSession();
+    try {
+      issue("fixture-subject", true);
+      await expect(service.complete(callback)).rejects.toMatchObject({ code: "token_exchange_failed" });
+      expect(service.list()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("verifies the signed identity on sign-in and binds renewal to the same subject", async () => {
+    const { db, service, callback, issue, fetchImpl, jwksUrl } = signedSession();
+    try {
+      issue("fixture-subject");
+      const { credentialId } = await service.complete(callback);
+      expect(fetchImpl.mock.calls.some(([url]) => String(url) === jwksUrl)).toBe(true);
+      await expect(service.refresh(credentialId)).resolves.toMatchObject({ id: credentialId });
+      issue("another-subject");
+      await expect(service.refresh(credentialId)).rejects.toMatchObject({ code: "reauth_required" });
+      await expect(service.accessTokenForRequest(credentialId, "interactive")).rejects.toMatchObject({ code: "reauth_required" });
+    } finally {
+      db.close();
+    }
+  });
+
   it("requests discovery once per attempt and retries after a failed discovery", async () => {
     const tokenEndpoint = `${SIWC_ISSUER}/oauth/token`;
     const fetchImpl = vi.fn<typeof fetch>()
@@ -553,7 +619,7 @@ describe("createOAuth4WebApiTransport", () => {
       .mockResolvedValueOnce(Response.json({ issuer: SIWC_ISSUER, token_endpoint: tokenEndpoint }))
       .mockImplementation(async () => Response.json({ access_token: "access-token", token_type: "Bearer" }));
     const transport = createOAuth4WebApiTransport({ fetchImpl, now: () => NOW });
-    const input = { clientId: SIWC_DYNAMIC_CLIENT_ID, refreshToken: "test-refresh", hostId: "urn:uuid:host" };
+    const input = { clientId: SIWC_DYNAMIC_CLIENT_ID, subject: "fixture-subject", refreshToken: "test-refresh", hostId: "urn:uuid:host" };
 
     await expect(transport.refresh(input)).rejects.toThrow("network down");
     await expect(transport.refresh(input)).resolves.toMatchObject({ accessToken: "access-token" });

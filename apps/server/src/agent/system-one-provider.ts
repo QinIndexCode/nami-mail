@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 import {
+  asRecord,
+  awaitAbortable,
+  endpointUrl,
   isAgentErrorShape,
+  parseTokenUsage,
   providerErrorFromResponse,
   providerRequest,
   safeMessage,
   type ProviderResponseLease,
 } from "./provider-common.js";
 import {
+  createAgentError,
   providerDecisionResponseSchema,
   type LlmProvider,
   type ProviderCapabilities,
@@ -45,7 +50,7 @@ export class SystemOneProvider implements LlmProvider {
   constructor(options: SystemOneProviderOptions) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(options.id)) throw new Error("The provider id is invalid.");
     this.id = options.id;
-    this.endpoint = new URL(options.endpoint);
+    this.endpoint = endpointUrl(options.endpoint);
     this.model = options.model;
     this.apiKey = options.apiKey;
     this.timeoutMs = options.timeoutMs ?? 45_000;
@@ -89,10 +94,24 @@ export class SystemOneProvider implements LlmProvider {
       );
       const response = lease.response;
       if (!response.ok) throw await providerErrorFromResponse(response, lease.signal);
-      const payload: unknown = await response.json();
-      const parsed = providerDecisionResponseSchema.safeParse(payload);
-      if (!parsed.success) {
-        throw safeMessage(new Error("The provider returned an invalid decision response."));
+      const payload = asRecord(await awaitAbortable(response.json(), lease.signal));
+      const parsed = providerDecisionResponseSchema.safeParse({
+        model: payload?.model,
+        answers: payload?.answers,
+        usage: parseTokenUsage(payload?.usage) ?? payload?.usage,
+      });
+      if (!parsed.success || !Object.entries(request.questions).every(([key, question]) => {
+        const answer = parsed.data.answers[key];
+        if (answer?.type !== question.type) return false;
+        switch (question.type) {
+          case "noul": return answer.noul !== undefined;
+          case "choice": return answer.choice !== undefined && Object.hasOwn(question.criteria, answer.choice);
+          case "score": return answer.score !== undefined && answer.score <= question.criteria.length - 1;
+        }
+      })) {
+        throw createAgentError({
+          code: "PROVIDER_ERROR", message: "System One returned an invalid or incomplete decision.", retryable: false,
+        });
       }
       return parsed.data;
     } catch (error) {

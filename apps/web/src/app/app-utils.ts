@@ -3,7 +3,7 @@ import { findJunkFolder, MAIL_QUOTE_SELECTOR } from "@nami/agent-contracts";
 import type { BatchJobQuery, MoveTarget } from "../api";
 import { buildReplyQuote } from "../mailActions";
 import { mailBackgroundColor, mailReaderSurface, mailSurfaceForBackground, shouldResetMailForeground, type MailSurface } from "../mailHtmlTheme";
-import { matchesServerMessageQuery, type MessageListQuery } from "../mailListState";
+import { isGlobalMailSearch, matchesServerMessageQuery, type MessageListQuery } from "../mailListState";
 import type { AppSettings } from "../types";
 import type { Account, Message } from "../types";
 import type { Translate } from "../i18n";
@@ -91,7 +91,7 @@ export function buildMessageListFilter({
 }: MessageListQuery): BatchJobQuery {
   const q = search.trim() || undefined;
   const refinements = { q, attachmentsOnly: attachmentsOnly || undefined, attachmentKind, after, before };
-  if (searchScope === "all" && q) return { ...refinements, scope: "all" };
+  if (isGlobalMailSearch({ search, searchScope })) return { ...refinements, scope: "all" };
   return {
     ...refinements,
     accountId: accountId === "all" ? undefined : accountId,
@@ -127,7 +127,7 @@ export function messageQueryAccountScope(
   searchScope: MessageListQuery["searchScope"],
 ): string | undefined {
   if (accountId === "all") return undefined;
-  return searchScope === "all" && search.trim() !== "" ? undefined : accountId;
+  return isGlobalMailSearch({ search, searchScope }) ? undefined : accountId;
 }
 
 export function demoMessageTotal(messages: readonly Message[], accounts: readonly Account[], query: MessageListQuery): number {

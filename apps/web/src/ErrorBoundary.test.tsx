@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
-import { ErrorBoundary } from "./ErrorBoundary";
+import { AppBoundary, ErrorBoundary } from "./ErrorBoundary";
+import * as i18n from "./i18n";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+const { I18nProvider } = i18n;
 
 const t = (key: string, values?: Record<string, unknown>) => {
   const raw =
@@ -49,6 +51,31 @@ describe("ErrorBoundary", () => {
     });
     expect(host.textContent).toContain("alive");
     expect(host.querySelector(".error-boundary-fallback")).toBeNull();
+  });
+
+  it("reveals the reload button if the app fails before its first startup effect", () => {
+    const splash = document.createElement("div");
+    splash.id = "nami-splash";
+    document.body.prepend(splash);
+    try {
+      act(() => { root.render(<I18nProvider><AppBoundary><Bomb explode /></AppBoundary></I18nProvider>); });
+      expect(host.querySelector('[role="alert"] button')).not.toBeNull();
+      expect(splash.isConnected).toBe(false);
+    } finally {
+      splash.remove();
+    }
+  });
+
+  it("keeps a consumer on the mounted provider across a locale module refresh", async () => {
+    const refreshed = await vi.importActual<typeof i18n>("./i18n.tsx?locale-reload");
+    expect(refreshed.I18nProvider).not.toBe(I18nProvider);
+    function ReloadedTitle() {
+      const { t } = refreshed.useI18n();
+      return <span>{t("app.name")}</span>;
+    }
+    act(() => { root.render(<I18nProvider><AppBoundary><ReloadedTitle /></AppBoundary></I18nProvider>); });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toBe("Nami Mail");
   });
 
   it("swaps in the fallback when a child throws during render", () => {

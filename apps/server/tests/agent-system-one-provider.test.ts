@@ -55,6 +55,59 @@ describe("SystemOneProvider (Jev decision adapter)", () => {
     expect(response.answers["worth-replying"]?.probabilities?.yes).toBeCloseTo(0.91);
   });
 
+  it("accepts TypeSafe's numeric Noul answers and snake_case usage without rounding", async () => {
+    const provider = new SystemOneProvider({
+      id: "provider-jev", endpoint: "https://api.typesafe.ai/v1/", model: "jev-latest",
+      fetchImpl: stubFetch(jsonResponse(200, {
+        model: "jev-1.14.0",
+        answers: { "worth-replying": { type: "noul", noul: 0.63 } },
+        usage: { input_tokens: 127, output_tokens: 9 },
+      })),
+    });
+    const answer = await provider.decide(decisionRequest);
+    expect(answer.answers["worth-replying"]?.noul).toBe(0.63);
+    expect(answer.usage).toEqual({ inputTokens: 127, outputTokens: 9 });
+  });
+
+  it.each([
+    {},
+    { reachable: { type: "noul" } },
+    { reachable: { type: "choice", choice: "yes" } },
+    { reachable: { type: "noul", noul: 1.1 } },
+  ])("does not report a healthy decision model for unusable answers %j", async (answers) => {
+    const provider = new SystemOneProvider({
+      id: "provider-jev", endpoint: "https://api.typesafe.ai/v1/", model: "jev-latest",
+      fetchImpl: stubFetch(jsonResponse(200, { model: "jev", answers })),
+    });
+    await expect(provider.healthCheck()).resolves.toMatchObject({
+      state: "unavailable", error: { code: "PROVIDER_ERROR", retryable: false },
+    });
+  });
+
+  it("preserves typed criteria and scores on a scale with more than two levels", async () => {
+    const questions = {
+      route: { type: "choice" as const, instructions: "Select a team", criteria: { support: "Technical", sales: "Commercial" } },
+      urgency: { type: "score" as const, instructions: "Rate urgency", criteria: ["Low", "Normal", "High"] },
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe("https://api.typesafe.ai/v1/systemone");
+      expect(JSON.parse(String(init?.body)).questions).toEqual(questions);
+      return Response.json({
+        model: "jev", answers: {
+          route: { type: "choice", choice: "support", confidence: 0.95, probabilities: { support: 0.95, sales: 0.05 } },
+          urgency: {
+            type: "score", score: 1.4, confidence: 0.55,
+            legend: { 0: "Low", 1: "Normal", 2: "High" }, probabilities: { 0: 0.1, 1: 0.4, 2: 0.5 },
+          },
+        },
+      });
+    });
+    const provider = new SystemOneProvider({ id: "provider-jev", endpoint: "https://api.typesafe.ai/v1", model: "jev-latest", fetchImpl });
+    const result = await provider.decide({ ...decisionRequest, questions });
+    expect(result.answers.urgency?.score).toBe(1.4);
+    expect(result.answers.route?.choice).toBe("support");
+  });
+
   it("maps auth, rate-limit and unavailable failures onto the shared provider error vocabulary", async () => {
     const provider = new SystemOneProvider({
       id: "provider-jev",

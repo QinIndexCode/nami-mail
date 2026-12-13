@@ -930,6 +930,8 @@ position:fixed
 {
 z-index:29
 }
+/* Keep notification actions below an open filter and its date controls. */
+.app-frame:has(>.list-filter-panel) .auto-reply-toast-stack { z-index:17 }
 .auto-reply-toast-stack.in-agent
 {
 bottom:max(130px, calc(env(safe-area-inset-bottom) + 118px));
@@ -1133,8 +1135,8 @@ transform:scale(.96)
 width:auto;
 left:12px;
 right:12px;
-top:max(16px, calc(env(safe-area-inset-top) + 8px));
-bottom:auto
+bottom:max(16px, calc(env(safe-area-inset-bottom) + 8px));
+max-height:45dvh
 }
 
 }

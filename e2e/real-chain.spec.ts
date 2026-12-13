@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { resolve } from "node:path";
 
 /**
@@ -75,8 +77,8 @@ async function expectBatchSettled(result: { jobId: string | null; updated: numbe
  * server-backed list. The first-run translation-terms gate is real state on a
  * fresh database, so it has to be dismissed exactly as a user would.
  */
-async function bootRealApp(page: Page): Promise<void> {
-  await page.goto("/");
+async function bootRealApp(page: Page, url = "/"): Promise<void> {
+  await page.goto(url);
   await expect(page.locator("#nami-splash")).toBeHidden({ timeout: 30_000 });
   const terms = page.locator(".translation-terms-card");
   if (await terms.isVisible().catch(() => false)) {
@@ -119,6 +121,109 @@ async function trackingPixelMessage(): Promise<string> {
 }
 
 test.describe("real chain (no demo fixtures)", () => {
+  test("desktop Agent receives a streamed answer after using a local MCP tool at 840x520", async ({ page, request }) => {
+    // Only the provider is scripted. The real client must discover the child
+    // process, call its advertised tool and return its result on the next turn.
+    const sums: number[] = [];
+    const chatToolCounts: number[] = [];
+    const chatQuestion = "请用普通对话回复一句问候";
+    let requestedTool = false;
+    const model = createServer(async (req, res) => {
+      if (req.url !== "/v1/chat/completions") return res.writeHead(404).end();
+      let body = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) body += chunk;
+      const turn = JSON.parse(body) as {
+        stream?: boolean;
+        tools?: { function: { name: string } }[];
+        messages: { role: string; tool_call_id?: string; content: string }[];
+      };
+      if (!turn.stream) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "本地计算" }, finish_reason: "stop" }] }));
+      }
+      const name = turn.tools?.find((tool) => /^mcp-server-.*_add$/.test(tool.function.name))?.function.name;
+      const result = turn.messages.find((message) => message.role === "tool" && message.tool_call_id === "fixture-add");
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const emit = (delta: object, finish: string | null = null) => {
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+      };
+      if (turn.messages.at(-1)?.content.includes(chatQuestion)) {
+        chatToolCounts.push(turn.tools?.length ?? 0);
+        emit({ role: "assistant", content: "你好，普通对话已收到。" });
+        emit({}, "stop");
+      } else if (!requestedTool && name && !result) {
+        requestedTool = true;
+        emit({ role: "assistant", tool_calls: [{
+          index: 0, id: "fixture-add", type: "function", function: { name, arguments: JSON.stringify({ a: 53, b: 50 }) },
+        }] });
+        emit({}, "tool_calls");
+      } else {
+        const output = result && JSON.parse(result.content);
+        const sum = output?.ok && output.data?.structuredContent?.sum;
+        if (typeof sum === "number") sums.push(sum);
+        emit({ role: "assistant", content: "本地工具计算结果为 " });
+        emit({ content: String(sum) });
+        emit({}, "stop");
+      }
+      res.end("data: [DONE]\n\n");
+    });
+    const created: string[] = [];
+    const create = async (resource: string, data: object) => {
+      const url = `${API}/api/agent/${resource}`;
+      const response = await request.post(url, { data });
+      expect(response.status()).toBe(201);
+      const { id } = await response.json() as { id: string };
+      created.push(`${url}/${id}`);
+      return id;
+    };
+    try {
+      model.listen(0, "127.0.0.1");
+      await once(model, "listening");
+      const address = model.address();
+      if (!address || typeof address === "string") throw new Error("Local test provider has no port");
+      const providerId = await create("providers", {
+        label: "本地测试模型", kind: "ollama", model: "fixture", endpoint: `http://127.0.0.1:${address.port}/v1`,
+        timeoutMs: 10_000, allowCloudMailContent: false, contextWindowTokens: 131_072, makeDefault: true,
+      });
+      const serverId = await create("mcp-servers", {
+        label: "本地计算", command: process.execPath, args: [resolve("apps/server/tests/fixtures/mock-mcp-server.mjs")],
+        timeoutMs: 5_000, enabled: true,
+      });
+      const check = await request.post(`${API}/api/agent/mcp-servers/${serverId}/check`, { data: {} });
+      expect(await check.json()).toMatchObject({ toolNames: expect.arrayContaining(["add"]) });
+      // The real-chain database can retain older chats across test runs.
+      const title = `本地计算测试 ${address.port}`;
+      await create("conversations", { title, providerId });
+      await page.setViewportSize({ width: 840, height: 520 });
+      await bootRealApp(page, "/?desktop=1&platform=win32");
+      await page.locator(".agent-launch-button").first().click();
+      await expect(page.locator(".agent-conversation-title h1")).toHaveText(title);
+      const composer = page.locator("#agent-composer");
+      await expect(composer).toBeEnabled();
+      await composer.fill("用本地计算工具求 53 和 50 的和");
+      await page.locator(".agent-send-button").click();
+      await expect.poll(() => sums).toEqual([103]);
+      await expect(page.locator(".agent-transcript")).toContainText("本地工具计算结果为 103");
+      await expect(page.locator(".agent-tool-card.completed strong").filter({ hasText: /^add$/ })).toHaveCount(1);
+      await expect(composer).toBeInViewport();
+      const send = page.locator(".agent-send-button:not(.stop)");
+      await expect(send).toBeInViewport();
+
+      // Chat mode must not inherit any tools from the preceding Agent turn.
+      await page.getByRole("button", { name: "普通对话", exact: true }).click();
+      await composer.fill(chatQuestion);
+      await send.click();
+      await expect(page.locator(".agent-transcript")).toContainText("你好，普通对话已收到。");
+      expect(chatToolCounts).toEqual([0]);
+      expect(sums).toEqual([103]);
+    } finally {
+      model.close();
+      model.closeAllConnections();
+      for (const url of created.reverse()) await request.delete(url);
+    }
+  });
+
   test("oldest-first pagination starts globally at the oldest row and continues without gaps", async ({ page }) => {
     const expected = (await readFolderPages()).flat().reverse().map(({ id }) => id);
     expect(expected.length).toBeGreaterThan(100);
@@ -263,6 +368,17 @@ test.describe("real chain (no demo fixtures)", () => {
     await expect(page.locator(".mail-html img").first()).toHaveAttribute("src", /\/api\/images\/proxy\?url=.*messageId=/);
 
     expect(directRequests, "the renderer fetched the sender's image host directly").toEqual([]);
+  });
+
+  test("finds attachment filenames in the encrypted mailbox across pages", async ({ page }) => {
+    await bootRealApp(page);
+    await page.getByRole("button", { name: "搜索邮件", exact: true }).click();
+    await page.locator("#mail-search").fill("REPORT.pdf");
+    await expect(page.locator(".message-count")).toHaveText("102");
+    const list = page.locator(".message-list");
+    await expect(list.locator(".message-snippet mark").first()).toHaveText("report.pdf");
+    await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(list.locator('[data-message-id="e2e-attachment-102"] .message-snippet mark')).toHaveText("report.pdf");
   });
 
   test("shows server search hits beyond the preview when filtering for attachments", async ({ page }) => {

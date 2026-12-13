@@ -664,6 +664,11 @@ const contextChip = renderer.desktopDeepDiagnostic?.agent?.agentContextChip;
   assert.equal(localApiSmoke.microsoftRedirectUri, `http://localhost:${runtimePort}/api/oauth/microsoft/callback`);
   const rendererResponse = await fetchRenderer(renderer.rendererUrl);
   assert.match(rendererResponse.headers.get("content-security-policy") ?? "", /default-src 'self'/);
+  assert.doesNotMatch(
+    renderer.desktopDiagnostics.join("\n"),
+    /Insecure Content-Security-Policy/i,
+    "Neither the native splash nor the application should trigger Electron's CSP warning.",
+  );
   desktopSmokeReport.contentSecurityPolicy = true;
   await fs.access(path.join(temporaryUserData, "data", "nami-mail.db"));
   await fs.access(path.join(temporaryUserData, "data", "master.key.dpapi"));

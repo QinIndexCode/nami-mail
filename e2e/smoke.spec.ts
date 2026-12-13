@@ -81,7 +81,12 @@ test.describe("Nami Mail demo smoke", () => {
     await expect(settingsButton).toBeFocused();
   });
 
-  test("compose sends a demo message and shows a toast", async ({ page }) => {
+  test("compose sends a demo message and shows a toast without contacting model services", async ({ page }) => {
+    const modelRequests: string[] = [];
+    await page.route(/\/api\/agent\/(providers|polish)\b/, (route) => {
+      modelRequests.push(route.request().url());
+      return route.abort();
+    });
     await bootDemo(page);
 
     await page.locator(".compose-button").click();
@@ -90,10 +95,16 @@ test.describe("Nami Mail demo smoke", () => {
     await fillReact(page.locator("#compose-to"), "friend@example.com");
     await fillReact(page.locator("#compose-subject"), "E2E smoke");
     await fillReact(page.locator(".compose-body"), "Hello from the smoke test.");
+    const polish = page.locator(".compose-polish-button").first();
+    await expect(polish).toHaveAttribute("aria-disabled", "true");
+    await expect(polish).toHaveAttribute("data-tooltip", "演示模式下无法润色正文。");
+    // aria-disabled still permits native click events. The action must guard itself.
+    await polish.evaluate((button: HTMLButtonElement) => button.click());
 
     await page.locator(".compose-card button[type='submit']").click();
     await expect(page.locator(".compose-card")).not.toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".toast")).toBeVisible();
+    expect(modelRequests).toEqual([]);
   });
 
   test("agent workspace opens from the launch button", async ({ page }) => {

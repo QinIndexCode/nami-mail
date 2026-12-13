@@ -1,29 +1,29 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { hasVisibleAttachments } from "@nami/agent-contracts";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Archive, Inbox, Layers3, Mail, MailOpen, MousePointerClick, Paperclip, Plus, Search, Star, Trash2, X } from "lucide-react";
+import { Archive, Inbox, Layers3, ListFilter, Mail, MailOpen, MousePointerClick, Paperclip, Plus, Search, Star, Trash2, X } from "lucide-react";
 import type { MoveTarget } from "./api";
 import { messageFolderContext, messageMoveActions, type MessageFolderContext } from "./messageMoveActions";
-import type { MessageListQuery } from "./mailListState";
 import { useI18n } from "./i18n";
 import type { MailErrorPresentation } from "./errorPresentation";
 import { SenderAvatar, accountTone } from "./SenderAvatar";
 import { contextMenuItemIndexForKey } from "./contextMenu";
 import { formatMessageTime, localizeMessageLinks } from "./app/app-utils";
 import { isOwnSentMessage } from "./mailActions";
+import { mailSearchDetail } from "./mailListState";
 import { countThreadMessages } from "./threads";
 import type { Account, AppSettings, Message } from "./types";
-
-type MailView = MessageListQuery["messageView"];
 
 export type MessageListEmptyState = {
   title: string;
   description: string;
-  canClearSearch: boolean;
+  clearSearch?: () => void;
+  clearFilters?: () => void;
 };
 
 type MessageListProps = {
   loading: boolean;
+  searchTerm?: string;
   /** Identity of the settled data snapshot. App bumps it in the same batch
    *  that swaps the row data, so the viewport is a fresh element that can
    *  fade in, and it remounts exactly once per switch — never per request
@@ -35,8 +35,7 @@ type MessageListProps = {
   selectedId: string | null;
   selectionMode: boolean;
   selectedMessageIds: ReadonlySet<string>;
-  view: MailView;
-  unreadViewRecentlyReadIds: ReadonlySet<string>;
+  unreadViewRecentlyReadIds?: ReadonlySet<string>;
   threadById: Map<string, Message[]>;
   listDensity: AppSettings["listDensity"];
   avatarGravatarEnabled: boolean;
@@ -48,7 +47,6 @@ type MessageListProps = {
   messageButtonRefs: RefObject<Map<string, HTMLButtonElement>>;
   onReconnect: () => void;
   onAddAccount: () => void;
-  onClearSearch: () => void;
   onOpenMessage: (message: Message) => void;
   onToggleSelected: (id: string) => void;
   /** Selects every row between the previous selection click and the clicked
@@ -123,6 +121,7 @@ export function messageListTargetIndexForKey(
 
 type MessageListRowProps = {
   message: Message;
+  searchTerm?: string;
   index: number;
   virtualStart: number;
   selected: boolean;
@@ -148,6 +147,15 @@ type MessageListRowProps = {
   onQuickMoveMessage: (message: Message, target: MoveTarget) => void;
   folderContext?: MessageFolderContext;
 };
+
+/** Render literal text, including filenames containing markup or regex characters. */
+function highlightMatch(text: string, needle: string) {
+  if (!needle) return text;
+  const start = text.toLowerCase().indexOf(needle);
+  if (start === -1) return text;
+  const end = start + needle.length;
+  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
 
 /**
  * One virtualized mail row. Memoized so virtualizer-driven list re-renders
@@ -180,6 +188,11 @@ export const MessageListRow = memo(function MessageListRow(props: MessageListRow
   // the screen-reader label needs the same text, or it announces a subjectless
   // selection with a dangling gap.
   const subjectLabel = message.subject.trim() ? message.subject : t("mail.message.noSubject");
+  const person = ownSent && message.to[0] ? t("mail.reader.toRecipient", { recipient: rowPerson.name || rowPerson.address }) : rowPerson.name || rowPerson.address;
+  const needle = props.searchTerm?.trim().toLowerCase() ?? "";
+  const snippet = localizeMessageLinks(message.snippet, locale);
+  const detail = needle && ![person, subjectLabel, snippet].some((text) => text.toLowerCase().includes(needle))
+    ? mailSearchDetail(message, needle) : undefined;
   return (
     <div className="message-list-row" role="listitem" style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualStart}px)` }}>
       <button tabIndex={tabbable ? 0 : -1} data-index={index} data-message-id={message.id} data-tour-target="mail-row" ref={buttonRefCallback} className={className} aria-pressed={selectionMode ? multiSelected : undefined} aria-haspopup="menu" onContextMenu={(event) => { event.preventDefault(); if (!selectionMode) onOpenContextMenu(message, event.clientX, event.clientY); }} onClick={(event) => onRowClick(message, index, event)}>
@@ -187,17 +200,19 @@ export const MessageListRow = memo(function MessageListRow(props: MessageListRow
         {selectionMode && <span className={`selection-checkbox ${multiSelected ? "checked" : ""}`} aria-hidden="true" />}
         <SenderAvatar name={rowPerson.name} address={rowPerson.address} tone={accountTone(rowPerson.address)} gravatarEnabled={gravatarEnabled} bimiEnabled={bimiEnabled} />
         <span className="message-copy">
-          <span className="message-meta"><strong>{ownSent && message.to[0] ? t("mail.reader.toRecipient", { recipient: rowPerson.name || rowPerson.address }) : (rowPerson.name || rowPerson.address)}</strong><time>{formatMessageTime(message.sentAt, locale)}</time></span>
-          <span className="message-subject">{subjectLabel}</span>
-          <span className="message-snippet">{localizeMessageLinks(message.snippet, locale)}</span>
+          <span className="message-meta"><strong>{highlightMatch(person, needle)}</strong><time>{formatMessageTime(message.sentAt, locale)}</time></span>
+          <span className="message-subject">{highlightMatch(subjectLabel, needle)}</span>
+          <span className="message-snippet">{detail
+            ? <>{t(`compose.${detail.field}`)} · {highlightMatch(detail.text, needle)}</>
+            : highlightMatch(snippet, needle)}</span>
           <span className="message-tags"><i>{message.accountEmail.split("@")[0]}</i>{message.moveLocationUnverified && <i className="message-local-copy">{t("mail.messageLocalReadOnly")}</i>}{threadSize > 1 && <span className="thread-count-badge" data-tooltip={t("mail.thread.count", { count: threadSize })} aria-label={t("mail.thread.count", { count: threadSize })}><Layers3 size={12} />{threadSize}</span>}{rowHasAttachments && <Paperclip size={13} />}{message.flagged && <Star size={13} fill="currentColor" />}</span>
         </span>
         {!message.seen && <span className="unread-dot" />}
       </button>
       <span className="row-quick-actions">
-        <button type="button" aria-label={message.flagged ? t("mail.action.unstar") : t("mail.action.star")} data-tooltip={message.flagged ? t("mail.action.unstar") : t("mail.action.star")} className={message.flagged ? "row-quick-action active-star" : "row-quick-action"} onClick={() => onQuickToggleStar(message)}><Star size={15} fill={message.flagged ? "currentColor" : "none"} /></button>
+        <button type="button" tabIndex={tabbable ? 0 : -1} aria-label={message.flagged ? t("mail.action.unstar") : t("mail.action.star")} data-tooltip={message.flagged ? t("mail.action.unstar") : t("mail.action.star")} className={message.flagged ? "row-quick-action active-star" : "row-quick-action"} onClick={() => onQuickToggleStar(message)}><Star size={15} fill={message.flagged ? "currentColor" : "none"} /></button>
         {messageMoveActions(props.folderContext ?? "other").map((action) => (
-          <button key={action.target} type="button" aria-label={t(action.labelKey)} data-tooltip={t(action.labelKey)} className="row-quick-action" onClick={() => onQuickMoveMessage(message, action.target)}>
+          <button key={action.target} type="button" tabIndex={tabbable ? 0 : -1} aria-label={t(action.labelKey)} data-tooltip={t(action.labelKey)} className="row-quick-action" onClick={() => onQuickMoveMessage(message, action.target)}>
             {action.target === "inbox" ? <Inbox size={15} /> : action.target === "archive" ? <Archive size={15} /> : <Trash2 size={15} />}
           </button>
         ))}
@@ -224,7 +239,6 @@ function MessageList(props: MessageListProps): React.JSX.Element {
     selectedId,
     selectionMode,
     selectedMessageIds,
-    view,
     unreadViewRecentlyReadIds,
     threadById,
     listDensity,
@@ -235,7 +249,6 @@ function MessageList(props: MessageListProps): React.JSX.Element {
     messageButtonRefs,
     onReconnect,
     onAddAccount,
-    onClearSearch,
     onOpenMessage,
     onToggleSelected,
     onSelectRange,
@@ -541,10 +554,11 @@ function MessageList(props: MessageListProps): React.JSX.Element {
           data-switching={loading ? "true" : undefined}
           key={displayListKey ?? "empty"}
         >
-          {displayEmptyState.canClearSearch ? <Search size={24} /> : <Mail size={24} />}
-          <h3>{displayEmptyState.title}</h3>
+          {displayEmptyState.clearFilters ? <ListFilter size={24} /> : displayEmptyState.clearSearch ? <Search size={24} /> : <Mail size={24} />}
+          <h3 aria-live="polite">{displayEmptyState.title}</h3>
           <p>{displayEmptyState.description}</p>
-          {displayEmptyState.canClearSearch && <button className="secondary-button" type="button" onClick={onClearSearch}>{t("mail.clearSearch")}</button>}
+          {displayEmptyState.clearFilters && <button className="secondary-button" type="button" onClick={displayEmptyState.clearFilters}>{t("mail.filter.clear")}</button>}
+          {displayEmptyState.clearSearch && <button className="secondary-button" type="button" onClick={displayEmptyState.clearSearch}>{t("mail.clearSearch")}</button>}
         </div>
       )}
       {showList && (
@@ -571,6 +585,7 @@ function MessageList(props: MessageListProps): React.JSX.Element {
             <MessageListRow
               key={virtualItem.key}
               message={message}
+              searchTerm={props.searchTerm}
               index={virtualItem.index}
               virtualStart={virtualItem.start}
               selected={selectedId === message.id}
@@ -578,7 +593,7 @@ function MessageList(props: MessageListProps): React.JSX.Element {
               unread={!message.seen}
               selectionMode={selectionMode}
               multiSelected={selectionMode && selectedMessageIds.has(message.id)}
-              recentlyReadInUnread={view === "unread" && message.seen && unreadViewRecentlyReadIds.has(message.id)}
+              recentlyReadInUnread={message.seen && unreadViewRecentlyReadIds?.has(message.id) === true}
               threadSize={threadSize}
               gravatarEnabled={avatarGravatarEnabled}
               bimiEnabled={avatarBimiEnabled}

@@ -74,11 +74,13 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 
 ## Providers and translation
 
-Providers are authorized by capability, not vendor name. The current source ships four native provider adapters: OpenAI-compatible (also covers local Ollama), Anthropic Claude, Google Gemini, and OpenAI Responses. All fully support streaming, tool calling, health checks, and multimodal vision capabilities. Other raw kinds (such as custom) remain reserved in the underlying contracts.
+The runtime selects a path by [model role and capability](providers.en.md). General chat supports OpenAI-compatible endpoints (including local Ollama), Anthropic Claude, Google Gemini and OpenAI Responses. The ChatGPT plan integration is limited to manual text chat. System One / Jev returns decision probabilities through `decide()`. A chat model drafts the reply.
+
+`AgentRunEngine` prepares conversation context for Chat and the mail assistant. Translation, polishing, retrieval expansion and auto-reply text requests use `collectAuxiliaryChatText`, which applies any configured output limit and disables tools. Both text paths reach the provider through `AgentRuntime.streamChat`.
 
 - Cloud mail-content egress is off by default. A user must explicitly consent in visible settings, and UI must name the provider, model, scope, and outgoing context.
 - API keys belong only in secure credential storage or DPAPI-protected configuration, never ordinary settings, logs, browser state, or IPC output.
-- Message translation is separate from Agent providers: opt-in and user-triggered, retaining its existing accuracy notice. It never automatically translates mail; the body goes to the endpoint of the chosen translation path (built-in free translation, a LibreTranslate-compatible service, or LLM translation).
+- Users initiate message translation. The built-in free service and LibreTranslate-compatible endpoints have their own translation path. LLM translation sends the body to the selected model through the text request path above.
 
 ## Update and failure boundary
 

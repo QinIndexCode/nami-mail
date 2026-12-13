@@ -160,11 +160,11 @@ describe("list search LIKE planning and results", () => {
   });
 
   it("uses the trigram index for every OR-ed column of a 3+ character query", () => {
-    // One scan per column, and each one goes through the trigram index
-    // (`0:L<n>`); `MULTI-INDEX OR` itself is fine here — it is the union of
-    // four *indexed* scans, which is exactly what the ESCAPE-free LIKE buys.
+    // One scan per searched column, and each one goes through the trigram
+    // index (`0:L<n>`); `MULTI-INDEX OR` itself is fine here — it is the union
+    // of seven *indexed* scans, which is exactly what the ESCAPE-free LIKE buys.
     const scans = ftsScans(db, "quarterly");
-    expect(scans).toHaveLength(4);
+    expect(scans).toHaveLength(7);
     for (const scan of scans) expect(scan).toMatch(/VIRTUAL TABLE INDEX 0:L\d/);
   });
 

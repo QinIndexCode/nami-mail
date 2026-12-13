@@ -2,6 +2,116 @@ import { expect, test } from "@playwright/test";
 import { bootDemo } from "./helpers";
 
 test.describe("Nami Mail message interactions", () => {
+  test("finds a file by name and clears an empty filter without losing the search or sort", async ({ page }) => {
+    await bootDemo(page);
+    await page.locator(".search-toggle").click();
+    await page.locator("#mail-search").fill("july-review-notes.pdf");
+    const rows = page.locator(".message-item");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("Mira Studio");
+    await expect(rows.locator(".message-snippet mark")).toHaveText("july-review-notes.pdf");
+    const trigger = page.getByRole("button", { name: "排序与筛选", exact: true });
+    await trigger.click();
+    const menu = page.getByRole("menu", { name: "排序与筛选" });
+    await page.keyboard.press("ArrowDown");
+    const oldest = menu.getByRole("menuitemradio", { name: "最早优先" });
+    await expect(oldest).toBeFocused();
+    await page.keyboard.press("Enter");
+    await menu.getByRole("radio", { name: "代码", exact: true }).click();
+    await expect(menu.getByRole("menuitemradio", { name: "仅带附件" })).toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(page.getByRole("heading", { name: "没有符合筛选条件的邮件" })).toBeVisible();
+    await expect(page.locator(".list-status-bar")).toContainText("代码");
+    await page.locator(".empty-state").getByRole("button", { name: "清除筛选" }).click();
+    await expect(trigger).toBeFocused();
+    await expect(page.locator("#mail-search")).toHaveValue("july-review-notes.pdf");
+    await expect(rows).toHaveCount(1);
+    await trigger.click();
+    await expect(oldest).toBeChecked();
+    await expect(menu.getByRole("menuitemradio", { name: "全部邮件" })).toBeChecked();
+    await expect(menu.getByRole("radio", { name: "全部类型" })).toBeChecked();
+  });
+
+  test("keeps search and filter controls reachable in a dark 840x520 desktop window", async ({ page }) => {
+    await page.setViewportSize({ width: 840, height: 520 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.addInitScript(() => localStorage.setItem("nami-mail.locale-preference", "en-US"));
+    await bootDemo(page, "/?demo=1&desktop=1&platform=win32");
+    const header = page.locator(".column-header");
+    const title = header.getByRole("heading", { name: "Inbox", exact: true });
+    await expect(title).toBeVisible();
+    expect(await title.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await header.getByRole("button", { name: "Search mail", exact: true }).click({ timeout: 5000 });
+    const search = page.locator("#mail-search");
+    await search.fill("july-review-notes.pdf");
+    const scope = page.getByRole("radiogroup", { name: "Search scope" });
+    await scope.getByRole("radio", { name: "This view" }).focus();
+    await page.keyboard.press("ArrowRight");
+    const global = scope.getByRole("radio", { name: "All mail" });
+    await expect(global).toBeFocused();
+    await expect(global).toBeChecked();
+    await header.getByRole("button", { name: "Sort & filter" }).click();
+    const menu = page.getByRole("menu", { name: "Sort & filter" });
+    await menu.getByRole("radio", { name: "Code", exact: true }).click();
+    await page.keyboard.press("Home");
+    await expect(menu.getByRole("radio", { name: "Any type" })).toBeChecked();
+    await expect(menu.getByRole("menuitemradio", { name: "With attachments" })).toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(search).toBeVisible();
+    const reset = page.locator(".active-mail-filter");
+    await expect(reset).toBeInViewport();
+    await reset.click();
+    await expect(global).toBeChecked();
+    await expect(search).toHaveValue("july-review-notes.pdf");
+  });
+
+  test("keeps quick actions visible while tabbing into the active row", async ({ page }) => {
+    await bootDemo(page);
+    const active = page.locator('.message-item[tabindex="0"]');
+    await active.focus();
+    await page.keyboard.press("Tab");
+    const actions = page.locator('.message-item[tabindex="0"] + .row-quick-actions');
+    await expect(actions.getByRole("button").first()).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Tab");
+    await expect(actions.getByRole("button").nth(1)).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await expect(page.locator('.message-item[tabindex="-1"] + .row-quick-actions button[tabindex="0"]')).toHaveCount(0);
+  });
+
+  test("opens dates above notifications with an empty search field at 1120x680", async ({ page }) => {
+    await page.setViewportSize({ width: 1120, height: 680 });
+    await bootDemo(page, "/?demo=1&desktop=1&platform=win32");
+    const title = page.locator(".column-header h1");
+    expect(await title.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+    await page.locator(".search-toggle").click();
+    const search = page.locator("#mail-search");
+    await expect(search).toBeFocused();
+    await page.locator(".list-filter-toggle").click();
+    const menu = page.getByRole("menu", { name: "排序与筛选" });
+    await expect(menu).toBeVisible();
+    await expect(page.locator(".auto-reply-toast")).toBeVisible();
+    await menu.getByRole("button", { name: "开始日期" }).click({ timeout: 5000 });
+    await expect(page.locator(".date-picker-panel")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeVisible();
+    await expect(search).toBeVisible();
+  });
+
+  test("distinguishes an empty filter from an empty inbox and lets the toolbar restore it", async ({ page }) => {
+    await bootDemo(page);
+    const trigger = page.getByRole("button", { name: "排序与筛选" });
+    await trigger.click();
+    await page.getByRole("radio", { name: "代码", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "没有符合筛选条件的邮件" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "收件箱为空" })).toHaveCount(0);
+    await page.locator(".list-status-bar").getByRole("button", { name: /清除筛选.*代码/ }).click();
+    await expect(trigger).toBeFocused();
+    await expect(page.locator(".message-item").first()).toBeVisible();
+  });
+
   test("hover reveals quick actions and starring toggles the row state", async ({ page }) => {
     await bootDemo(page);
 

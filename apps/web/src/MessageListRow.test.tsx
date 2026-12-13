@@ -102,6 +102,30 @@ describe("MessageListRow", () => {
     return container.querySelector(".message-item") as HTMLButtonElement;
   }
 
+  it("explains a filename or Cc hit and renders a literal, safe highlight", () => {
+    const message = makeMessage({
+      cc: [{ name: "Ada", address: "ada@example.org" }],
+      attachments: [{ filename: "<b>[Q2].PDF", partId: "2", contentType: "application/pdf", size: 32, related: false, disposition: "attachment" }],
+    });
+    renderRow(message, { searchTerm: "[q2].pdf" });
+    expect(container.querySelector(".message-snippet")?.textContent).toBe("附件 · <b>[Q2].PDF");
+    expect(container.querySelector("mark")?.textContent).toBe("[Q2].PDF");
+    expect(container.querySelector(".message-snippet b")).toBeNull();
+    renderRow(message, { searchTerm: "ada@example.org" });
+    expect(container.querySelector(".message-snippet")?.textContent).toBe("抄送 · Ada ada@example.org");
+    renderRow(message, { searchTerm: "hello" });
+    expect(container.querySelector(".message-subject mark")?.textContent).toBe("Hello");
+    expect(container.querySelector(".message-snippet")?.textContent).toBe(message.snippet);
+  });
+
+  it("keeps only the active row's quick actions in the tab order", () => {
+    const tabStops = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".row-quick-action")).map((button) => button.tabIndex);
+    renderRow(makeMessage());
+    expect(tabStops()).toEqual([-1, -1, -1]);
+    renderRow(makeMessage(), { tabbable: true });
+    expect(tabStops()).toEqual([0, 0, 0]);
+  });
+
   it("registers the row button for scroll anchoring and measures it, then unregisters on unmount", () => {
     renderRow(makeMessage());
     expect(buttonRefs.current.get("msg-1")).toBe(rowButton());

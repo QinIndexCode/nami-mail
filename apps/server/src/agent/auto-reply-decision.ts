@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isAgentErrorShape } from "./provider-common.js";
 import { AgentServiceError } from "./agent-shared.js";
 import type { LlmProvider, ProviderDecisionAnswer } from "@nami/agent-contracts";
@@ -26,6 +27,8 @@ export type AutoReplyEvaluationInput = {
   draftProviderId?: string | null;
   /** Minimum "worth replying" probability for the typed decision strategy. */
   decisionThreshold?: number;
+  /** Stops background review and drafting when the host is closing. */
+  signal?: AbortSignal;
 };
 
 export type AutoReplyEvaluationResult = {
@@ -70,20 +73,7 @@ export function parseAutoReplyEvaluation(output: string): AutoReplyEvaluationRes
  * so the pipeline never sends a reply it cannot demonstrate was intended.
  */
 export function parseAutoReplyDecision(output: string): { replyValue: "high" | "low"; sensitive: boolean } {
-  const cleaned = output.trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch {
-    parsed = undefined;
-  }
-  const value = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? parsed as Record<string, unknown>
-    : undefined;
-  const replyValue = value && value.replyValue === "high" ? "high" : "low";
-  const sensitive = value?.sensitive === true;
+  const { replyValue, sensitive } = parseAutoReplyEvaluation(output);
   return { replyValue, sensitive };
 }
 
@@ -97,32 +87,31 @@ const DECISION_RETRY_DELAYS_MS = [500, 1_000] as const;
  * evaluation is a permanently skipped reply. Errors the provider mapped as
  * non-retryable (bad credentials, cancellation) rethrow immediately.
  */
-export async function withDecisionRetry<T>(run: () => Promise<T>): Promise<T> {
+export async function withDecisionRetry<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await run();
+      signal?.throwIfAborted();
+      const result = await run();
+      signal?.throwIfAborted();
+      return result;
     } catch (error) {
+      signal?.throwIfAborted();
       const retryable = error instanceof AgentServiceError
         ? error.retryable
         : isAgentErrorShape(error)
           ? error.retryable
           : false;
       if (!retryable || attempt >= DECISION_RETRY_DELAYS_MS.length) throw error;
-      await new Promise((resolve) => setTimeout(resolve, DECISION_RETRY_DELAYS_MS[attempt]));
+      await delay(DECISION_RETRY_DELAYS_MS[attempt]!, undefined, { signal });
     }
   }
 }
 
-/**
- * The calibrated "yes" probability of a `noul` answer. The response carries
- * labelled probabilities when the model reports its legend, and the bare
- * boolean otherwise; the boolean fallback keeps a legend-less answer usable
- * instead of silently reading as a permanent "no".
- */
+/** Jev returns the probability directly. Preserve legacy boolean gateways. */
 export function noulYesProbability(answer: ProviderDecisionAnswer): number {
+  if (typeof answer.noul === "number") return answer.noul;
   const yesEntry = Object.entries(answer.probabilities ?? {}).find(([label]) => /\b(yes|true|affirmative)\b/i.test(label));
   if (yesEntry) return yesEntry[1];
-  if (typeof answer.score === "number") return answer.score;
   return answer.noul === true ? 1 : 0;
 }
 
@@ -139,10 +128,11 @@ export async function evaluateAutoReplyWithDecisionAdapter(
   configuration: ProviderConfiguration,
   state: string,
   decisionThreshold: number | undefined,
+  signal?: AbortSignal,
 ): Promise<{ replyValue: "high" | "low"; sensitive: boolean; decision: AutoReplyDecisionAttribution }> {
   const threshold = decisionThreshold ?? 0.7;
   const response = await withDecisionRetry(() => adapter.decide({
-    requestId: `auto-reply-decision-${randomUUID()}`,
+    requestId: randomUUID(),
     providerId: configuration.id,
     model: configuration.model,
     state,
@@ -156,13 +146,16 @@ export async function evaluateAutoReplyWithDecisionAdapter(
         instructions: "判断这封邮件或对它的回复是否涉及敏感内容：密码、验证码、支付、银行卡、账户安全或可能暴露收件人隐私的内容答 yes。",
       },
     },
-  }));
+  }, { signal }), signal);
   const worthReplying = response.answers["worth-replying"];
   const isSensitive = response.answers["is-sensitive"];
-  const worthProbability = worthReplying ? noulYesProbability(worthReplying) : 0;
+  if (worthReplying?.type !== "noul" || isSensitive?.type !== "noul") {
+    throw new AgentServiceError("PROVIDER_ERROR", "判定模型未返回完整的回复价值和敏感性结果。", 502);
+  }
+  const worthProbability = noulYesProbability(worthReplying);
   return {
     replyValue: worthProbability >= threshold ? "high" : "low",
-    sensitive: isSensitive ? noulYesProbability(isSensitive) >= 0.5 : false,
+    sensitive: noulYesProbability(isSensitive) >= 0.5,
     decision: {
       providerId: configuration.id,
       strategy: "typed",

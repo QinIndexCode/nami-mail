@@ -23,6 +23,7 @@ import type { JsonValue } from "./broker-protocol.mjs";
 import type { SupportedBrokerTransport } from "./ipc-transport.mjs";
 
 const maxStdioLineLength = 1_000_000;
+const maxPendingToolCalls = 32;
 
 export const mcpReadOnlyToolNames: readonly ExternalReadMailMcpToolName[] = externalReadMailContracts.map((tool) => tool.mcpToolName);
 export const mcpWriteToolNames: readonly ExternalWriteMailMcpToolName[] = externalWriteMailContracts.map((tool) => tool.mcpToolName);
@@ -189,7 +190,7 @@ export class NamiMailMcpToolAdapter {
     if (!tool) {
       return mcpToolResult(failureEnvelope(requestId, toolError("TOOL_NOT_FOUND", "The requested NamiMail MCP tool is not available."), duration(startedAt, now)));
     }
-    const argumentsValue = input.arguments ?? {};
+    const argumentsValue = input.arguments === undefined ? {} : input.arguments;
     if (!isSafeJsonObject(argumentsValue)) {
       return mcpToolResult(failureEnvelope(requestId, toolError("TOOL_INPUT_INVALID", "NamiMail MCP tool arguments must be a JSON object."), duration(startedAt, now)));
     }
@@ -297,6 +298,8 @@ function mcpResultJsonValue(result: McpToolCallResult): JsonValue {
 
 export class NamiMailMcpStdioSession {
   private initialized = false;
+  private readonly calls = new Map<number | string, { cancelled: boolean }>();
+  private toolQueue = Promise.resolve();
 
   constructor(private readonly options: McpStdioSessionOptions) {
     if (!isProtocolVersion(options.mcpProtocolVersion)) throw agentDesktopError("INVALID_ARGUMENT", "The MCP protocol version is not valid.", false);
@@ -306,43 +309,64 @@ export class NamiMailMcpStdioSession {
     if (!isPlainObject(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string" || !isSafeJsonValue(value)) {
       return errorResponse(null, -32600, "Invalid JSON-RPC request.");
     }
-    const hasId = Object.prototype.hasOwnProperty.call(value, "id");
-    if (hasId && !isJsonRpcId(value.id)) return errorResponse(null, -32600, "Invalid JSON-RPC request id.");
-    const id = hasId ? value.id as McpJsonRpcId : null;
+    // Notifications cannot initialize a session or dispatch a write. Never
+    // turn an omitted id into a synthetic null-id response on stdout.
+    if (!Object.hasOwn(value, "id")) {
+      if (value.method === "notifications/cancelled" && isPlainObject(value.params)) {
+        const target = value.params.requestId;
+        if (typeof target === "number" || typeof target === "string") {
+          const call = this.calls.get(target);
+          if (call) call.cancelled = true;
+        }
+      }
+      return undefined;
+    }
+    if (!isJsonRpcId(value.id) || value.id === null) return errorResponse(null, -32600, "Invalid JSON-RPC request id.");
+    const id = value.id;
+    if (this.calls.has(id)) return errorResponse(null, -32600, "The MCP request id is already in use.");
     const params = Object.prototype.hasOwnProperty.call(value, "params") ? value.params : undefined;
     try {
       if (value.method === "initialize") {
-        if (!hasId || !isPlainObject(params) || typeof params.protocolVersion !== "string") return errorResponse(id, -32602, "MCP initialize requires a protocolVersion.");
+        if (!isPlainObject(params) || typeof params.protocolVersion !== "string") return errorResponse(id, -32602, "MCP initialize requires a protocolVersion.");
         if (!isSupportedMcpProtocolVersion(params.protocolVersion)) return errorResponse(id, -32602, "Unsupported MCP protocol version.", { code: "VERSION_MISMATCH" });
         this.initialized = true;
         return response(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {}, logging: {} }, serverInfo: { ...this.options.serverInfo } });
       }
-      if (value.method === "notifications/initialized") return undefined;
-      if (value.method === "notifications/cancelled") {
-        // Per MCP spec, a client sends this notification to cancel an in-flight
-        // request. Our stdio session processes requests sequentially, so there
-        // is no concurrent work to abort. Accept the notification gracefully.
-        return undefined;
-      }
-      if (value.method === "ping") return hasId ? response(id, {}) : undefined;
-      if (!this.initialized) return hasId ? errorResponse(id, -32002, "MCP session has not been initialized.", { code: "UNAUTHORIZED" }) : undefined;
+      if (value.method === "ping") return response(id, {});
+      if (!this.initialized) return errorResponse(id, -32002, "MCP session has not been initialized.", { code: "UNAUTHORIZED" });
       if (value.method === "logging/setLevel") {
         // Accept the level change notification/request. NamiMail MCP does not
         // emit structured log messages, so this is a no-op acknowledgement.
-        return hasId ? response(id, {}) : undefined;
+        return response(id, {});
       }
-      if (value.method === "tools/list") return hasId ? response(id, { tools: [...this.options.toolAdapter.listTools()] }) : undefined;
+      if (value.method === "tools/list") return response(id, { tools: [...this.options.toolAdapter.listTools()] });
       if (value.method === "tools/call") {
-        if (!hasId || !isPlainObject(params)) return errorResponse(id, -32602, "MCP tools/call requires an object params value.");
-        const result = await this.options.toolAdapter.callTool({
-          name: params.name,
-          ...(Object.prototype.hasOwnProperty.call(params, "arguments") ? { arguments: params.arguments } : {}),
+        if (!isPlainObject(params)) return errorResponse(id, -32602, "MCP tools/call requires an object params value.");
+        if (this.calls.size >= maxPendingToolCalls) return errorResponse(id, -32000, "Too many pending MCP tool calls.");
+        // Keep broker invocations serial: each signed request uses the counter
+        // persisted by the previous exchange. Control frames need no counter.
+        const call = { cancelled: false };
+        this.calls.set(id, call);
+        const operation = this.toolQueue.then(async () => {
+          if (call.cancelled) return;
+          const result = await this.options.toolAdapter.callTool({
+            name: params.name,
+            ...(Object.hasOwn(params, "arguments") ? { arguments: params.arguments } : {}),
+          });
+          // Once dispatched, a broker operation cannot be rolled back. Finish
+          // the exchange but do not send a late reply to a cancelled caller.
+          if (!call.cancelled) return response(id, mcpResultJsonValue(result));
         });
-        return response(id, mcpResultJsonValue(result));
+        this.toolQueue = operation.then(() => undefined, () => undefined);
+        try {
+          return await operation;
+        } finally {
+          this.calls.delete(id);
+        }
       }
-      return hasId ? errorResponse(id, -32601, "MCP method not found.") : undefined;
+      return errorResponse(id, -32601, "MCP method not found.");
     } catch {
-      return hasId ? errorResponse(id, -32603, "NamiMail MCP could not process the request.") : undefined;
+      return errorResponse(id, -32603, "NamiMail MCP could not process the request.");
     }
   }
 }
@@ -355,22 +379,35 @@ export type McpStdioRunOptions = McpStdioSessionOptions & {
 export async function runNamiMailMcpStdio(options: McpStdioRunOptions): Promise<void> {
   const session = new NamiMailMcpStdioSession(options);
   const lines = createInterface({ input: options.input, crlfDelay: Number.POSITIVE_INFINITY, terminal: false });
+  const pending = new Set<Promise<void>>();
+  const emit = (result: McpJsonRpcResponse | undefined) => {
+    if (result) options.output.write(`${JSON.stringify(result)}\n`);
+  };
   for await (const line of lines) {
     const text = String(line);
     if (text.length > maxStdioLineLength) {
-      options.output.write(`${JSON.stringify(errorResponse(null, -32700, "MCP stdio request exceeds the maximum line length."))}\n`);
+      emit(errorResponse(null, -32700, "MCP stdio request exceeds the maximum line length."));
       continue;
     }
     let request: unknown;
     try {
       request = JSON.parse(text);
     } catch {
-      options.output.write(`${JSON.stringify(errorResponse(null, -32700, "Invalid JSON-RPC message."))}\n`);
+      emit(errorResponse(null, -32700, "Invalid JSON-RPC message."));
       continue;
     }
-    const result = await session.handle(request);
-    if (result) options.output.write(`${JSON.stringify(result)}\n`);
+    const reply = session.handle(request).then(emit);
+    if (isPlainObject(request) && request.method === "tools/call") {
+      // Keep reading pings and cancellations while a tool waits for desktop
+      // confirmation. The session bounds pending calls and preserves order.
+      pending.add(reply);
+      // Leave failed writes in the set so the final await propagates the error.
+      void reply.then(() => pending.delete(reply), () => lines.close());
+    } else {
+      await reply;
+    }
   }
+  await Promise.all(pending);
 }
 
 export { mcpReadOnlyTools, mcpWriteTools };

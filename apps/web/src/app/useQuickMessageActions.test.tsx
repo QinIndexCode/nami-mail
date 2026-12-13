@@ -68,10 +68,10 @@ let loadCalls = 0;
 /** Pagination-preserving reconcile calls. */
 let reconcileCalls = 0;
 const toast = vi.fn();
+const setSelectedId = vi.fn();
 
 const snapshotContext = (): SnapshotContext => ({
   query: store.getQuery(),
-  view: "inbox",
   recentlyReadIds: new Set(),
   pendingArchiveMoves: [],
 });
@@ -81,7 +81,6 @@ function Harness() {
   const [messageFlagging, setMessageFlagging] = useState(false);
   const [messageAction, setMessageAction] = useState<MoveTarget | null>(null);
   const [selectedId] = useState("m1");
-  const viewRef = useRef<"inbox">("inbox") as { current: "inbox" };
   const loadRequestRef = useRef(0);
   const load = async () => { loadCalls += 1; };
   const reconcile = async () => { reconcileCalls += 1; };
@@ -92,7 +91,6 @@ function Harness() {
     t: ((key: string) => key) as never,
     showToast: toast,
     store,
-    viewRef,
     messageFlagging,
     messageAction,
     setMessageFlagging,
@@ -104,7 +102,7 @@ function Harness() {
     reconcile,
     applyLocalSeenChange: (message, nextSeen) => store.applySeen([message.id], nextSeen),
     updateUnreadViewRecentlyRead: () => {},
-    setSelectedId: () => {},
+    setSelectedId,
   });
   displayed = state.messages;
   return null;
@@ -125,7 +123,7 @@ beforeEach(async () => {
     items: firstPage,
     total: 3,
     nextCursor: "cursor-page-2",
-  }, { query: store.getQuery(), view: "inbox", recentlyReadIds: new Set(), pendingArchiveMoves: [] });
+  }, snapshotContext());
   store.appendPage({ items: secondPage, total: 3, nextCursor: null }, snapshotContext());
   host = document.createElement("div");
   document.body.append(host);
@@ -221,5 +219,15 @@ describe("useQuickMessageActions", () => {
     await act(async () => { await current.clearSelectedSnooze(); });
     expect(reconcileCalls).toBe(3);
     expect(loadCalls).toBe(0);
+  });
+
+  it("keeps the reader open when clearing a snooze in a global search from Snoozed", async () => {
+    mocks.unsnooze.mockResolvedValue({ ok: true });
+    store.setQuery({ ...store.getQuery(), messageView: "snoozed", search: "report", searchScope: "all" });
+    await act(async () => { await current.clearSelectedSnooze(); });
+    expect(setSelectedId).not.toHaveBeenCalled();
+    store.setQuery({ ...store.getQuery(), searchScope: "view" });
+    await act(async () => { await current.clearSelectedSnooze(); });
+    expect(setSelectedId).toHaveBeenCalledWith(null);
   });
 });

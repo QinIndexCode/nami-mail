@@ -74,3 +74,15 @@ export const confirmationDecisionSchema = z.object({
 export type AgentConfirmationAction = z.infer<typeof agentConfirmationActionSchema>;
 export type ConfirmationRequest = z.infer<typeof confirmationRequestSchema>;
 export type ConfirmationDecision = z.infer<typeof confirmationDecisionSchema>;
+
+/** Native prompt sent over the private desktop bridge. The host owns the deadline. */
+export type ExternalConfirmationPrompt = {
+  confirmationId: string;
+  requestId: string;
+  toolName: string;
+  callerLabel: string;
+  deadlineMs: number;
+  title: string;
+  summary: string;
+  fields: readonly { label: string; value: string }[];
+};

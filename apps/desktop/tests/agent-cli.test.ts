@@ -51,10 +51,42 @@ test("CLI startup failures preserve JSON output and keep MCP stdout empty", () =
   assert.equal(envelope.error?.message, "NamiMail CLI could not start.");
   assert.equal(error.text(), "");
 
+  const parseFailureOutput = collectOutput();
+  assert.equal(emitDesktopCliStartupFailure({
+    ...streams,
+    output: parseFailureOutput.stream,
+    argv: ["accounts", "list", "--bogus", "value", "--output", "json"],
+  }), 3);
+  assert.equal((JSON.parse(parseFailureOutput.text()) as CliEnvelope).error?.code, "HOST_UNAVAILABLE");
+
   const mcpOutput = collectOutput();
   assert.equal(emitDesktopCliStartupFailure({ ...streams, output: mcpOutput.stream, argv: ["mcp", "start", "--output=json"] }), 3);
   assert.equal(mcpOutput.text(), "");
   assert.match(error.text(), /^HOST_UNAVAILABLE: NamiMail CLI could not start\./);
+});
+
+test("CLI parse failures honor an unambiguous JSON output request", async () => {
+  const output = collectOutput();
+  const error = collectOutput();
+  const exitCode = await runDesktopCli({
+    argv: ["accounts", "list", "--bogus", "value", "--output=json"],
+    version: "0.7.0",
+    userDataPath: "unused-profile-directory",
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: () => assert.fail("invalid CLI input must not access storage"),
+      decryptString: () => assert.fail("invalid CLI input must not access storage"),
+    },
+    input: Readable.from([]),
+    output: output.stream,
+    error: error.stream,
+    launchNamiMail: async () => assert.fail("invalid CLI input must not launch a host"),
+  });
+  assert.equal(exitCode, 2);
+  const envelope = JSON.parse(output.text()) as CliEnvelope;
+  assert.equal(envelope.success, false);
+  assert.equal(envelope.error?.code, "INVALID_ARGUMENT");
+  assert.equal(error.text(), "");
 });
 
 test("MCP start reports invalid launcher options to stderr even if JSON was requested", async () => {
@@ -567,6 +599,10 @@ test("CLI help lists accepted options for each read-only command", async () => {
   const accountsCmd = firstHelpCommand(accountsHelp, "accounts list help");
   assert.equal(accountsCmd.id, "accounts.list");
   assert.deepEqual((accountsCmd.options ?? []).map((o) => o.name), ["output", "profile"]);
+
+  const mcpHelp = await client.invoke(parse(["help", "mcp", "start"]));
+  const mcpCmd = firstHelpCommand(mcpHelp, "mcp start help");
+  assert.deepEqual(mcpCmd.options?.map((option) => option.name), ["profile"]);
 
   // General help: all commands should have an options array.
   const generalHelp = await client.invoke(parse(["help"]));

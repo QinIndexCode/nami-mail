@@ -24,7 +24,7 @@ import type { MailApplicationContext, MailApplicationService } from "./mail-appl
 import { applyAutoReplyScope, renderAutoReplyTemplate, sanitizeLinksForScreening, scanSensitiveKeywords, screenAutoReply, screeningIgnoreReasonText, senderDomain } from "./auto-reply-screening.js";
 import { type AutoReplyDecisionAttribution, type AutoReplyDecisionListOptions, type AutoReplyDecisionReason, type AutoReplyDecisionRecord, type EncryptedAutoReplyDecisionStore } from "./auto-reply-decisions.js";
 import type { AutoReplyEvaluationInput, AutoReplyEvaluationResult } from "./auto-reply-decision.js";
-import { parsedFlags, replySubject, scopeReasonText } from "./auto-reply-format.js";
+import { autoReplyPreview, parsedFlags, replySubject, scopeReasonText } from "./auto-reply-format.js";
 export { replySubject } from "./auto-reply-format.js";
 import { AutoReplyWorkQueue } from "./auto-reply-work.js";
 import { autoReplyUsageToday, trackAutoReplyDelivery, reconcileAutoReplyDeliveries, resumableAutoReplyDeliveries, retainAcceptedAutoReply } from "./auto-reply-delivery.js";
@@ -304,6 +304,7 @@ export class AutoReplyEngine {
 
   close(): void {
     this.work.close();
+    this.mailContextSignal.abort();
     if (this.deliveryTimer) clearInterval(this.deliveryTimer);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
@@ -313,12 +314,12 @@ export class AutoReplyEngine {
       this.settle(pending, "cancelled");
     }
     this.pending.clear();
-    this.mailContextSignal.abort();
   }
 
   // ── internal ─────────────────────────────────────────────────────────────
 
   private async processMessage(accountId: string, messageId: string, config: AutoReplyConfig): Promise<void> {
+    if (this.mailContextSignal.signal.aborted) return;
     if (autoReplyUsageToday(this.options.db, accountId, this.clock().slice(0, 10)) >= config.dailyLimitPerAccount) {
       this.recordLedger(messageId, accountId, "ignored", "message-only");
       this.rememberIgnored(accountId, messageId, "每日自动回复上限已达，本轮不再发送。");
@@ -435,8 +436,10 @@ export class AutoReplyEngine {
           decisionProviderId: config.decisionProviderId,
           draftProviderId: config.draftProviderId,
           decisionThreshold: config.decisionThreshold,
+          signal: this.mailContextSignal.signal,
         });
       } catch (error) {
+        if (this.mailContextSignal.signal.aborted) return;
         serverLog.warn({ messageId }, "Auto-reply evaluation failed", error);
         this.recordLedger(messageId, accountId, "failed", threadKey);
         this.rememberIgnored(accountId, messageId, "自动回复评估失败，已跳过。");
@@ -447,6 +450,7 @@ export class AutoReplyEngine {
         });
         return;
       }
+      if (this.mailContextSignal.signal.aborted) return;
       const trimmed = evaluation.replyText?.trim();
       if (evaluation.replyValue !== "high" || !trimmed) {
         this.recordLedger(messageId, accountId, "ignored", threadKey);
@@ -460,7 +464,7 @@ export class AutoReplyEngine {
         return;
       }
       replyText = trimmed;
-      sensitive = evaluation.sensitive === true;
+      sensitive = sensitive || evaluation.sensitive === true;
     }
     const skipConfirmation = config.mode === "template" && config.template.skipConfirmation;
     await this.requestConfirmation(accountId, messageId, payload, replyText, sensitive, threadKey, skipConfirmation);
@@ -475,6 +479,7 @@ export class AutoReplyEngine {
     threadKey: string,
     skipConfirmation: boolean,
   ): Promise<void> {
+    if (this.mailContextSignal.signal.aborted) return;
     if (!this.options.confirmationStore || (!this.options.desktopConfirmation && !this.options.webConfirmation)) {
       this.recordLedger(messageId, accountId, "failed", threadKey);
       this.rememberIgnored(accountId, messageId, "确认通道不可用，未发送自动回复。");
@@ -516,6 +521,7 @@ export class AutoReplyEngine {
     try {
       await this.options.confirmationStore.create(confirmation);
     } catch {
+      if (this.mailContextSignal.signal.aborted) return;
       const timer = this.timers.get(confirmation.id);
       if (timer) clearTimeout(timer);
       this.timers.delete(confirmation.id);
@@ -530,6 +536,7 @@ export class AutoReplyEngine {
       });
       return;
     }
+    if (this.mailContextSignal.signal.aborted) return;
     try {
       this.options.onEvent?.({
         kind: "pending",
@@ -549,6 +556,7 @@ export class AutoReplyEngine {
       serverLog.warn({ confirmationId: confirmation.id }, "Auto-reply pending event failed", error);
     }
     const outcome = await outcomePromise;
+    if (this.mailContextSignal.signal.aborted) return;
     this.pending.delete(confirmation.id);
     const timer = this.timers.get(confirmation.id);
     if (timer) clearTimeout(timer);
@@ -576,6 +584,7 @@ export class AutoReplyEngine {
   }
 
   private async sendReply(pending: EnginePending, threadKey: string): Promise<void> {
+    if (this.mailContextSignal.signal.aborted) return;
     const context: MailApplicationContext = {
       requestId: pending.confirmation.requestId,
       caller: autoReplyCaller,
@@ -596,10 +605,10 @@ export class AutoReplyEngine {
       trackAutoReplyDelivery(this.options.db, { messageId: pending.messageId, accountId: pending.accountId, threadKey,
         submissionId: prepared.submissionId, requestId: context.requestId, confirmationId: pending.confirmation.id }, this.clock());
       await this.options.mail.submitPreparedMail(context, prepared.submissionId);
-      this.reconcileDeliveries();
+      if (!this.mailContextSignal.signal.aborted) this.reconcileDeliveries();
     } catch (error) {
-      serverLog.warn({ messageId: pending.messageId }, "Auto-reply send failed", error);
       if (this.mailContextSignal.signal.aborted) return;
+      serverLog.warn({ messageId: pending.messageId }, "Auto-reply send failed", error);
       if (retainAcceptedAutoReply(this.options.db, this.options.masterKey, pending.messageId)) { this.reconcileDeliveries(); return; }
       this.recordLedger(pending.messageId, pending.accountId, "failed", threadKey);
       this.audit(pending.accountId, pending.confirmation.requestId, "auto-reply.send", "发送失败", "failed", pending.confirmation.id);
@@ -669,14 +678,6 @@ export class AutoReplyEngine {
     sensitive: boolean,
   ): ConfirmationRequest {
     const now = new Date();
-    const fields: { label: string; value: string }[] = [
-      { label: "收件人", value: payload.fromAddress || payload.fromName },
-      { label: "主题", value: replySubject(payload.subject) },
-      { label: "回复内容", value: replyText.slice(0, 1_800) },
-    ];
-    if (sensitive) {
-      fields.push({ label: "注意", value: "这封邮件涉及敏感主题，Agent 已复核，仍需你最终确认是否发送。" });
-    }
     const payloadHash = createHash("sha256").update(canonicalAgentJson({
       accountId,
       messageId,
@@ -694,11 +695,7 @@ export class AutoReplyEngine {
       oneTime: true,
       createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + CONFIRMATION_TTL_MS).toISOString(),
-      preview: {
-        title: sensitive ? "自动回复确认（敏感）" : "自动回复确认",
-        summary: `Agent 想回复 ${payload.fromName ? `${payload.fromName}（${payload.fromAddress}）` : payload.fromAddress} 的来信「${payload.subject}」。`,
-        fields,
-      },
+      preview: autoReplyPreview(payload, replyText, sensitive),
     };
   }
 

@@ -382,7 +382,7 @@ export default function SettingsModelProviderDialog({
             )}
 
             <Switch
-              checked={form.allowCloudMailContent}
+              checked={!isLocal && form.allowCloudMailContent}
               disabled={busy || isLocal}
               label={t("agent.providers.cloud.title")}
               tooltip={isLocal ? t("agent.providers.cloud.localOnly") : t("agent.providers.cloud.description")}

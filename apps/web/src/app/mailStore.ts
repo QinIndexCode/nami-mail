@@ -1,6 +1,8 @@
 import {
   appendMessageCursorChain,
   createPendingLocalState,
+  isGlobalMailSearch,
+  isUnreadList,
   matchesServerMessageQuery,
   mergePendingArchiveMoves,
   mergePendingLocalState,
@@ -12,7 +14,6 @@ import {
   unpinFlagOverride,
   type MessageListQuery,
   type MessageListSortOrder,
-  type MessageListView,
   type PendingArchiveMove,
   type PendingLocalState,
   type SidebarBadgeCounts,
@@ -66,7 +67,6 @@ export type MailSnapshot = {
 /** Everything a snapshot merge needs that does not come from the wire. */
 export type SnapshotContext = {
   query: MessageListQuery;
-  view: MessageListView;
   recentlyReadIds: ReadonlySet<string>;
   pendingArchiveMoves: readonly PendingArchiveMove[];
 };
@@ -172,7 +172,7 @@ export type MailStoreOptions = {
    * it. In a real session the counters stay whatever the last snapshot said
    * (contract §3.6 / I3) — never a local increment.
    */
-  deriveCounts?: (messages: readonly Message[], accounts: readonly Account[]) => { accounts: Account[]; stats: Stats };
+  deriveCounts?: (messages: readonly Message[], accounts: readonly Account[], query: MessageListQuery) => { accounts: Account[]; stats: Stats };
 };
 
 /**
@@ -205,6 +205,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
     pendingTargets,
   };
   let query: MessageListQuery = { accountId: "all", folder: "", search: "", messageView: "inbox" };
+  let queryScope = mailListScopeKey(query);
   let batch: { taskId: string; selection: readonly string[] } | null = null;
   const listeners = new Set<() => void>();
 
@@ -213,7 +214,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
     if (next.messages && options.deriveCounts) {
       // Demo fixture: re-derive exactly the numbers a server would have
       // answered from this same target state.
-      const derived = options.deriveCounts(next.messages, next.accounts ?? state.accounts);
+      const derived = options.deriveCounts(next.messages, next.accounts ?? state.accounts, query);
       patch = { ...next, accounts: derived.accounts, stats: derived.stats };
     }
     // The pending registry is a live Map shared with in-flight operations; only
@@ -236,11 +237,23 @@ export function createMailStore(options: MailStoreOptions): MailStore {
 
   const queryIncludes = (message: Message): boolean => {
     const matches = state.serverSearchMatches;
-    const matchedIds = matches && matches.scopeKey === mailListScopeKey(query) ? matches.ids : undefined;
+    const matchedIds = matches?.scopeKey === queryScope ? matches.ids : undefined;
     return matchesServerMessageQuery(message, state.accounts, query, undefined, matchedIds);
   };
-  /** The list is in the unread view, which is what makes a read a count change. */
-  const contextIsUnread = (): boolean => query.messageView === "unread";
+  // Only the active list total follows local edits. Sidebar counts still come
+  // from the server. Reversing an edit uses the same membership test.
+  const updateRows = (update: (message: Message) => Message, mayChangeMembership: boolean): void => {
+    let changed = false;
+    let delta = 0;
+    const messages = state.messages.map((message) => {
+      const next = update(message);
+      if (next === message) return message;
+      changed = true;
+      if (mayChangeMembership) delta += Number(queryIncludes(next)) - Number(queryIncludes(message));
+      return next;
+    });
+    if (changed) publish({ messages, total: Math.max(0, state.total + delta) });
+  };
 
   return {
     getState: () => state,
@@ -251,6 +264,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
     getMessages: () => state.messages,
     setQuery(next) {
       query = next;
+      queryScope = mailListScopeKey(next);
     },
     getQuery: () => query,
     setAccounts(update) {
@@ -262,6 +276,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
 
     adoptSnapshot(snapshot, context) {
       const accounts = normalizeAccounts(snapshot.accounts);
+      const unread = isUnreadList(context.query);
       const pendingMerge = mergePendingArchiveMoves(
         snapshot.items,
         context.pendingArchiveMoves,
@@ -273,7 +288,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
           pendingMerge.items,
           state.messages,
           context.recentlyReadIds,
-          context.view === "unread",
+          unread,
         ),
         state.messages,
         pendingTargets,
@@ -283,12 +298,13 @@ export function createMailStore(options: MailStoreOptions): MailStore {
         stats: snapshot.stats,
         messages: nextMessages,
         serverSearchMatches: serverSearchMatchesFor(context.query, snapshot.items, nextMessages),
-        total: nextMessageTotalForSnapshot(snapshot.total, pendingMerge.items.length, context.view === "unread"),
+        total: nextMessageTotalForSnapshot(snapshot.total, pendingMerge.items.length, unread),
       });
     },
 
     mergeSnapshot(snapshot, context) {
       const accounts = normalizeAccounts(snapshot.accounts);
+      const unread = isUnreadList(context.query);
       const pendingMerge = mergePendingArchiveMoves(
         snapshot.items,
         context.pendingArchiveMoves,
@@ -296,20 +312,26 @@ export function createMailStore(options: MailStoreOptions): MailStore {
         context.query,
       );
       const current = state.messages;
-      const currentIds = new Set(current.map((item) => item.id));
-      const freshById = new Map(pendingMerge.items.map((item) => [item.id, item]));
-      const additions = pendingMerge.items.filter((item) => !currentIds.has(item.id));
-      const merged = [...additions, ...current.map((item) => freshById.get(item.id) ?? item)];
+      // A complete page tells us exactly which rows disappeared. Trimming
+      // the previous list by length can keep a deleted hit and drop a live one.
+      const partial = snapshot.nextCursor !== null || snapshot.items.length < snapshot.total;
+      let merged = pendingMerge.items;
+      if (partial) {
+        const currentIds = new Set(current.map((item) => item.id));
+        const freshById = new Map(merged.map((item) => [item.id, item]));
+        const additions = merged.filter((item) => !currentIds.has(item.id));
+        merged = [...additions, ...current.map((item) => freshById.get(item.id) ?? item)];
+      }
       const nextMessages = mergeUnreadViewSnapshot(
         merged,
         current,
         context.recentlyReadIds,
-        context.view === "unread",
+        unread,
       );
       const withLocalPending = mergePendingLocalState(nextMessages, current, pendingTargets);
       // A poll snapshots the first page; anything the user loaded past it stays
       // unless the server says the view got shorter.
-      const settled = context.view === "unread" || snapshot.total >= withLocalPending.length
+      const settled = !partial || unread || snapshot.total >= withLocalPending.length
         ? withLocalPending
         : withLocalPending.slice(0, Math.max(0, snapshot.total));
       publish({
@@ -320,7 +342,7 @@ export function createMailStore(options: MailStoreOptions): MailStore {
         total: nextMessageTotalForSnapshot(
           snapshot.total,
           Math.max(pendingMerge.items.length, settled.length),
-          context.view === "unread",
+          unread,
         ),
       });
     },
@@ -340,36 +362,20 @@ export function createMailStore(options: MailStoreOptions): MailStore {
       publish({
         messages: chain.items,
         serverSearchMatches: serverSearchMatchesFor(context.query, page.items, chain.items),
-        total: nextMessageTotalForSnapshot(page.total, pendingMerge.items.length, context.view === "unread"),
+        total: nextMessageTotalForSnapshot(page.total, pendingMerge.items.length, isUnreadList(context.query)),
       });
     },
 
     applySeen(ids, seen) {
       const selected = new Set(ids);
-      let changed = 0;
-      const nextMessages = state.messages.map((message) => {
-        if (!selected.has(message.id) || message.seen === seen) return message;
-        changed += 1;
-        return withSeenFlag(message, seen);
-      });
-      if (!changed) return;
-      // The unread view is the one list whose membership is the count: reading
-      // a row removes it as soon as the local snapshot settles.
-      const total = contextIsUnread()
-        ? Math.max(0, state.total + (seen ? -changed : changed))
-        : state.total;
-      publish({ messages: nextMessages, total });
+      updateRows((message) => selected.has(message.id) && message.seen !== seen
+        ? withSeenFlag(message, seen) : message, isUnreadList(query));
     },
 
     applyFlag(ids, flagged) {
       const selected = new Set(ids);
-      let changed = false;
-      const nextMessages = state.messages.map((message) => {
-        if (!selected.has(message.id) || message.flagged === flagged) return message;
-        changed = true;
-        return withFlagged(message, flagged);
-      });
-      if (changed) publish({ messages: nextMessages });
+      updateRows((message) => selected.has(message.id) && message.flagged !== flagged
+        ? withFlagged(message, flagged) : message, query.messageView === "starred" && !isGlobalMailSearch(query));
     },
 
     applyMove(ids, destination, moveOptions = {}) {
@@ -466,14 +472,8 @@ export function createMailStore(options: MailStoreOptions): MailStore {
     },
 
     applySnooze(id, until) {
-      let changed = false;
-      const nextMessages = state.messages.map((message) => {
-        if (message.id !== id || message.snoozedUntil === until) return message;
-        changed = true;
-        return { ...message, snoozedUntil: until };
-      });
-      if (!changed) return;
-      publish({ messages: nextMessages });
+      updateRows((message) => message.id === id && message.snoozedUntil !== until
+        ? { ...message, snoozedUntil: until } : message, true);
     },
 
     removeAccount(accountId) {

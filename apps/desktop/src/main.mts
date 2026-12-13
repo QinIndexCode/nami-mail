@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, Notification, powerMonitor, safeStorage, session, shell, type NativeImage } from "electron";
 import { parse as parseDotenv } from "dotenv";
 import { randomBytes } from "node:crypto";
-import { externalPairingConfirmationPrefix } from "@nami/agent-contracts";
+import { externalPairingConfirmationPrefix, type ExternalConfirmationPrompt } from "@nami/agent-contracts";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -85,19 +85,8 @@ import { createServiceRestartCoordinator, isServiceLifecycleShuttingDown, servic
 import { registerRendererLocalStoreIpc } from "./renderer-local-store-ipc.mjs";
 
 type ExternalConfirmationRuntimeOptions = Readonly<{
-  request: (input: {
-    confirmationId: string;
-    requestId: string;
-    toolName: string;
-    callerLabel: string;
-    title: string;
-    summary: string;
-    fields: readonly { label: string; value: string }[];
-  }) => Promise<"approve" | "reject">;
+  request: (input: ExternalConfirmationPrompt) => Promise<"approve" | "reject">;
 }>;
-
-/** Payload the service sends back over the bridge for a confirmation request. */
-type ExternalConfirmationInput = Parameters<ExternalConfirmationRuntimeOptions["request"]>[0];
 
 type NewMailPayload = {
   id: string;
@@ -161,17 +150,20 @@ let serverProcessExpectedExit = false;
  */
 function createExternalConfirmationBridge(): ExternalConfirmationRuntimeOptions {
   return {
-    request: async ({ callerLabel, toolName, title, summary, fields }) => {
+    request: async ({ callerLabel, toolName, title, summary, fields, deadlineMs }) => {
       const window = mainWindow;
-      if (!window) return "reject";
+      const remaining = deadlineMs - Date.now();
+      if (!window || window.isDestroyed() || !Number.isSafeInteger(remaining) || remaining <= 0) return "reject";
       const detail = [
         nativeCopy("externalConfirmCaller", { caller: callerLabel }),
         nativeCopy("externalConfirmOperation", { tool: toolName }),
+        nativeCopy("externalConfirmExpiry", { seconds: Math.ceil(remaining / 1000) }),
         "",
         summary,
         ...fields.map((field) => `${field.label}: ${field.value}`),
       ].join("\n");
       const { response } = await dialog.showMessageBox(window, {
+        signal: AbortSignal.timeout(remaining),
         type: "question",
         title: nativeCopy("externalConfirmTitle"),
         message: title,
@@ -181,7 +173,7 @@ function createExternalConfirmationBridge(): ExternalConfirmationRuntimeOptions 
         cancelId: 1,
         noLink: true,
       });
-      return response === 0 ? "approve" : "reject";
+      return response === 0 && Date.now() < deadlineMs ? "approve" : "reject";
     },
   };
 }
@@ -983,7 +975,11 @@ function nativeSplashUrl(): string {
     // A missing logo still leaves a faithful wordmark splash.
   }
   const image = logoBase64 ? `<img class="logo" src="data:image/png;base64,${logoBase64}" alt=""/>` : "";
-  const html = `<!doctype html><html><head><meta charset="utf-8"/><style>
+  // This data URL is shown before the local server can supply its CSP header.
+  // The splash only needs its inline stylesheet and embedded logo.
+  const html = `<!doctype html><html><head><meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:"/>
+<style>
 html,body{margin:0;height:100%}
 body{display:flex;align-items:center;justify-content:center;background:${surfaceColor}}
 .content{display:flex;align-items:center;justify-content:center}
@@ -1369,7 +1365,7 @@ async function startLocalServiceInUtilityProcess(options: {
       onSettingsChanged: () => applyDesktopSettingsFromServer(),
       listExternalPairings: () => (desktopAgentBroker ? desktopAgentBroker.describePairings() : Promise.resolve([])),
       revokeExternalPairing: (clientId) => pairingApproval.revoke(clientId),
-      requestExternalConfirmation: (input) => createExternalConfirmationBridge().request(input as ExternalConfirmationInput),
+      requestExternalConfirmation: (input) => createExternalConfirmationBridge().request(input as ExternalConfirmationPrompt),
     });
 
     await startDesktopService(bridge, {

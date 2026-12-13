@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,12 +7,12 @@ import { setServerLogger } from "../src/logging.js";
 
 const fixturePath = fileURLToPath(new URL("./fixtures/mock-mcp-server.mjs", import.meta.url));
 
-function transport(overrides: { requestTimeoutMs?: number; env?: Record<string, string> } = {}) {
+function transport(overrides: { requestTimeoutMs?: number; connectTimeoutMs?: number; env?: Record<string, string> } = {}) {
   return {
     command: process.execPath,
     args: [fixturePath],
     requestTimeoutMs: overrides.requestTimeoutMs ?? 15_000,
-    connectTimeoutMs: 10_000,
+    connectTimeoutMs: overrides.connectTimeoutMs ?? 10_000,
     ...(overrides.env ? { env: overrides.env } : {}),
   };
 }
@@ -84,15 +85,50 @@ describe("McpStdioClient", () => {
     }
   });
 
-  it("rejects a slow request when its timeout expires", async () => {
-    const client = new McpStdioClient(transport({ requestTimeoutMs: 300 }));
+  it("answers peer requests without consuming a pending tool call with the same id", async () => {
+    const client = new McpStdioClient(transport({ requestTimeoutMs: 2_000 }));
     try {
       await client.connect();
-      const promise = client.callTool("slow", { delayMs: 5_000 });
-      await expect(promise).rejects.toMatchObject({ code: "TIMEOUT", retryable: true });
+      const ping = await client.callTool("peer_request", { method: "ping" });
+      expect(ping.content[0]?.text).toBe("{}");
+      const other = await client.callTool("peer_request", { method: "roots/list", id: "peer-1" });
+      expect(JSON.parse(other.content[0]?.text ?? "")).toMatchObject({ code: -32601 });
     } finally {
       client.close();
     }
+  });
+
+  it("never interprets malformed tool results as a successful empty operation", async () => {
+    const client = new McpStdioClient(transport());
+    try {
+      await client.connect();
+      for (const result of [{}, { content: "failed" }, { content: [], isError: "true" }, { content: [{ type: "text" }] }]) {
+        await expect(client.callTool("invalid_result", { result })).rejects.toMatchObject({ code: "PROTOCOL_ERROR" });
+      }
+      await expect(client.callTool("add", { a: 3, b: 4 })).resolves.toMatchObject({ structuredContent: { sum: 7 } });
+    } finally {
+      client.close();
+    }
+  });
+
+  it("rejects a slow request when its timeout expires and notifies the peer", async () => {
+    const client = new McpStdioClient(transport({ requestTimeoutMs: 300 }));
+    try {
+      await client.connect();
+      const { signal } = new AbortController();
+      const promise = client.callTool("slow", { delayMs: 5_000 }, { signal });
+      await expect(promise).rejects.toMatchObject({ code: "TIMEOUT", retryable: true });
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+      expect((await client.callTool("cancelled_count", {})).content[0]?.text).toBe("1");
+    } finally {
+      client.close();
+    }
+  });
+
+  it("does not start a local process for an already cancelled connection", async () => {
+    const client = new McpStdioClient(transport());
+    await expect(client.connect({ signal: AbortSignal.abort() })).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(client.isAlive).toBe(false);
   });
 
   it("cancels an in-flight request when the caller aborts", async () => {
@@ -103,6 +139,47 @@ describe("McpStdioClient", () => {
       const promise = client.callTool("slow", { delayMs: 5_000 }, { signal: controller.signal });
       controller.abort();
       await expect(promise).rejects.toMatchObject({ code: "CANCELLED" });
+      expect((await client.callTool("cancelled_count", {})).content[0]?.text).toBe("1");
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each([
+    ["initialization", "MOCK_MCP_HANG_INITIALIZE"],
+    ["tool discovery", "MOCK_MCP_HANG_TOOLS_LIST"],
+  ])("cancels a connection during %s and stops its child process", async (stage, variable) => {
+    const client = new McpStdioClient(transport({
+      connectTimeoutMs: 2_000,
+      requestTimeoutMs: 2_000,
+      env: { [variable]: "1" },
+    }));
+    const controller = new AbortController();
+    try {
+      const discovery = vi.spyOn(client, "listTools");
+      const connecting = client.connect({ signal: controller.signal });
+      const cancelled = expect(connecting).rejects.toMatchObject({ code: "CANCELLED" });
+      if (stage === "tool discovery") await vi.waitFor(() => expect(discovery).toHaveBeenCalledOnce());
+      expect(client.isAlive).toBe(true);
+      const prematureReady = client.isConnected;
+      controller.abort();
+      await cancelled;
+      expect(prematureReady).toBe(false);
+      expect(client.isConnected).toBe(false);
+      expect(client.isAlive).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("releases run cancellation listeners after handshake and successful calls", async () => {
+    const client = new McpStdioClient(transport());
+    const { signal } = new AbortController();
+    try {
+      await client.connect({ signal });
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+      await client.callTool("add", { a: 2, b: 3 }, { signal });
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
     } finally {
       client.close();
     }

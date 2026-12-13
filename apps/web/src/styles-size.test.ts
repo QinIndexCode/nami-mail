@@ -244,7 +244,8 @@ describe("styles.css size ratchet", () => {
   // 相对已提交的样式净增 62 行，实测 18_920，保留 12 行缓冲。
   // Translation and connection panels reuse shared spacing and controls. The measured total is 18_915.
   // 2026-12-12 保留写信操作栏，按邮件列宽调整搜索行和按钮，并限制筛选浮层高度。实测 18_940 行，保留 10 行缓冲。
-  const FROZEN_AGGREGATED_MAX_LINES = 18_950;
+  // 2026-12-12 整合筛选菜单、搜索范围、窄屏列头与键盘焦点样式。实测 18_936 行，保留 10 行缓冲。
+  const FROZEN_AGGREGATED_MAX_LINES = 18_946;
   const STALENESS_WINDOW = 900;
 
   it("maintains a clean, modular root entry stylesheet", () => {

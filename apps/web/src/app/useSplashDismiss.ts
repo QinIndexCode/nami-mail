@@ -9,10 +9,8 @@ import { readDemoPresentation } from "../demoPresentation";
  */
 export interface SplashDismiss {
   dismissSplash: () => void;
-  splashAnimationDoneRef: React.RefObject<boolean> & { current: boolean };
   splashDataDoneRef: React.RefObject<boolean> & { current: boolean };
   splashAgentDoneRef: React.RefObject<boolean> & { current: boolean };
-  splashDismissedRef: React.RefObject<boolean> & { current: boolean };
 }
 
 export function useSplashDismiss(): SplashDismiss {
@@ -52,9 +50,7 @@ export function useSplashDismiss(): SplashDismiss {
 
   return {
     dismissSplash,
-    splashAnimationDoneRef,
     splashDataDoneRef,
     splashAgentDoneRef,
-    splashDismissedRef,
   };
 }

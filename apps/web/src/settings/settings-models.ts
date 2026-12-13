@@ -164,7 +164,7 @@ export function providerVisualState(provider: AgentProviderSummary): ProviderVis
   return "configurationComplete";
 }
 
-/** Loopback endpoints never leave the machine, so cloud-mail consent is moot there. */
+/** Only the first hop is local. A proxy may forward the request to a cloud service. */
 export function isLoopbackEndpoint(endpoint: string): boolean {
   try {
     const hostname = new URL(endpoint.trim()).hostname.toLowerCase();

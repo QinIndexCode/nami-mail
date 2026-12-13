@@ -66,7 +66,7 @@ function message(overrides: Partial<Message> & { id: string }): Message {
   };
 }
 
-const emptyMessageList: MessageListEmptyState = { title: "没有邮件", description: "描述", canClearSearch: false };
+const emptyMessageList: MessageListEmptyState = { title: "没有邮件", description: "描述" };
 
 let container: HTMLDivElement;
 let root: Root;
@@ -80,7 +80,6 @@ function listProps(props: Partial<Parameters<typeof MessageList>[0]>) {
     selectedId: null,
     selectionMode: false,
     selectedMessageIds: new Set<string>(),
-    view: "inbox",
     unreadViewRecentlyReadIds: new Set<string>(),
     threadById: new Map(),
     listDensity: "comfortable",
@@ -91,7 +90,6 @@ function listProps(props: Partial<Parameters<typeof MessageList>[0]>) {
     messageButtonRefs: { current: new Map() },
     onReconnect: () => {},
     onAddAccount: () => {},
-    onClearSearch: () => {},
     onOpenMessage: () => {},
     onToggleSelected: () => {},
     onSelectRange: () => {},
@@ -326,8 +324,8 @@ describe("row quick actions reveal", () => {
     expect(stylesheet).not.toContain(".message-item:hover .row-quick-actions");
   });
 
-  it("keeps the quick actions reachable by keyboard focus on the row button", () => {
-    expect(stylesheet).toContain(".message-item:focus-visible+.row-quick-actions");
+  it("keeps actions visible as keyboard focus moves from the row into its buttons", () => {
+    expect(stylesheet).toContain(".message-list-row:has(:focus-visible) .row-quick-actions");
   });
 
   it("hides the quick actions in selection mode", () => {
@@ -377,10 +375,9 @@ describe("row quick actions reveal", () => {
     // The actions are absolutely positioned on the row's right edge; on hover
     // the message button widens its right padding so subject/snippet ellipsize
     // before the icons instead of running underneath them.
-    const hoverItem = stylesheet.match(/\.message-list-row:hover \.message-item\s*\{[^}]*\}/)?.[0] ?? "";
-    expect(hoverItem).toContain("padding-right:114px");
-    expect(stylesheet).toContain(":root[data-density=compact] .message-list-row:hover .message-item\n{\npadding-right:102px");
-    expect(stylesheet).toContain(".message-list-row:hover .message-item.selection-mode,.message-list-row:hover .message-item.recently-read-in-unread\n{\npadding-right:10px");
+    const interactiveRow = ".message-list-row:is(:hover,:has(:focus-visible)) .message-item:not(.selection-mode,.recently-read-in-unread)";
+    expect(stylesheet).toContain(`${interactiveRow}\n{\nbackground:var(--hover);\npadding-right:114px`);
+    expect(stylesheet).toContain(`:root[data-density=compact] ${interactiveRow}\n{\npadding-right:102px`);
     // Padding changes animate with the same cubic-bezier as the row highlight.
     expect(stylesheet).toContain("padding .18s cubic-bezier(.2,.8,.2,1)");
   });

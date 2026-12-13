@@ -72,11 +72,13 @@ export type SiwcOAuthTransport = {
     callbackUrl: string;
     redirectUri: string;
     codeVerifier: string;
+    state: string;
     nonce: string;
     hostId: string;
   }): Promise<SiwcExchangeResult>;
   refresh(input: {
     clientId: string;
+    subject: string;
     refreshToken: string;
     hostId: string;
   }): Promise<SiwcTokenResult>;
@@ -158,6 +160,7 @@ function oauthErrorCode(error: unknown): string | undefined {
 }
 
 function requiresReauthorization(error: unknown): boolean {
+  if (error instanceof SiwcOAuthError && error.code === "identity_mismatch") return true;
   const code = oauthErrorCode(error);
   if (code && REAUTHORIZATION_ERROR_CODES.has(code)) return true;
   if (!error || typeof error !== "object") return false;
@@ -329,6 +332,7 @@ export class ChatGptPlanOAuthService {
         callbackUrl,
         redirectUri: attempt.redirectUri,
         codeVerifier: attempt.codeVerifier,
+        state: attempt.state,
         nonce: attempt.nonce,
         hostId: attempt.hostId,
       });
@@ -496,6 +500,7 @@ export class ChatGptPlanOAuthService {
     try {
       refreshed = await this.transport.refresh({
         clientId: credential.clientId,
+        subject: credential.subject,
         refreshToken: credential.refreshToken,
         hostId: credential.hostId,
       });
@@ -640,7 +645,7 @@ export function createOAuth4WebApiTransport(input: {
 } = {}): SiwcOAuthTransport {
   const fetchImpl = input.fetchImpl ?? fetch;
   const now = input.now ?? (() => new Date());
-  const httpOptions = { [oauth.customFetch]: fetchImpl };
+  const httpOptions = { [oauth.customFetch]: fetchImpl, signal: () => AbortSignal.timeout(30_000) };
   let metadataPromise: Promise<oauth.AuthorizationServer> | undefined;
 
   const metadata = (): Promise<oauth.AuthorizationServer> => {
@@ -659,7 +664,7 @@ export function createOAuth4WebApiTransport(input: {
       const as = await metadata();
       const client: oauth.Client = { client_id: exchange.clientId };
       const callbackParameters = new URL(exchange.callbackUrl).searchParams;
-      const validated = oauth.validateAuthResponse(as, client, callbackParameters, callbackParameters.get("state") ?? undefined);
+      const validated = oauth.validateAuthResponse(as, client, callbackParameters, exchange.state);
       const response = await oauth.authorizationCodeGrantRequest(
         as,
         client,
@@ -675,6 +680,9 @@ export function createOAuth4WebApiTransport(input: {
       const tokens = await oauth.processAuthorizationCodeResponse(as, client, response, {
         expectedNonce: exchange.nonce,
       });
+      // oauth4webapi checks claims during processing. The signature against
+      // the issuer's JWKS is a separate step for token endpoint responses.
+      await oauth.validateApplicationLevelSignature(as, response, httpOptions);
       const claims = oauth.getValidatedIdTokenClaims(tokens);
       if (!claims?.sub) {
         throw new Error("The ChatGPT identity token did not include a subject.");
@@ -695,6 +703,12 @@ export function createOAuth4WebApiTransport(input: {
         additionalParameters: { resource: SIWC_RESOURCE },
       });
       const tokens = await oauth.processRefreshTokenResponse(as, client, response);
+      if (tokens.id_token) {
+        await oauth.validateApplicationLevelSignature(as, response, httpOptions);
+        if (oauth.getValidatedIdTokenClaims(tokens)?.sub !== refresh.subject) {
+          throw new SiwcOAuthError("identity_mismatch", "The renewed ChatGPT identity does not match this account.");
+        }
+      }
       return tokenResult(tokens, now());
     },
 

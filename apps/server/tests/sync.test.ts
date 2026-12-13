@@ -636,6 +636,42 @@ describe("IMAP message flag updates", () => {
       .toEqual({ mailbox: "Archive", uid: 85, pending_move_destination: null });
   });
 
+  it("does not bind two moved messages to one destination UID from a malformed COPYUID map", async () => {
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", "1");
+    const insert = db.prepare(`
+      INSERT INTO messages (
+        id, account_id, mailbox, uid, subject, from_name, from_address, to_json,
+        sent_at, snippet, text_body, html_body, flags_json, has_attachments, size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const [id, folder, uid] of [["message-2", "INBOX", 43], ["message-3", "INBOX", 44], ["neighbor", "Archive", 84]] as const) {
+      insert.run(id, "account-1", folder, uid, id, "Demo", "demo@example.com", "[]", now, "", "", "", "[]", 0, 0, now);
+    }
+    // COPYUID should provide a one-to-one mapping. If a malformed response maps
+    // both source UIDs to 84, confirming both in sequence would delete the first
+    // local row as a same-UID destination duplicate.
+    client.messageMove.mockResolvedValueOnce({
+      path: "INBOX",
+      destination: "Archive",
+      uidMap: new Map([[42, 84], [43, 84], [44, 85]]),
+      uidValidity: 1n,
+    });
+
+    const result = await batchMoveMessages(db, masterKey, ["message-1", "message-2", "message-3"], "archive");
+
+    expect(result.updated).toBe(1);
+    expect(result.failed).toBe(2);
+    expect(result.pendingAccounts).toEqual(new Set());
+    expect(db.prepare("SELECT id, uid FROM messages WHERE mailbox = 'Archive' ORDER BY uid").all())
+      .toEqual([{ id: "neighbor", uid: 84 }, { id: "message-3", uid: 85 }]);
+    for (const id of ["message-1", "message-2"]) {
+      expect(db.prepare("SELECT mailbox, uid, pending_move_state FROM messages WHERE id = ?").get(id))
+        .toMatchObject({ mailbox: "INBOX", pending_move_state: "confirmed" });
+    }
+  });
+
   it("keeps the destination's same-UID message when a batch response omits UIDVALIDITY", async () => {
     const now = new Date().toISOString();
     db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
@@ -721,12 +757,13 @@ describe("IMAP message flag updates", () => {
     }
   });
 
-  it("keeps the destination's same-UID message when a single move's folder has no recorded generation", async () => {
+  it.each([
+    { reason: "folder has no recorded generation", generation: null, uidMap: new Map([[42, 84]]) },
+    { reason: "reply assigns the same UID to an unexpected source", generation: "30", uidMap: new Map([[42, 84], [99, 84]]) },
+  ])("keeps the destination's same-UID message when a single move's $reason", async ({ generation, uidMap }) => {
     const now = new Date().toISOString();
-    // A migrated cache can know the folder without ever having recorded an
-    // epoch, so no destination UID can be attributed to it.
-    db.prepare("INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)")
-      .run("account-1", "Archive", "Archive", "\\Archive");
+    db.prepare("INSERT INTO folders (account_id, path, name, special_use, uid_validity) VALUES (?, ?, ?, ?, ?)")
+      .run("account-1", "Archive", "Archive", "\\Archive", generation);
     db.prepare(`
       INSERT INTO messages (
         id, account_id, mailbox, uid, remote_id_lookup, subject, from_name, from_address, to_json,
@@ -736,14 +773,13 @@ describe("IMAP message flag updates", () => {
     client.messageMove.mockResolvedValueOnce({
       path: "INBOX",
       destination: "Archive",
-      uidMap: new Map([[42, 84]]),
+      uidMap,
       uidValidity: 30n,
     });
 
     const result = await moveMessage(db, masterKey, "message-1", "archive");
 
-    // The response names an epoch, but the cache has none to match it against:
-    // binding 84 would overwrite the row that already owns it.
+    // Binding 84 without an unambiguous identity would overwrite its occupant.
     expect(result.uid).toBeUndefined();
     expect(result).toMatchObject({ destination: "Archive", refreshPending: false, locationUnverified: true });
     expect(db.prepare("SELECT id FROM messages WHERE mailbox = 'Archive' AND uid = 84").get())

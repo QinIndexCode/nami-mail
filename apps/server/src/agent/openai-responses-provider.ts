@@ -6,6 +6,7 @@ import {
   linesFrom,
   maximumSseLineBytes,
   maximumToolArgumentsBytes,
+  parseTokenUsage,
   providerErrorFromResponse,
   providerRequest,
   ProviderReportedError,
@@ -125,25 +126,6 @@ function responsesTools(tools: readonly AgentToolDescriptor[], names: ProviderTo
     description: tool.description,
     ...(tool.parametersSchema ? { parameters: tool.parametersSchema } : { strict: false }),
   }));
-}
-
-function usageFrom(value: unknown): ProviderTokenUsage | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const usage = value as Record<string, unknown>;
-  const asCount = (entry: unknown): number | undefined =>
-    typeof entry === "number" && Number.isInteger(entry) && entry >= 0 ? entry : undefined;
-  const inputTokens = asCount(usage.input_tokens);
-  const outputTokens = asCount(usage.output_tokens);
-  const totalTokens = asCount(usage.total_tokens);
-  const details = asRecord(usage.input_tokens_details);
-  const cachedTokens = asCount(details?.cached_tokens);
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return undefined;
-  return {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(totalTokens !== undefined ? { totalTokens } : {}),
-    ...(cachedTokens !== undefined ? { cachedInputTokens: cachedTokens } : {}),
-  };
 }
 
 function parseToolArguments(raw: string): unknown {
@@ -323,7 +305,7 @@ export class OpenAiResponsesProvider implements LlmProvider {
               }
             } else if (type === "response.completed") {
               const responseValue = asRecord(event.response);
-              terminalUsage = usageFrom(responseValue?.usage);
+              terminalUsage = parseTokenUsage(responseValue?.usage);
               terminalOutput = Array.isArray(responseValue?.output) ? responseValue.output : undefined;
               if (typeof responseValue?.status === "string") {
                 finishReason = responseValue.status === "incomplete" ? "length"

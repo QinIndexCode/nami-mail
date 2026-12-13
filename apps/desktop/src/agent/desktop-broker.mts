@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   createAgentError,
   createAgentFailureEnvelope,
+  createAgentSuccessEnvelope,
   externalReadMailContracts,
   externalWriteMailContracts,
   isAgentErrorCode,
@@ -40,6 +41,9 @@ const discoveryVersion = 1;
 const brokerLivenessTimeoutMs = 2_000;
 const brokerLivenessAttemptTimeoutMs = 500;
 const brokerLivenessRetryDelayMs = 50;
+// Return a signed result before the relay drops the exchange, even if the user
+// leaves a native write confirmation unanswered.
+const confirmationReplyReserveMs = 2_000;
 const identifierPattern = /^[A-Za-z0-9_-]{16,160}$/;
 const requestIdPattern = /^[A-Za-z0-9_-]{16,160}$/;
 
@@ -48,6 +52,7 @@ export type ExternalAgentToolBridge = {
     requestId: string;
     caller: CallerContext;
     toolName: string;
+    confirmationDeadlineMs: number;
     input: unknown;
   }) => Promise<AgentResponseEnvelope<BrokerJsonValue>>;
 };
@@ -413,23 +418,11 @@ function validBrokerPayload(value: unknown): value is BrokerCommandPayload {
     && isJsonValue(value.arguments);
 }
 
-function cliToolInput(command: string, argumentsValue: BrokerJsonValue): { toolName: string; input: BrokerJsonValue } | undefined {
-  // The managed launcher validates options into this direct contract shape.
-  // The server repeats validation before ToolRegistry execution.
-  return mcpToolInput(command, argumentsValue);
-}
-
 export const externalToolNames: readonly string[] = [
   ...externalReadMailContracts.map((contract) => contract.toolName),
   ...externalWriteMailContracts.map((contract) => contract.toolName),
 ];
-
-function mcpToolInput(command: string, argumentsValue: BrokerJsonValue): { toolName: string; input: BrokerJsonValue } | undefined {
-  const toolNames: ReadonlySet<string> = new Set(externalToolNames);
-  return toolNames.has(command) && isPlainObject(argumentsValue)
-    ? { toolName: command, input: argumentsValue }
-    : undefined;
-}
+const externalTools = new Set(externalToolNames);
 
 function parseEnvelope(value: unknown): AgentResponseEnvelope<BrokerJsonValue> | undefined {
   if (!isPlainObject(value)
@@ -482,7 +475,7 @@ export class DesktopAgentBrokerHost {
     const relay = new WindowsSidDaclPipeRelay({
       scriptPath: this.options.scriptPath,
       eventLoopDelay: this.options.eventLoopDelay,
-      onRequest: (payload) => this.handleRawRequest(payload),
+      onRequest: (payload, replyBy) => this.handleRawRequest(payload, replyBy),
       onStderr: (line) => this.options.onDiagnostic?.(`Agent pipe: ${line}`),
       onDiagnostic: (line) => this.options.onDiagnostic?.(line),
     });
@@ -676,7 +669,7 @@ export class DesktopAgentBrokerHost {
     return { hostId: identity.hostId, hostPublicKeyPem: identity.publicKeyPem };
   }
 
-  private async handleRawRequest(raw: string): Promise<string> {
+  private async handleRawRequest(raw: string, replyBy: number): Promise<string> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -742,16 +735,11 @@ export class DesktopAgentBrokerHost {
       }))));
     }
     const payload = frame.payload;
+    const success = (data: BrokerJsonValue) => respond(serializableResponseEnvelope(
+      createAgentSuccessEnvelope({ requestId: identifiers.requestId, data }),
+    ));
     if (payload.command === "doctor") {
-      const rows = await this.runDoctorDiagnostics();
-      return respond({
-        protocolVersion: "1.0",
-        requestId: identifiers.requestId,
-        success: true,
-        data: rows,
-        error: null,
-        meta: { contractVersion: "1.0", durationMs: 0 },
-      });
+      return success(await this.runDoctorDiagnostics());
     }
     if (payload.command === "status") {
       // The identity fields exist so an external agent can answer "who am I
@@ -759,40 +747,25 @@ export class DesktopAgentBrokerHost {
       // command every integration guide tells an agent to run, and a self-
       // diagnosing agent needs the pairing identity, its expiry, and the
       // read-only floor in the same payload as the tool list.
-      return respond({
-        protocolVersion: "1.0",
-        requestId: identifiers.requestId,
-        success: true,
-        data: {
-          status: "running",
-          transport: "windows-named-pipe",
-          entryPoint: payload.entryPoint,
-          callerId: verified.pairing.clientId,
-          scopes: [...verified.pairing.scopes],
-          ...(verified.pairing.expiresAt ? { pairingExpiresAt: verified.pairing.expiresAt } : {}),
-          tools: [...externalToolNames],
-        },
-        error: null,
-        meta: { contractVersion: "1.0", durationMs: 0 },
+      return success({
+        status: "running",
+        transport: "windows-named-pipe",
+        entryPoint: payload.entryPoint,
+        callerId: verified.pairing.clientId,
+        scopes: [...verified.pairing.scopes],
+        ...(verified.pairing.expiresAt ? { pairingExpiresAt: verified.pairing.expiresAt } : {}),
+        tools: [...externalToolNames],
       });
     }
     if (payload.command === "host.shutdown") {
       // Reply before tearing the host down so the pipe exchange can complete.
-      const response = respond({
-        protocolVersion: "1.0",
-        requestId: identifiers.requestId,
-        success: true,
-        data: { status: "stopping" },
-        error: null,
-        meta: { contractVersion: "1.0", durationMs: 0 },
-      });
+      const response = success({ status: "stopping" });
       setTimeout(() => { void this.options.onHostShutdown?.(); }, 150);
       return response;
     }
-    const mapped = payload.entryPoint === "cli"
-      ? cliToolInput(payload.command, payload.arguments)
-      : mcpToolInput(payload.command, payload.arguments);
-    if (!mapped) {
+    // Both adapters use the same contracts. The service validates the input
+    // again against the selected tool before executing it.
+    if (!externalTools.has(payload.command) || !isPlainObject(payload.arguments)) {
       return respond(serializableResponseEnvelope(brokerFailurePayload(identifiers.requestId, createAgentError({
         code: "NOT_SUPPORTED",
         message: "This NamiMail external command is not part of the external Agent interface.",
@@ -801,8 +774,9 @@ export class DesktopAgentBrokerHost {
     const result = await this.options.invokeExternalAgentTool({
       requestId: identifiers.requestId,
       caller,
-      toolName: mapped.toolName,
-      input: mapped.input,
+      toolName: payload.command,
+      confirmationDeadlineMs: replyBy - confirmationReplyReserveMs,
+      input: payload.arguments,
     });
     return respond(serializableResponseEnvelope(result));
     } catch (error) {

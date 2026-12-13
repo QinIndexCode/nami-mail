@@ -394,6 +394,7 @@ describe("overlay containing blocks", () => {
 const LADDER: { value: number; note: string; selectors: string[] }[] = [
   { value: 0, note: "the wallpaper art, behind everything", selectors: [".workspace-background"] },
   { value: 1, note: "the app surface itself", selectors: [".workspace-canvas>.app-frame"] },
+  { value: 17, note: "mail notices below the open filter menu", selectors: [".app-frame:has(>.list-filter-panel) .auto-reply-toast-stack"] },
   { value: 18, note: "the mail list filter above the list and below the drawer scrim", selectors: [".list-filter-panel"] },
   { value: 20, note: "narrow-window scrim behind the drawer", selectors: [".mobile-scrim"] },
   { value: 25, note: "narrow-window drawer", selectors: [".sidebar"] },

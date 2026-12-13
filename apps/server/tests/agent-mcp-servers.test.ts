@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CallerContext } from "@nami/agent-contracts";
 import type { ToolRegistry } from "@nami/agent-core";
 import { PermissionEngine } from "@nami/agent-core";
@@ -11,7 +11,7 @@ const MCP_ENV_SECRET = ["secret", "value"].join("-");
 const MCP_NEW_SECRET = ["new", "secret"].join("-");
 import { AgentService } from "../src/agent-service.js";
 import { AccountLifecycleStore } from "../src/agent/lifecycle.js";
-import type { McpStdioClient } from "../src/agent/mcp-client.js";
+import { McpStdioClient } from "../src/agent/mcp-client.js";
 import { createMcpAgentTools, jsonSchemaToZod, sanitizeMcpToolName, serverSlug, uniqueToolName, type McpToolAdapterReport } from "../src/agent/mcp-tool-adapter.js";
 import { applyAgentStoreSchema } from "../src/agent/schema.js";
 import { AgentSourceEventOutbox } from "../src/agent/source-events.js";
@@ -146,6 +146,63 @@ describe("Agent MCP server configuration CRUD", () => {
 });
 
 describe("Agent MCP tool registration and lifecycle", () => {
+  it.each(["deleted", "disabled", "disposed"] as const)("does not retain a client or register tools when a connection finishes after the server is %s", async (change) => {
+    const { db, service } = fixture();
+    const created = service.createMcpServer(mcpInput("Racing server"));
+    const connection: { client?: McpStdioClient } = {};
+    let notifyConnected!: () => void;
+    let releaseConnect!: () => void;
+    const connected = new Promise<void>((resolve) => { notifyConnected = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseConnect = resolve; });
+    const originalConnect = McpStdioClient.prototype.connect;
+    const connect = vi.spyOn(McpStdioClient.prototype, "connect").mockImplementation(async function (this: McpStdioClient, options) {
+      const capabilities = await originalConnect.call(this, options);
+      connection.client = this;
+      notifyConnected();
+      await gate;
+      return capabilities;
+    });
+    try {
+      const syncing = service.syncMcpServers();
+      await connected;
+      if (change === "deleted") service.deleteMcpServer(created.id);
+      else if (change === "disabled") service.updateMcpServer(created.id, mcpInput("Racing server", { enabled: false }));
+      else await service.close();
+      const closedImmediately = !connection.client?.isAlive;
+      releaseConnect();
+      const report = await syncing;
+      expect(closedImmediately).toBe(true);
+      const registry = internalRegistry(service);
+      expect(report.connected).not.toContain(created.id);
+      expect(registry.get(`${serverSlug(created.id)}.get_weather`)).toBeUndefined();
+      expect(connection.client?.isAlive).toBe(false);
+    } finally {
+      releaseConnect();
+      connect.mockRestore();
+      await service.close();
+      db.close();
+    }
+  });
+
+  it("skips a disabled server still waiting behind another connection in the same sync", async () => {
+    const { db, service } = fixture();
+    service.createMcpServer(mcpInput("First"));
+    service.createMcpServer(mcpInput("Second"));
+    const [first, second] = service.mcpServerList().items;
+    const connect = vi.spyOn(McpStdioClient.prototype, "connect");
+    try {
+      const syncing = service.syncMcpServers();
+      service.updateMcpServer(second!.id, mcpInput(second!.label, { enabled: false }));
+      const result = await syncing;
+      expect(result.connected).toEqual([first!.id]);
+      expect(connect).toHaveBeenCalledOnce();
+    } finally {
+      connect.mockRestore();
+      await service.close();
+      db.close();
+    }
+  });
+
   it("registers discovered tools with namespaced names and classifies read/write", async () => {
     const { db, service } = fixture();
     try {
