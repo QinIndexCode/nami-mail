@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@types/mailparser": "^3.4.6",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.1",
     "@types/yazl": "^3.3.1",
     "tsx": "^4.23.15",
