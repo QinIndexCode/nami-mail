@@ -996,12 +996,17 @@ export default function App() {
     const frame = document.querySelector(".app-frame") ?? undefined;
     let positionRequest = 0;
     const show = (host: HTMLElement) => {
+      const label = host.getAttribute("data-tooltip")?.trim() ?? "";
+      if (!label) {
+        hide();
+        return;
+      }
       const request = ++positionRequest;
       // A native modal sits above the document, including body-level tooltips.
       const modal = host.closest("dialog:modal");
       const surface = modal ?? document.body;
       if (tooltip.parentElement !== surface) surface.appendChild(tooltip);
-      tooltip.textContent = host.getAttribute("data-tooltip") ?? "";
+      tooltip.textContent = label;
       tooltip.classList.add("visible");
       const rawPlacement = host.getAttribute("data-tooltip-placement") as "top" | "bottom" | "left" | "right" | null;
       const nearTopBar = Boolean(host.closest(".window-bar, .agent-workspace-header, .column-header, .reader-toolbar"));
@@ -1053,11 +1058,13 @@ export default function App() {
     document.addEventListener("mouseover", over, true);
     document.addEventListener("mouseout", out, true);
     document.addEventListener("pointerdown", hideVisible, true);
+    document.addEventListener("scroll", hideVisible, { capture: true, passive: true });
     document.addEventListener("beforetoggle", beforeDialogToggle, true);
     return () => {
       document.removeEventListener("mouseover", over, true);
       document.removeEventListener("mouseout", out, true);
       document.removeEventListener("pointerdown", hideVisible, true);
+      document.removeEventListener("scroll", hideVisible, true);
       document.removeEventListener("beforetoggle", beforeDialogToggle, true);
       tooltip.remove();
     };
@@ -2544,7 +2551,7 @@ export default function App() {
             )}
             {updateFooterAction && (
               <div className="sidebar-footer-update-row">
-                <button type="button" className={`update-footer-button update-footer-button--${desktopUpdateStatus?.reason === "storageInsufficient" ? "storage" : updateFooterAction.kind}`} title={desktopUpdateStatus?.reason === "storageInsufficient" ? t("update.status.storageInsufficient") : undefined} disabled={updateFooterBusy || updateFooterAction.kind === "downloading"} onClick={() => void runUpdateFooterAction(updateFooterAction)}>
+                <button type="button" className={`update-footer-button update-footer-button--${desktopUpdateStatus?.reason === "storageInsufficient" ? "storage" : updateFooterAction.kind}`} data-tooltip={desktopUpdateStatus?.reason === "storageInsufficient" ? t("update.status.storageInsufficient") : undefined} disabled={updateFooterBusy || updateFooterAction.kind === "downloading"} onClick={() => void runUpdateFooterAction(updateFooterAction)}>
                   {updateFooterAction.kind === "downloading" ? <><LoaderCircle className="spin" size={13} aria-hidden="true" />{t("update.footer.downloading", { percent: updateFooterAction.percent })}</> : updateFooterAction.kind === "install" ? <><RotateCcw size={13} aria-hidden="true" />{t("update.footer.ready")}</> : desktopUpdateStatus?.reason === "storageInsufficient" ? <><CircleAlert size={13} aria-hidden="true" />{t("update.footer.storageInsufficient")}</> : <><CircleAlert size={13} aria-hidden="true" />{t("update.footer.retry")}</>}
                 </button>
               </div>

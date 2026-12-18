@@ -1157,7 +1157,7 @@ export default function AddAccountModal({ providers, existingAccounts, onClose, 
                     type="button"
                     className="account-input-clear-btn"
                     aria-label={t("common.clear")}
-                    title={t("common.clear")}
+                    data-tooltip={t("common.clear")}
                     onClick={clearEmail}
                     tabIndex={-1}
                   >
@@ -1214,7 +1214,7 @@ export default function AddAccountModal({ providers, existingAccounts, onClose, 
                     target="_blank"
                     rel="noreferrer"
                     className="provider-direct-action-btn"
-                    title={displayProviderCardInfo.actionTitle}
+                    data-tooltip={displayProviderCardInfo.actionTitle}
                   >
                     <ExternalLink size={14} />
                     <span>{displayProviderCardInfo.actionLabel}</span>
@@ -1295,7 +1295,7 @@ export default function AddAccountModal({ providers, existingAccounts, onClose, 
                     type="button"
                     className="account-password-toggle-btn"
                     aria-label={showPassword ? t("account.password.hide") : t("account.password.show")}
-                    title={showPassword ? t("account.password.hide") : t("account.password.show")}
+                    data-tooltip={showPassword ? t("account.password.hide") : t("account.password.show")}
                     onClick={() => setShowPassword((value) => !value)}
                     tabIndex={-1}
                     disabled={!isFlowActive}
@@ -1429,7 +1429,7 @@ export default function AddAccountModal({ providers, existingAccounts, onClose, 
                     className="drawer-collapse-btn"
                     type="button"
                     onClick={() => setTutorialDrawerOpen(false)}
-                    title={t("account.drawer.collapse")}
+                    data-tooltip={t("account.drawer.collapse")}
                   >
                     <X size={14} />
                     <span>{t("account.drawer.collapse")}</span>

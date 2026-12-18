@@ -2274,7 +2274,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                 {configuredProviders.length > 0 && (
                   <div className="agent-composer-model-wrap" ref={modelPickerRef}>
                     <button type="button" className="agent-composer-model" onClick={() => setModelPickerOpen((open) => !open)} aria-expanded={modelPickerOpen} aria-haspopup="menu" aria-controls="agent-model-picker" aria-label={modelPickerLabel} disabled={streaming}>
-                      <span title={selectedProvider?.model} data-tooltip={selectedProvider?.model}>{subscriptionSelectionRequired ? modelPickerLabel : selectedProvider?.label ?? modelPickerLabel}</span>
+                      <span data-tooltip={selectedProvider?.model}>{subscriptionSelectionRequired ? modelPickerLabel : selectedProvider?.label ?? modelPickerLabel}</span>
                       <ChevronDown size={11} className={`agent-model-chevron${modelPickerOpen ? " open" : ""}`} aria-hidden="true" />
                     </button>
                     {modelPopover.mounted && (
@@ -2294,7 +2294,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                               }
                               setModelPickerOpen(false);
                             }}>
-                              <span className="agent-model-option-name" title={provider.model} data-tooltip={provider.model}>{provider.label}</span>
+                              <span className="agent-model-option-name" data-tooltip={provider.model}>{provider.label}</span>
                               {isCurrent && <Check size={13} className="agent-popover-option-check" />}
                             </button>
                           );

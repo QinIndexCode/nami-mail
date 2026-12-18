@@ -45,6 +45,8 @@ describe("settings desktop behaviors", () => {
     expect(markup).toContain(zh("settings.launchAtStartup.label"));
     expect(markup).toContain(zh("settings.shortcut.label"));
     expect(markup).toContain(zh("settings.shortcut.description"));
+    expect(markup).toContain(zh("settings.shortcuts.summary"));
+    expect(markup).toContain('id="settings-app-shortcuts"');
     expect(markup).toContain(`aria-label="${zh("settings.launchAtStartup.label")}"`);
     expect(markup).toContain(`aria-label="${zh("settings.shortcut.label")}"`);
   });

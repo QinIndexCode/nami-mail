@@ -95,6 +95,8 @@ export function recordServiceRecovery(state: ServiceRestartState, now: number): 
  * decision that triggers it. Structurally compatible with Electron's
  * MessageBoxOptions; main.mts hands it straight to dialog.showMessageBox.
  */
+import { nativeText } from "./native-localization.mjs";
+
 export type ServiceGiveUpDialogOptions = {
   type: "error";
   title: string;
@@ -104,13 +106,13 @@ export type ServiceGiveUpDialogOptions = {
   noLink: boolean;
 };
 
-export function serviceGiveUpDialogOptions(): ServiceGiveUpDialogOptions {
+export function serviceGiveUpDialogOptions(locale: string = "en-US"): ServiceGiveUpDialogOptions {
   return {
     type: "error",
-    title: "Nami Mail local service stopped",
-    message: "The local mail service stopped and could not be restarted. Your data is safe. Restart Nami Mail to continue.",
-    detail: "Details were written to runtime-log.jsonl in the Nami Mail user data folder.",
-    buttons: ["OK"],
+    title: nativeText(locale, "serviceStopTitle"),
+    message: nativeText(locale, "serviceStopMessage"),
+    detail: nativeText(locale, "serviceStopDetail"),
+    buttons: [nativeText(locale, "serviceStopOk")],
     noLink: true,
   };
 }

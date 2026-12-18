@@ -588,7 +588,7 @@ export default function CalendarDialog({ demoMode = false, onClose, fallbackFocu
         click.stopPropagation();
         openEditEvent(event);
       }}
-      title={event.title}
+      data-tooltip={event.title}
     >
       {!event.allDay && <Clock size={10} aria-hidden="true" />}
       <span>{event.title}</span>
@@ -628,10 +628,10 @@ export default function CalendarDialog({ demoMode = false, onClose, fallbackFocu
                     {monthLabel}<ChevronDown size={13} aria-hidden="true" />
                   </button>
                   <div className="calendar-toolbar-end">
-                    <button className="secondary-button calendar-tool-btn" type="button" onClick={() => setImportModalOpen(true)} title={t("calendar.importIcs")}>
+                    <button className="secondary-button calendar-tool-btn" type="button" onClick={() => setImportModalOpen(true)} data-tooltip={t("calendar.importIcs")} aria-label={t("calendar.importIcs")}>
                       <Upload size={13} /><span>{t("calendar.import")}</span>
                     </button>
-                    <button className="secondary-button calendar-tool-btn" type="button" onClick={() => void handleExportIcs()} title={t("calendar.exportIcs")}>
+                    <button className="secondary-button calendar-tool-btn" type="button" onClick={() => void handleExportIcs()} data-tooltip={t("calendar.exportIcs")} aria-label={t("calendar.exportIcs")}>
                       <Download size={13} /><span>{t("calendar.export")}</span>
                     </button>
                     <button className="secondary-button calendar-view-switch" type="button" onClick={() => setView("list")}>
@@ -719,10 +719,10 @@ export default function CalendarDialog({ demoMode = false, onClose, fallbackFocu
                 <button className="secondary-button calendar-new-button" type="button" onClick={() => openNewEvent(localDateKey(new Date()))}>
                   <Plus size={14} />{t("calendar.newEvent")}
                 </button>
-                <button className="secondary-button calendar-tool-btn" type="button" onClick={() => setImportModalOpen(true)} title={t("calendar.importIcs")}>
+                <button className="secondary-button calendar-tool-btn" type="button" onClick={() => setImportModalOpen(true)} data-tooltip={t("calendar.importIcs")} aria-label={t("calendar.importIcs")}>
                   <Upload size={13} /><span>{t("calendar.import")}</span>
                 </button>
-                <button className="secondary-button calendar-tool-btn" type="button" onClick={() => void handleExportIcs()} title={t("calendar.exportIcs")}>
+                <button className="secondary-button calendar-tool-btn" type="button" onClick={() => void handleExportIcs()} data-tooltip={t("calendar.exportIcs")} aria-label={t("calendar.exportIcs")}>
                   <Download size={13} /><span>{t("calendar.export")}</span>
                 </button>
                 <strong className="calendar-list-title">{t("calendar.eventsList")}</strong>

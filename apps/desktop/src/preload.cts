@@ -398,6 +398,7 @@ if (contextBridge && ipcRenderer) {
       }).catch(() => ({ saved: false }));
     },
     showItemInFolder: (path: string) => ipcRenderer.invoke("nami:show-item-in-folder", path),
+    openLogsFolder: (): Promise<boolean> => ipcRenderer.invoke("nami:open-logs-folder").then(Boolean).catch(() => false),
     setLaunchAtStartup: (enabled: boolean) => {
       if (typeof enabled !== "boolean") return;
       ipcRenderer.send("nami:set-launch-at-startup", enabled);

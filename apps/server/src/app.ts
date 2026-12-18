@@ -83,18 +83,40 @@ import { type AccountRecord, type RuntimeContext, type TranslationServiceLike } 
 import { MAX_BACKGROUND_UPLOAD_BYTES } from "./helpers.js";
 export { MAX_BACKGROUND_UPLOAD_BYTES };
 
-// Bound for the append-only startup request log (startup-request-log.jsonl):
+// Bound and retention for the append-only startup request log (startup-request-log.jsonl):
 // without it the first-60s capture grows forever (~10-60KB per boot). Each
-// line is self-contained, so keeping the trailing window loses nothing
-// structural. Runs once per boot; never throws.
+// line is self-contained, so keeping the trailing window (up to 14 days / 5000
+// lines) loses nothing structural while letting old logs expire cleanly.
 const startupRequestLogMaxLines = 5000;
-function pruneStartupRequestLog(logPath: string): void {
+const startupRequestLogMaxAgeMs = 14 * 24 * 60 * 60 * 1000;
+const startupRequestLogCleanupIntervalMs = 24 * 60 * 60 * 1000;
+
+function isStartupRequestLineExpired(line: string, cutoffMs: number): boolean {
+  try {
+    const parsed = JSON.parse(line) as { t?: unknown };
+    if (typeof parsed.t !== "string") return false;
+    const timestamp = Date.parse(parsed.t);
+    return Number.isFinite(timestamp) && timestamp < cutoffMs;
+  } catch {
+    return false;
+  }
+}
+
+export function pruneStartupRequestLog(logPath: string, nowMs = Date.now()): void {
   try {
     if (!fs.existsSync(logPath)) return;
+    const cutoffMs = nowMs - startupRequestLogMaxAgeMs;
     const lines = fs.readFileSync(logPath, "utf8").split("\n");
     if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-    if (lines.length <= startupRequestLogMaxLines) return;
-    fs.writeFileSync(logPath, `${lines.slice(-startupRequestLogMaxLines).join("\n")}\n`, "utf8");
+    const active = lines.filter((line) => !isStartupRequestLineExpired(line, cutoffMs));
+    const expiredAny = active.length !== lines.length;
+    if (!expiredAny && active.length <= startupRequestLogMaxLines) return;
+    const retained = active.length > startupRequestLogMaxLines ? active.slice(-startupRequestLogMaxLines) : active;
+    if (retained.length === 0) {
+      fs.unlinkSync(logPath);
+      return;
+    }
+    fs.writeFileSync(logPath, `${retained.join("\n")}\n`, "utf8");
   } catch {
     // Best-effort instrumentation; a read-only data dir must not break boot.
   }
@@ -610,11 +632,22 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   // is disabled. The desktop host shares its process.env with the in-process
   // server, so one setting covers both logs.
   pruneStartupRequestLog(startupRequestLogPath);
+  const startupRequestLogCleanupTimer = setInterval(
+    () => pruneStartupRequestLog(startupRequestLogPath),
+    startupRequestLogCleanupIntervalMs,
+  );
+  startupRequestLogCleanupTimer.unref();
+  app.addHook("onClose", async () => {
+    clearInterval(startupRequestLogCleanupTimer);
+  });
   if (process.env.NAMI_MAIL_NO_STARTUP_LOG !== "1") {
+    let startupRequestLogAppended = 0;
     app.addHook("onResponse", async (request, reply) => {
+      if (startupRequestLogAppended >= startupRequestLogMaxLines) return;
       const elapsedMs = reply.elapsedTime;
       const elapsedSinceBoot = Date.now() - startupRequestsStartedAt;
       if (elapsedSinceBoot > 60_000 && elapsedMs < 25) return;
+      startupRequestLogAppended += 1;
       try {
         appendFileSync(
           startupRequestLogPath,
@@ -659,7 +692,7 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   }
   app.get("/api/mail/verification-notices", async () => ({ items: readVerificationMailNotices(context.db) }));
 
-  registerSettingsRoutes(app, { context, log: app.log });
+  registerSettingsRoutes(app, { context, log: app.log, agentService });
 
   registerOutboundAttachmentRoutes(app, { context, log: app.log });
 

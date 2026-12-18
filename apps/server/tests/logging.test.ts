@@ -1,4 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pruneStartupRequestLog } from "../src/app.js";
 import { serverLog, setServerLogger } from "../src/logging.js";
 
 afterEach(() => setServerLogger(undefined));
@@ -80,6 +84,32 @@ describe("serverLog", () => {
       expect(() => serverLog.error({}, "boom")).not.toThrow();
     } finally {
       write.mockRestore();
+    }
+  });
+});
+
+describe("pruneStartupRequestLog", () => {
+  it("drops entries older than 14 days and deletes the file when all entries expire", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "nami-startup-request-log-"));
+    try {
+      const logPath = path.join(directory, "startup-request-log.jsonl");
+      const nowMs = Date.parse("2026-12-17T12:00:00.000Z");
+      const expired = new Date(nowMs - 15 * 24 * 60 * 60 * 1000).toISOString();
+      const recent = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString();
+      fs.writeFileSync(
+        logPath,
+        `${JSON.stringify({ t: expired, url: "/api/old" })}\n${JSON.stringify({ t: recent, url: "/api/new" })}\n`,
+        "utf8",
+      );
+
+      pruneStartupRequestLog(logPath, nowMs);
+      const retained = fs.readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { url: string });
+      expect(retained).toEqual([{ t: recent, url: "/api/new" }]);
+
+      pruneStartupRequestLog(logPath, nowMs + 15 * 24 * 60 * 60 * 1000);
+      expect(fs.existsSync(logPath)).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 });

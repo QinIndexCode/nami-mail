@@ -86,7 +86,7 @@ function SandboxDraftPreview({ text, t }: { text: string; t: Translate }) {
             type="button"
             className="sandbox-typewriter-skip-btn"
             onClick={complete}
-            title={t("settings.agent.sandbox.skipTypewriter")}
+            data-tooltip={t("settings.agent.sandbox.skipTypewriter")}
           >
             {t("settings.agent.sandbox.skipTypewriter")}
           </button>
@@ -343,9 +343,9 @@ export default function AutoReplySandboxDialog({
             </div>
 
             {error && (
-              <p className="settings-model-feedback error" role="alert">
-                <CircleAlert size={14} />
-                <span>{error}</span>
+              <p className="form-status error settings-model-feedback" role="alert">
+                <CircleAlert size={14} aria-hidden="true" />
+                <span className="form-status-message">{error}</span>
               </p>
             )}
 
@@ -367,7 +367,16 @@ export default function AutoReplySandboxDialog({
                       <span
                         className="sandbox-latency-pill"
                         data-testid="sandbox-latency-pill"
-                        title={`初筛 ${result.timings.screeningMs}ms · 范围 ${result.timings.scopeMs}ms${result.timings.llmMs !== undefined ? ` · 模型 ${result.timings.llmMs}ms` : ""}`}
+                        data-tooltip={result.timings.llmMs !== undefined
+                          ? t("settings.agent.sandbox.timingBreakdownWithLlm", {
+                            screeningMs: result.timings.screeningMs,
+                            scopeMs: result.timings.scopeMs,
+                            llmMs: result.timings.llmMs,
+                          })
+                          : t("settings.agent.sandbox.timingBreakdown", {
+                            screeningMs: result.timings.screeningMs,
+                            scopeMs: result.timings.scopeMs,
+                          })}
                       >
                         <Clock size={11} />
                         <span>{result.timings.totalMs}ms</span>

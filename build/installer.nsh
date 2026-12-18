@@ -208,32 +208,64 @@ Var /GLOBAL namiVersionComparison
 !macroend
 
 ; Returns in $R0 "" when the directory stored in $INSTDIR is NOT reachable, or
-; "1" when it is (either it exists now or one of its ancestors does). initMultiUser
-; reuses a leftover registry InstallLocation as INSTDIR; if that path lives on a
-; drive/partition that no longer exists (e.g. the user manually deleted the app
-; folder and then repartitioned the data drive), the SetOutPath/File writes below
-; would fail and block the whole install with raw write errors. Probed here so
-; customInit can fall back to a reachable default directory before any page shows.
+; "1" when it (or a parent directory on an existing volume) is reachable as a
+; directory. Also rejects an empty path or any path blocked by an existing
+; regular file at an ancestor component. Uses kernel32::GetFileAttributesW on
+; normalized drive roots ("E:\") so mounted empty volumes are recognized cleanly
+; while missing drive letters or disappeared partitions are rejected accurately.
 !macro namiCheckInstDirReachable
   Push $R1
   Push $R2
+  Push $R3
   StrCpy $R0 "$INSTDIR"
+  ${If} $R0 == ""
+    Goto nami_reach_fail
+  ${EndIf}
   nami_reach_up:
     StrLen $R2 $R0
-    ${If} $R2 <= 3
-      Goto nami_reach_probe
+    ${If} $R2 < 2
+      Goto nami_reach_fail
     ${EndIf}
-    IfFileExists "$R0\*.*" nami_reach_ok
+    ${If} $R2 > 3
+      StrCpy $R3 $R0 1 -1
+      ${If} $R3 == "\"
+        StrCpy $R0 $R0 -1
+        Goto nami_reach_up
+      ${EndIf}
+    ${EndIf}
+    StrCpy $R3 "$R0"
+    ${If} $R2 == 2
+      StrCpy $R1 $R0 1 1
+      ${If} $R1 == ":"
+        StrCpy $R3 "$R0\"
+      ${EndIf}
+    ${EndIf}
+    System::Call 'kernel32::GetFileAttributesW(w R3) i.R1'
+    ${If} $R1 != -1
+      IntOp $R1 $R1 & 0x10
+      ${If} $R1 != 0
+        Goto nami_reach_ok
+      ${EndIf}
+      ; An existing regular file blocks creating a child directory below it.
+      Goto nami_reach_fail
+    ${EndIf}
+    ${If} $R2 <= 3
+      Goto nami_reach_fail
+    ${EndIf}
     ${StdUtils.GetParentPath} $R1 $R0
+    ${If} $R1 == ""
+    ${OrIf} $R1 == $R0
+      Goto nami_reach_fail
+    ${EndIf}
     StrCpy $R0 $R1
     Goto nami_reach_up
-  nami_reach_probe:
-    IfFileExists "$R0\*.*" nami_reach_ok
+  nami_reach_fail:
     StrCpy $R0 ""
     Goto nami_reach_done
   nami_reach_ok:
     StrCpy $R0 "1"
   nami_reach_done:
+  Pop $R3
   Pop $R2
   Pop $R1
 !macroend
@@ -273,6 +305,9 @@ Var /GLOBAL namiVersionComparison
       MessageBox MB_OK|MB_ICONINFORMATION "检测到上次安装目录不再可达（所在磁盘分区可能已变更或已被删除）。$\r$\n$\r$\n安装程序将改用到默认目录：$\r$\n$LocalAppData\Programs\${APP_FILENAME}"
     ${EndIf}
     StrCpy $INSTDIR "$LocalAppData\Programs\${APP_FILENAME}"
+    StrCpy $perUserInstallationFolder ""
+    StrCpy $hasPerUserInstallation "0"
+    DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
   ${EndIf}
 
   !insertmacro namiFindCurrentUserInstalledVersion

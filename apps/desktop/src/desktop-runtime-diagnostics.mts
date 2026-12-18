@@ -1,5 +1,6 @@
 import { app, dialog } from "electron";
 import { formatConsoleArgs, serializeRuntimeError } from "./desktop-diagnostics.mjs";
+import { nativeText } from "./native-localization.mjs";
 
 /**
  * Crash and log capture for the packaged app — the install-once half of
@@ -18,7 +19,10 @@ let installed = false;
  * Installs once per boot; console output is mirrored because that is how the
  * in-process service reports errors.
  */
-export function installDesktopRuntimeDiagnostics(log: (event: string, detail?: Record<string, unknown>) => void): void {
+export function installDesktopRuntimeDiagnostics(
+  log: (event: string, detail?: Record<string, unknown>) => void,
+  getLocale?: () => string | undefined,
+): void {
   if (installed) return;
   installed = true;
 
@@ -39,10 +43,8 @@ export function installDesktopRuntimeDiagnostics(log: (event: string, detail?: R
     // Process state is unknown after an uncaught exception: stop deliberately
     // rather than keep syncing and sending mail from a half-built runtime.
     try {
-      dialog.showErrorBox(
-        "Nami Mail stopped unexpectedly",
-        "Nami Mail hit an unrecoverable error and will close. Details were written to runtime-log.jsonl in the Nami Mail user data folder.",
-      );
+      const locale = getLocale?.();
+      dialog.showErrorBox(nativeText(locale, "crashTitle"), nativeText(locale, "crashMessage"));
     } catch {
       // A dialog must never block shutdown.
     }

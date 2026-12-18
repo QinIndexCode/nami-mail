@@ -139,17 +139,31 @@ export class AgentMcpServerManager {
    * Agent turns share one synchronization pass.
    */
   async sync(signal?: AbortSignal): Promise<AgentMcpSyncReport> {
-    if (this.mcpSyncPromise) return this.mcpSyncPromise;
-    this.mcpSyncPromise = this.performSync(signal);
-    try {
-      return await this.mcpSyncPromise;
-    } finally {
-      this.mcpSyncPromise = null;
-      this.invalidatedDuringSync.clear();
+    if (!this.mcpSyncPromise) {
+      this.mcpSyncPromise = this.performSync().finally(() => {
+        this.mcpSyncPromise = null;
+        this.invalidatedDuringSync.clear();
+      });
     }
+    if (!signal) return this.mcpSyncPromise;
+    if (signal.aborted) return { connected: [], failed: [], registration: [] };
+    return new Promise<AgentMcpSyncReport>((resolve, reject) => {
+      const onAbort = () => resolve({ connected: [], failed: [], registration: [] });
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.mcpSyncPromise!.then(
+        (report) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(report);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
-  private async performSync(signal?: AbortSignal): Promise<AgentMcpSyncReport> {
+  private async performSync(): Promise<AgentMcpSyncReport> {
     if (this.disposed) return { connected: [], failed: [], registration: [] };
     const configured = this.servers.listAll();
     const enabledIds = new Set(configured.filter((entry) => entry.enabled).map((entry) => entry.id));
@@ -160,10 +174,10 @@ export class AgentMcpServerManager {
     const failed: AgentMcpSyncReport["failed"] = [];
     const registration: AgentMcpSyncReport["registration"] = [];
     for (const configuration of configured) {
-      if (signal?.aborted || this.disposed) break;
+      if (this.disposed) break;
       if (!configuration.enabled || this.invalidatedDuringSync.has(configuration.id)) continue;
       try {
-        await this.connect(configuration, signal);
+        await this.connect(configuration);
         if (this.disposed || this.invalidatedDuringSync.has(configuration.id)) continue;
         connected.push(configuration.id);
         const report = this.registrationReports.get(configuration.id);

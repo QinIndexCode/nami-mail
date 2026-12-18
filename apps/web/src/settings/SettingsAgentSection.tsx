@@ -3,6 +3,7 @@ import {
   BookOpen,
   Bot,
   Cable,
+  CircleAlert,
   FlaskConical,
   MessageSquareReply,
   MessageSquareX,
@@ -210,7 +211,10 @@ export default function SettingsAgentSection({
         <>
           <div className="setting-subheading" id="settings-agent-auto-reply"><span>{t("settings.agent.autoReplyGroup")}</span></div>
           {currentSettings.autoReplyInvalid && (
-            <p className="form-status error" role="alert">{t("settings.agent.autoReplyInvalidWarning")}</p>
+            <div className="form-status error" role="alert">
+              <CircleAlert size={14} aria-hidden="true" />
+              <span className="form-status-message">{t("settings.agent.autoReplyInvalidWarning")}</span>
+            </div>
           )}
             <Switch
               checked={currentSettings.autoReply.enabled}

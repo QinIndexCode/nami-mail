@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, CircleAlert, CircleHelp, Download, Info, KeyRound, Upload, Users, X } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleHelp, Download, FileText, Info, KeyRound, Upload, Users, X } from "lucide-react";
 import { ownObjectUrl, ResourceScope } from "../attachments/document";
+import { FormNotice } from "../FormNotice";
 import ThemedSelect from "../ThemedSelect";
 import { request } from "../api";
+import { desktopBridge } from "../desktop";
 import { useI18n } from "../i18n";
 import { IMAGE_POLICY_CHANGED, type ImagePolicy } from "../imagePrivacy";
 import { activateApplicationBackup, exportApplicationBackup, previewApplicationBackup, type RestorePreview } from "../dataRecoveryApi";
@@ -56,7 +58,7 @@ function DataDialog({ titleId, title, icon, hint, dialogRef, busy, closeLabel, o
         <div className="settings-model-head settings-data-dialog-head">
           <span className="settings-data-icon" style={iconSize("18px")} aria-hidden="true">{icon}</span>
           <h3 className="settings-model-title" id={titleId}>{title}</h3>
-          {hint ? <span className="field-help-icon settings-data-dialog-help" data-tooltip={hint} aria-label={hint} tabIndex={0}>
+          {hint ? <span className="field-help-icon settings-data-dialog-help" data-tooltip={hint} aria-label={hint} tabIndex={0} onMouseDown={(e) => e.preventDefault()}>
             <span className="settings-data-icon" style={iconSize("14px")} aria-hidden="true"><CircleHelp /></span>
           </span> : null}
           <button className="icon-button settings-model-close-btn" type="button" aria-label={closeLabel} disabled={busy} onClick={onClose}>
@@ -142,10 +144,17 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
         ? t("images.trustedMore", { sender: trusted[0], count: trusted.length })
         : trusted.join(", ");
 
+  const noticeValue = useMemo(
+    () => (notice ? { kind: "success" as const, message: notice } : error ? { kind: "error" as const, message: error } : null),
+    [notice, error],
+  );
   const feedback = <>
     {busy && <p className="settings-empty" role="status">{t("data.working")}</p>}
-    {notice && <p className="form-status success" role="status">{notice}</p>}
-    {error && <p role="alert" className="form-status error">{error}</p>}
+    <FormNotice
+      notice={noticeValue}
+      onDismiss={() => { setNotice(""); setError(""); }}
+      autoDismissMs={0}
+    />
   </>;
 
   return <section ref={sectionRef} className="settings-section settings-data-panel" data-settings-nav="data" aria-labelledby="data-settings-title">
@@ -212,7 +221,25 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
       <ChevronRight className="settings-data-entry-chevron" size={14} aria-hidden="true" />
     </button>
 
-    {feedback}
+    {desktopBridge()?.openLogsFolder && <>
+      <h3 className="setting-subheading"><span>{t("data.diagnosticsTitle")}</span></h3>
+      <button
+        className="settings-data-entry"
+        type="button"
+        id="data-diagnostics-logs"
+        disabled={busy}
+        onClick={() => void desktopBridge()?.openLogsFolder?.().then((opened) => {
+          setError(opened ? "" : t("data.diagnosticsLogsFailed"));
+        })}
+      >
+        <span className="settings-data-icon" aria-hidden="true"><FileText /></span>
+        <span className="settings-data-entry-label">{t("data.diagnosticsLogsRow")}</span>
+        <span className="settings-data-entry-value">{t("data.diagnosticsLogsValue")}</span>
+        <ChevronRight className="settings-data-entry-chevron" size={14} aria-hidden="true" />
+      </button>
+    </>}
+
+    {!dialog && feedback}
 
     {dialog === "trusted" && policy && <DataDialog
       titleId="data-trusted-title"
@@ -236,7 +263,7 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
         if (!demoMode) await request("/api/image-policy/grants", { method: "DELETE" });
         window.dispatchEvent(new Event(IMAGE_POLICY_CHANGED)); setNotice(t("images.grantsCleared"));
       })}>{t("images.clearGrants")}</button>
-      {feedback}
+      {!dialog && feedback}
     </DataDialog>}
 
     {dialog === "export" && <DataDialog
@@ -268,7 +295,7 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
         <input type="password" autoComplete="new-password" value={repeat} disabled={busy || demoMode} onChange={(event) => setRepeat(event.target.value)} /></label>
       <p className="settings-data-dialog-hint">{t("data.passwordHint")}</p>
       <p className="settings-data-dialog-hint">{t("data.limit")}</p>
-      {feedback}
+      {!dialog && feedback}
     </DataDialog>}
 
     {dialog === "restore" && <DataDialog
@@ -306,7 +333,7 @@ export default function SettingsDataPanel({ demoMode = false, onOverlayOpenChang
         <ul>{Object.entries(preview.counts).map(([name, count]) => <li key={name}>{t(`data.count.${name}`)}: {count}</li>)}</ul>
         <label className="settings-data-confirm"><input type="checkbox" checked={confirmed} disabled={busy} onChange={(event) => setConfirmed(event.target.checked)} />{t("data.confirm")}</label>
       </div>}
-      {feedback}
+      {!dialog && feedback}
     </DataDialog>}
   </section>;
 }

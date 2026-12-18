@@ -1,5 +1,6 @@
 import {
   Check,
+  CircleAlert,
   CloudCog,
   Eye,
   EyeOff,
@@ -243,8 +244,9 @@ export default function SettingsTranslationSection({
           </form>
         </>
       ) : (
-        <div className="settings-empty translation-configuration-load-error" role="alert">
-          <span>{translationConfigurationErrorMessage(translationConfigurationError, t, "settings.translation.loadFailed")}</span>
+        <div className="form-status error translation-configuration-load-error" role="alert">
+          <CircleAlert size={14} aria-hidden="true" />
+          <span className="form-status-message">{translationConfigurationErrorMessage(translationConfigurationError, t, "settings.translation.loadFailed")}</span>
           <button className="secondary-button" type="button" disabled={controlsBusy || translationConfigurationLoading} onClick={retryTranslationConfigurationLoad}>
             <RefreshCw size={15} aria-hidden="true" />{t("common.retry")}
           </button>

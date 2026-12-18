@@ -11,6 +11,7 @@ type SettingsSearchItem = {
   aliasKeys?: readonly string[];
   pinyin?: readonly string[];
   hideInDemo?: boolean;
+  desktopOnly?: boolean;
 };
 
 export type MatchedSearchItem = {
@@ -63,6 +64,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     pinyin: ["guanbi", "tuopan", "zuixiaohua", "tuichu"] },
   { id: "global-shortcut", categoryId: "desktop", titleKey: "settings.shortcut.label", targetId: "settings-desktop-shortcut",
     keywords: ["快捷键", "热键", "快捷方式", "keyboard shortcut", "global hotkey", "hotkey"], pinyin: ["kuaijiejian", "rejian"] },
+  { id: "app-shortcuts", categoryId: "desktop", titleKey: "settings.shortcuts.summary", targetId: "settings-app-shortcuts",
+    keywords: ["速查", "J/K", "Ctrl+K", "cheatsheet", "in-app shortcuts"], pinyin: ["sucha"] },
   { id: "updates", categoryId: "desktop", titleKey: "settings.update.title", targetId: "settings-desktop-updates",
     keywords: ["软件更新", "检查更新", "升级", "版本", "重启更新", "自动更新", "新版本", "版本号", "update", "check for updates", "version", "upgrade", "software update", "restart update"],
     pinyin: ["gengxin", "shengji", "banben"] },
@@ -91,6 +94,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     keywords: ["备份", "导出", "加密", "口令", "迁移", "backup", "encrypted backup", "password", "migration", "namibak"], pinyin: ["beifen"] },
   { id: "restore-backup", categoryId: "data", titleKey: "data.restoreRow", targetId: "data-backup-restore",
     keywords: ["恢复备份", "还原", "备份", "导入", "restore backup", "recover", "import", "backup", "namibak"], pinyin: ["huifu", "huanyuan"] },
+  { id: "diagnostics-logs", categoryId: "data", titleKey: "data.diagnosticsLogsRow", targetId: "data-diagnostics-logs", desktopOnly: true,
+    keywords: ["日志", "诊断", "排查", "排障", "runtime-log", "logs", "diagnostics", "troubleshooting"], pinyin: ["rizhi", "zhenduan", "paicha"] },
   { id: "providers", categoryId: "models", titleKey: "agent.providers.title", targetId: "models-providers-title", hideInDemo: true,
     keywords: ["大模型", "密钥", "服务地址", "端点", "默认模型", "超时时间", "云端发送授权", "自定义模型", "OpenAI", "DeepSeek", "Ollama", "Claude", "Anthropic", "Gemini", "LLM", "API Key", "APIKey", "token", "endpoint", "default model", "timeout"],
     pinyin: ["moxing", "miyao", "duandian", "damoxing"] },
@@ -238,7 +243,7 @@ export function searchSettings(query: string, locale: string, isDesktopRuntime: 
   const parsedQuery: Query = { text: tokens.join(" "), tokens: [...new Set(tokens)], pinyin: normalizePinyin(normalized) };
   const activeLocale = resolveLocale(locale);
   const matches = items.flatMap(({ item, terms }) => {
-    if ((!isDesktopRuntime && item.categoryId === "desktop") || (demoMode && item.hideInDemo)) return [];
+    if ((!isDesktopRuntime && (item.categoryId === "desktop" || item.desktopOnly)) || (demoMode && item.hideInDemo)) return [];
     const score = scoreTerms(terms, parsedQuery, activeLocale, item.pinyin);
     return score > 0 ? [{ item, score }] : [];
   }).sort((left, right) => right.score - left.score);

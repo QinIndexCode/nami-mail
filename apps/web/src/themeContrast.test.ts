@@ -307,3 +307,21 @@ for (const theme of ["light", "dark"] as const) {
     });
   });
 }
+
+describe("theme-adaptive foreground tokens", () => {
+  it("never pairs hardcoded #fff or #000 text with theme-adaptive semantic backgrounds", () => {
+    const adaptiveBackgroundRe = /background(?:-color)?\s*:\s*var\(--(?:accent|primary|focus-ring|button|danger)\b/i;
+    const hardcodedTextRe = /(?:^|[;\s{])color\s*:\s*(?:#fff(?:fff)?|#000(?:000)?)\b/i;
+    const offenders: string[] = [];
+    for (const block of stylesheet.split("}")) {
+      const brace = block.indexOf("{");
+      if (brace < 0) continue;
+      const selector = block.slice(0, brace).trim();
+      const body = block.slice(brace + 1);
+      if (adaptiveBackgroundRe.test(body) && hardcodedTextRe.test(body)) {
+        offenders.push(selector);
+      }
+    }
+    expect(offenders, "use var(--focus-ring-text) or var(--button-text) instead of hardcoded #fff/#000").toEqual([]);
+  });
+});

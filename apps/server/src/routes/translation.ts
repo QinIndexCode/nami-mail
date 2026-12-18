@@ -230,6 +230,10 @@ export function registerTranslationRoutes(app: FastifyInstance, deps: Translatio
         code: ROUTE_ERROR_CODES.translation_failed,
         message: "The message text could not be translated.",
       });
+    } finally {
+      request.raw.off("aborted", abortForClientDisconnect);
+      reply.raw.off("close", abortForClientDisconnect);
+      translationAbortController.signal.removeEventListener("abort", abortForShutdown);
     }
   });
 

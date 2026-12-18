@@ -35,7 +35,7 @@ export const monolithRatchets = [
   ["apps/server/src/outbox.ts", 804],
   ["apps/server/src/agent/openai-compatible-provider.ts", 472],
   ["apps/web/src/AddAccountModal.tsx", 1868],
-  ["apps/web/src/SettingsModal.tsx", 1032],
+  ["apps/web/src/SettingsModal.tsx", 1028],
   ["apps/web/src/demoProviderCatalog.ts", 1103],
   ["apps/web/src/agent/useAgentSession.ts", 1037],
   ["apps/web/src/CalendarDialog.tsx", 971],

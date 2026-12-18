@@ -524,14 +524,14 @@ describe("AgentWorkspace conversation switching", () => {
     expect(modelButton).not.toBeNull();
     const name = modelButton?.querySelector("span");
     expect(name?.textContent).toBe("Local");
-    expect(name?.getAttribute("title")).toBe("m");
+    expect(name?.getAttribute("data-tooltip")).toBe("m");
 
     act(() => {
       modelButton!.click();
     });
     const options = Array.from(container.querySelectorAll<HTMLElement>(".agent-model-option-name"));
     expect(options.map((option) => option.textContent)).toContain("Local");
-    expect(options.every((option) => option.getAttribute("title") === "m")).toBe(true);
+    expect(options.every((option) => option.getAttribute("data-tooltip") === "m")).toBe(true);
   });
 
   it("types /@ to reveal the mention menu and introduces a mail as a reference chip", async () => {

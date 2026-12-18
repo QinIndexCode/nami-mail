@@ -33,7 +33,15 @@ export const nativeLocaleCatalog = {
     "externalConfirmApprove": "Approve",
     "externalConfirmReject": "Reject",
     "externalAccessDriftTitle": "External Agent access scope changed",
-    "externalAccessDriftBody": "{count} paired client(s) need to be approved again. Open Settings → External access and re-pair them."
+    "externalAccessDriftBody": "{count} paired client(s) need to be approved again. Open Settings → External access and re-pair them.",
+    "crashTitle": "Nami Mail stopped unexpectedly",
+    "crashMessage": "Nami Mail hit an unrecoverable error and will close. Details were written to runtime-log.jsonl in the Nami Mail user data folder.",
+    "serviceStopTitle": "Nami Mail local service stopped",
+    "serviceStopMessage": "The local mail service stopped and could not be restarted. Your data is safe. Restart Nami Mail to continue.",
+    "serviceStopDetail": "Details were written to runtime-log.jsonl in the Nami Mail user data folder.",
+    "serviceStopOk": "OK",
+    "windowRestoreFailureTitle": "Nami Mail could not restore the window",
+    "windowRestoreFailureMessage": "The local mail service is running again, but the app window did not come back. Restart Nami Mail to continue.\n\n{error}"
   },
   "zh-CN": {
     "trayTooltip": "Nami Mail",
@@ -66,7 +74,15 @@ export const nativeLocaleCatalog = {
     "externalConfirmApprove": "允许",
     "externalConfirmReject": "拒绝",
     "externalAccessDriftTitle": "外部接入的授权范围已变化",
-    "externalAccessDriftBody": "{count} 个已配对客户端需要重新授权，请在设置 → 外部接入中重新配对。"
+    "externalAccessDriftBody": "{count} 个已配对客户端需要重新授权，请在设置 → 外部接入中重新配对。",
+    "crashTitle": "Nami Mail 意外停止",
+    "crashMessage": "Nami Mail 遇到无法恢复的错误并将关闭。详细信息已写入 Nami Mail 用户数据目录中的 runtime-log.jsonl。",
+    "serviceStopTitle": "Nami Mail 本地服务已停止",
+    "serviceStopMessage": "本地邮件服务已停止且无法自动重启，你的数据安全无损。请重启 Nami Mail 继续使用。",
+    "serviceStopDetail": "详细信息已写入 Nami Mail 用户数据目录中的 runtime-log.jsonl。",
+    "serviceStopOk": "确定",
+    "windowRestoreFailureTitle": "Nami Mail 无法恢复窗口",
+    "windowRestoreFailureMessage": "本地邮件服务已恢复运行，但应用窗口未能重新显示。请重启 Nami Mail 继续使用。\n\n{error}"
   }
 } as const;
 

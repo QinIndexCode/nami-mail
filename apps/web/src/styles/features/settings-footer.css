@@ -7,10 +7,14 @@ box-shadow:0 7px 16px color-mix(in srgb, var(--panel-solid) 72%, transparent);
 border-left:0;
 border-right:0;
 border-radius:0;
+padding:10px 24px;
 margin:0;
 position:sticky;
 top:0
 }
+.settings-body>.form-status.success { background:color-mix(in srgb,var(--success) 8%,var(--panel-solid)) }
+.settings-body>.form-status.warning { background:color-mix(in srgb,var(--warning) 9%,var(--panel-solid)) }
+.settings-body>.form-status.error { background:color-mix(in srgb,var(--danger) 9%,var(--panel-solid)) }
 .settings-footer
 {
 z-index:2;

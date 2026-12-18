@@ -6,10 +6,15 @@ import test from "node:test";
 import {
   DesktopDiagnostics,
   DesktopEventLoopDelayProbe,
+  diagnosticLogMaxAgeMs,
   formatConsoleArgs,
   isDesktopStartupLogDisabled,
+  runtimeLogDuplicateBurstLimit,
+  runtimeLogDuplicateWindowMs,
   runtimeLogMaxLines,
+  runtimeLogSessionPruneThreshold,
   serializeRuntimeError,
+  shouldForwardServerOutputLine,
   startupLogMaxLines,
 } from "../src/desktop-diagnostics.mts";
 
@@ -134,4 +139,74 @@ test("formats console arguments and errors for the runtime log", () => {
   assert.equal(serialized.message, "boom");
   assert.match(String(serialized.stack), /^Error: boom/);
   assert.deepEqual(serializeRuntimeError("plain"), { message: "plain" });
+});
+
+test("filters Fastify access chatter from forwarded server stdout while keeping lifecycle and errors", () => {
+  assert.equal(shouldForwardServerOutputLine('{"level":30,"msg":"incoming request","reqId":"req-1"}', "stdout"), false);
+  assert.equal(shouldForwardServerOutputLine('{"level":30,"msg":"request completed","responseTime":2.1}', "stdout"), false);
+  assert.equal(shouldForwardServerOutputLine('{"level":30,"msg":"Sealed migrated task payloads"}', "stdout"), true);
+  assert.equal(shouldForwardServerOutputLine('{"level":40,"msg":"request completed"}', "stdout"), true);
+  assert.equal(shouldForwardServerOutputLine('{"level":30,"msg":"incoming request"}', "stderr"), true);
+  assert.equal(shouldForwardServerOutputLine("Unhandled rejection: boom", "stderr"), true);
+});
+
+test("throttles identical runtime log bursts and enforces in-session runtime log bounding", async (t) => {
+  const profile = await temporaryProfile(t);
+  let clock = 1_000;
+  const diagnostics = new DesktopDiagnostics(() => clock);
+  diagnostics.initialize(profile);
+
+  for (let attempt = 0; attempt < runtimeLogDuplicateBurstLimit + 10; attempt += 1) {
+    diagnostics.appendRuntimeLog("console.warn", { message: "IMAP socket ECONNRESET" });
+  }
+  const throttled = await readJsonLines(path.join(profile, "runtime-log.jsonl"));
+  assert.equal(throttled.length, runtimeLogDuplicateBurstLimit);
+
+  clock += runtimeLogDuplicateWindowMs + 1;
+  diagnostics.appendRuntimeLog("console.warn", { message: "IMAP socket ECONNRESET" });
+  const afterWindow = await readJsonLines(path.join(profile, "runtime-log.jsonl"));
+  assert.equal(afterWindow.length, runtimeLogDuplicateBurstLimit + 1);
+
+  for (let index = 0; index < runtimeLogSessionPruneThreshold; index += 1) {
+    diagnostics.appendRuntimeLog("distinct-event", { index });
+  }
+  const bounded = await readJsonLines(path.join(profile, "runtime-log.jsonl"));
+  assert.ok(bounded.length <= runtimeLogMaxLines + 10, `Expected in-session bounded runtime log, got ${bounded.length} lines`);
+  diagnostics.dispose();
+});
+
+test("expires old entries across runtime-log, startup-log, and startup-timings while skipping unnecessary rewrites", async (t) => {
+  const profile = await temporaryProfile(t);
+  const baseNow = Date.parse("2026-12-17T12:00:00.000Z");
+  let clock = baseNow;
+  const diagnostics = new DesktopDiagnostics(() => clock);
+  t.after(() => diagnostics.dispose());
+  diagnostics.initialize(profile);
+
+  diagnostics.recordStartupTiming("old-boot", 10);
+  diagnostics.appendRuntimeLog("old-error", { message: "stale" });
+
+  // Advance just past the 14-day retention window and record fresh entries.
+  clock = baseNow + diagnosticLogMaxAgeMs + 60_000;
+  diagnostics.appendStartupLog("fresh-boot", 5, "main");
+  diagnostics.appendRuntimeLog("fresh-error", { message: "recent" });
+  diagnostics.pruneExpiredLogs();
+
+  const runtimeLines = await readJsonLines(path.join(profile, "runtime-log.jsonl"));
+  assert.deepEqual(runtimeLines.map((entry) => entry.event), ["fresh-error"]);
+  const startupLines = await readJsonLines(path.join(profile, "startup-log.jsonl"));
+  assert.deepEqual(startupLines.map((entry) => entry.stage), ["fresh-boot"]);
+  await assert.rejects(fs.access(path.join(profile, "startup-timings.json")));
+
+  // No-op prune must not rewrite active files when nothing is expired or over limit.
+  const beforeStat = await fs.stat(path.join(profile, "runtime-log.jsonl"));
+  diagnostics.pruneExpiredLogs();
+  const afterStat = await fs.stat(path.join(profile, "runtime-log.jsonl"));
+  assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
+
+  // When every remaining line expires too, the log files are deleted cleanly.
+  clock += diagnosticLogMaxAgeMs + 60_000;
+  diagnostics.pruneExpiredLogs();
+  await assert.rejects(fs.access(path.join(profile, "runtime-log.jsonl")));
+  await assert.rejects(fs.access(path.join(profile, "startup-log.jsonl")));
 });
