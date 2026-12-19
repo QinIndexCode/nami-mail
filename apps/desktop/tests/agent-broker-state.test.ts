@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { AGENT_CONTRACT_VERSION } from "@nami/agent-contracts";
+import { AGENT_CONTRACT_VERSION, agentSuccessEnvelopeSchema, brokerJsonValueSchema } from "@nami/agent-contracts";
 import {
   createBrokerPairingRecord,
   signBrokerRequest,
@@ -41,7 +41,7 @@ type BrokerHostInternals = {
   identity: BrokerHostIdentity | undefined;
   bootId: string | undefined;
   acceptingRequests: boolean;
-  handleRawRequest: (raw: string) => Promise<string>;
+  handleRawRequest: (raw: string, replyBy: number) => Promise<string>;
 };
 
 async function withTemporaryDirectory<T>(callback: (directory: string) => Promise<T>): Promise<T> {
@@ -226,7 +226,7 @@ test("denies a legacy pairing that has no approved account snapshot before invok
       privateKey: client.privateKeyPem,
     });
 
-    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request))) as {
+    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request), Date.now() + 10_000)) as {
       payload: { success?: boolean; error?: { code?: string } };
     };
     const verified = verifyBrokerResponse(response, {
@@ -277,10 +277,11 @@ test("a paired client can request host shutdown through host.shutdown", async ()
       privateKey: client.privateKeyPem,
     });
 
-    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request))) as {
+    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request), Date.now() + 10_000)) as {
       payload: { success?: boolean; data?: { status?: string } };
     };
     assert.equal(response.payload.success, true);
+    agentSuccessEnvelopeSchema(brokerJsonValueSchema).parse(response.payload);
     assert.equal(response.payload.data?.status, "stopping");
     // The shutdown callback fires after the response is delivered.
     assert.equal(shutdownRequests, 0);
@@ -324,7 +325,7 @@ test("namimail doctor returns real diagnostics rows from a paired host", async (
       privateKey: client.privateKeyPem,
     });
 
-    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request))) as {
+    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request), Date.now() + 10_000)) as {
       payload: { success?: boolean; data?: Array<{ check: string; status: string; detail: string }> };
     };
     const verified = verifyBrokerResponse(response, {
@@ -334,6 +335,7 @@ test("namimail doctor returns real diagnostics rows from a paired host", async (
     });
     assert.equal(verified.ok, true);
     assert.equal(response.payload.success, true);
+    agentSuccessEnvelopeSchema(brokerJsonValueSchema).parse(response.payload);
     const rows = response.payload.data;
     assert.ok(rows);
     const byCheck = new Map(rows.map((row) => [row.check, row]));
@@ -392,7 +394,7 @@ test("namimail doctor reports active and revoked pairing counts", async () => {
       privateKey: activeClient.privateKeyPem,
     });
 
-    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request))) as {
+    const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request), Date.now() + 10_000)) as {
       payload: { success?: boolean; data?: Array<{ check: string; status: string; detail: string }> };
     };
     assert.equal(response.payload.success, true);
@@ -408,13 +410,14 @@ test("namimail doctor reports active and revoked pairing counts", async () => {
 
 test("Broker allow-list routes only declared external tools and rejects unknown commands", async () => {
   await withTemporaryDirectory(async (directory) => {
-    const routed: Array<{ toolName: string }> = [];
+    const routed: Array<{ toolName: string; confirmationDeadlineMs: number }> = [];
+    const replyBy = Date.now() + 10_000;
     const host = new DesktopAgentBrokerHost({
       userDataPath: directory,
       safeStorage,
       scriptPath: path.join(directory, "unused-agent-pipe.ps1"),
       invokeExternalAgentTool: async (input) => {
-        routed.push({ toolName: input.toolName });
+        routed.push({ toolName: input.toolName, confirmationDeadlineMs: input.confirmationDeadlineMs });
         return {
           protocolVersion: "1.0",
           requestId: input.requestId,
@@ -449,7 +452,7 @@ test("Broker allow-list routes only declared external tools and rejects unknown 
         payload: { entryPoint, command, arguments: argumentsValue as never },
         privateKey: client.privateKeyPem,
       });
-      const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request))) as {
+      const response = JSON.parse(await internals.handleRawRequest(JSON.stringify(request), replyBy)) as {
         payload: { success?: boolean; data?: { tool?: string }; error?: { code?: string } };
       };
       return { requestId, response };
@@ -475,7 +478,10 @@ test("Broker allow-list routes only declared external tools and rejects unknown 
     assert.equal(search.response.payload.success, true);
     assert.equal(search.response.payload.data?.tool, "messages.search");
 
+    const status = await send("status", "6", {}, "cli");
+    agentSuccessEnvelopeSchema(brokerJsonValueSchema).parse(status.response.payload);
     assert.deepEqual(routed.map((entry) => entry.toolName), ["mail.summarize", "messages.move", "messages.batch_get", "messages.search"]);
+    assert.equal(routed[1]?.confirmationDeadlineMs, replyBy - 2_000);
     await host.close();
   });
 });

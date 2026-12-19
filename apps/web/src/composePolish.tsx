@@ -22,7 +22,14 @@ export const MAX_POLISH_TEXT_LENGTH = 50_000;
 const POLISH_TIMEOUT_MS = 30_000;
 
 /** Why the polish affordance is unavailable, in the order the user meets them. */
-export type PolishBlockReason = "no-model" | "too-large" | "empty" | null;
+export type PolishBlockReason = "demo" | "no-model" | "too-large" | "empty" | null;
+
+const blockReasons = {
+  demo: "compose.polish.demoUnavailable",
+  "no-model": "compose.polish.needsModel",
+  "too-large": "compose.polish.tooLarge",
+  empty: "compose.polish.empty",
+} as const satisfies Record<NonNullable<PolishBlockReason>, string>;
 
 /**
  * `POST /api/agent/polish`. This lives beside the hook rather than in api.ts
@@ -146,33 +153,32 @@ export type ComposePolish = {
  *   message. An inline button that touches one field is the honest shape.
  */
 export function useComposePolish(input: {
+  isDemo: boolean;
   text: string;
   applyText: (next: string) => void;
   notify: (message: string, kind?: ToastKind) => void;
   t: Translate;
   markdownEnabled?: boolean;
 }): ComposePolish {
-  const { text, applyText, notify, t, markdownEnabled } = input;
+  const { text, applyText, notify, t, markdownEnabled, isDemo } = input;
   const [modelConfigured, setModelConfigured] = useState<boolean | null>(null);
   const [polishing, setPolishing] = useState(false);
   const [undoText, setUndoText] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isDemo) return;
     let cancelled = false;
     void api.agentProviders()
       .then((list) => { if (!cancelled) setModelConfigured(Boolean(list.defaultProviderId)); })
       .catch(() => { if (!cancelled) setModelConfigured(null); });
     return () => { cancelled = true; };
-  }, []);
+  }, [isDemo]);
 
   const tooLarge = text.length > MAX_POLISH_TEXT_LENGTH;
-  const blocked: PolishBlockReason = modelConfigured === false
-    ? "no-model"
-    : tooLarge
-      ? "too-large"
-      : text.trim()
-        ? null
-        : "empty";
+  const blocked: PolishBlockReason = isDemo ? "demo"
+    : modelConfigured === false ? "no-model"
+    : tooLarge ? "too-large"
+    : text.trim() ? null : "empty";
 
   const run = useCallback(() => {
     if (polishing || blocked) return;
@@ -222,13 +228,7 @@ export function useComposePolish(input: {
  */
 export function ComposePolishControls({ polish, t }: { polish: ComposePolish; t: Translate }) {
   const { polishing, blocked, undoAvailable, run, undo } = polish;
-  const hint = blocked === "no-model"
-    ? t("compose.polish.needsModel")
-    : blocked === "too-large"
-      ? t("compose.polish.tooLarge")
-      : blocked === "empty"
-        ? t("compose.polish.empty")
-        : undefined;
+  const hint = blocked ? t(blockReasons[blocked]) : undefined;
   return (
     <>
       <button

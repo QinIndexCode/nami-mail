@@ -1,6 +1,6 @@
 import { hasVisibleAttachments } from "@nami/agent-contracts";
 import type { Account, Message, Stats } from "../types";
-import { isInboxMessage, isSnoozedMessage } from "../mailListState";
+import { isGlobalMailSearch, isInboxMessage, isSnoozedMessage, type MessageListQuery } from "../mailListState";
 
 /**
  * Derives the demo mailbox's counters from the rows on screen.
@@ -18,6 +18,7 @@ import { isInboxMessage, isSnoozedMessage } from "../mailListState";
 export function deriveDemoCounts(
   messages: readonly Message[],
   accounts: readonly Account[],
+  query: MessageListQuery,
 ): { accounts: Account[]; stats: Stats } {
   const nextAccounts = accounts.map((account) => ({
     ...account,
@@ -26,16 +27,19 @@ export function deriveDemoCounts(
       return { ...folder, total: rows.length, unseen: rows.filter((message) => !message.seen).length };
     }),
   }));
-  const inbox = messages.filter((message) => isInboxMessage(message, nextAccounts));
+  const allAccounts = query.accountId === "all" || isGlobalMailSearch(query);
+  const scoped = allAccounts ? messages : messages.filter((message) => message.accountId === query.accountId);
+  const now = Date.now();
+  const inbox = scoped.filter((message) => isInboxMessage(message, nextAccounts) && !isSnoozedMessage(message, now));
   return {
     accounts: nextAccounts,
     stats: {
-      accounts: nextAccounts.length,
+      accounts: allAccounts ? nextAccounts.length : nextAccounts.filter((account) => account.id === query.accountId).length,
       messages: inbox.length,
       unread: inbox.filter((message) => !message.seen).length,
-      starred: inbox.filter((message) => message.flagged).length,
-      snoozed: inbox.filter((message) => isSnoozedMessage(message)).length,
-      attachments: inbox.filter((message) => hasVisibleAttachments(message.attachments)).length,
+      starred: scoped.filter((message) => message.flagged).length,
+      snoozed: scoped.filter((message) => isSnoozedMessage(message, now)).length,
+      attachments: scoped.filter((message) => hasVisibleAttachments(message.attachments)).length,
     },
   };
 }

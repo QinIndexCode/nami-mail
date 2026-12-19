@@ -297,9 +297,14 @@ export function installServiceCrashGuard(
 if (process.env.NAMI_MAIL_SERVER_HOST_AUTOSTART === "1") {
   installServiceCrashGuard();
   const runtimePath = "../../server/dist/runtime.js";
+  // Begin loading the server module graph immediately while Electron finishes
+  // painting the splash screen and unwrapping the master key; `"start"` then
+  // awaits this already-warm import instead of paying cold module parse time.
+  const prewarmedRuntime = import(runtimePath) as unknown as Promise<ServerRuntimeModule>;
+  void prewarmedRuntime.catch(() => undefined);
   void startServerHost(
     parentPortTransport(),
-    () => import(runtimePath) as unknown as Promise<ServerRuntimeModule>,
+    () => prewarmedRuntime,
   ).catch((error) => {
     process.stderr.write(`Nami Mail local service failed to start: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

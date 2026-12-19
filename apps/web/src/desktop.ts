@@ -341,6 +341,8 @@ export type DesktopBridge = {
   testNativeNotification?: (payload: NativeNotification) => Promise<{ shown: boolean; soundPlayed?: boolean }>;
   copyVerificationCode: (code: string) => Promise<{ copied: boolean }>;
   showItemInFolder?: (path: string) => Promise<void>;
+  /** Desktop only: opens the userData directory where bounded diagnostic logs reside. */
+  openLogsFolder?: () => Promise<boolean>;
   /**
    * Desktop only: durable renderer preferences. The desktop origin is an
    * ephemeral port, so localStorage cannot survive a relaunch; the main

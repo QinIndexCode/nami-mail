@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import { LOCAL_SERVICE_TIMEOUT_MESSAGE, LOCAL_SERVICE_UNREACHABLE_MESSAGE } from "../apiTransport";
 import { desktopBridge } from "../desktop";
 import ThemedSelect from "../ThemedSelect";
 import type { Translate } from "../i18n";
@@ -28,6 +29,19 @@ function credentialLabel(item: ChatGptPlanCredentialSummary): string {
 
 function statusKey(item: ChatGptPlanCredentialSummary): string {
   return `agent.chatgptPlan.status.${item.status}`;
+}
+
+const GENERIC_TRANSPORT_ERRORS = new Set([
+  "The request failed. Please try again later.",
+  LOCAL_SERVICE_UNREACHABLE_MESSAGE,
+  LOCAL_SERVICE_TIMEOUT_MESSAGE,
+]);
+
+function formatChatGptPlanError(error: unknown, fallbackKey: string, t: Translate): string {
+  if (!(error instanceof Error)) return t(fallbackKey);
+  const message = error.message.trim();
+  if (!message || GENERIC_TRANSPORT_ERRORS.has(message)) return t(fallbackKey);
+  return message;
 }
 
 function ChatGptPlanModelPicker({ credentialId, disabled, providers, onProvidersChanged, t }: Props & {
@@ -62,7 +76,7 @@ function ChatGptPlanModelPicker({ credentialId, disabled, providers, onProviders
       setModels(items);
       setSlug((current) => items.some((item) => item.slug === current) ? current : items[0]?.slug ?? "");
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("agent.chatgptPlan.errors.models"));
+      setError(formatChatGptPlanError(failure, "agent.chatgptPlan.errors.models", t));
     } finally {
       setBusy(null);
     }
@@ -86,7 +100,7 @@ function ChatGptPlanModelPicker({ credentialId, disabled, providers, onProviders
       setPendingModels((current) => [...current, selected.slug]);
       await onProvidersChanged?.();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t("agent.chatgptPlan.errors.addModel"));
+      setError(formatChatGptPlanError(failure, "agent.chatgptPlan.errors.addModel", t));
     } finally {
       setBusy(null);
     }
@@ -134,7 +148,14 @@ function ChatGptPlanModelPicker({ credentialId, disabled, providers, onProviders
           )}
         </div>
       </div>
-      {error && <ModelFeedbackLine feedback={{ kind: "error", message: error, retry: null }} retryLabel={t("agent.providers.retry")} />}
+      {error && (
+        <ModelFeedbackLine
+          feedback={{ kind: "error", message: error, retry: null }}
+          retryLabel={t("agent.providers.retry")}
+          onDismiss={() => setError(null)}
+          dismissLabel={t("common.close")}
+        />
+      )}
     </>
   );
 }
@@ -170,7 +191,7 @@ export default function SettingsChatGptPlanCard({ t, providers, onProvidersChang
       setListError(null);
     } catch (loadError) {
       if (!mountedRef.current) return;
-      setListError(loadError instanceof Error ? loadError.message : t("agent.chatgptPlan.errors.load"));
+      setListError(formatChatGptPlanError(loadError, "agent.chatgptPlan.errors.load", t));
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -223,7 +244,7 @@ export default function SettingsChatGptPlanCard({ t, providers, onProvidersChang
       if (mountedRef.current) await onProvidersChanged?.();
     } catch (connectError) {
       if (mountedRef.current) {
-        setError(connectError instanceof Error ? connectError.message : t("agent.chatgptPlan.errors.connect"));
+        setError(formatChatGptPlanError(connectError, "agent.chatgptPlan.errors.connect", t));
       }
     } finally {
       popupRef.current?.close();
@@ -254,7 +275,7 @@ export default function SettingsChatGptPlanCard({ t, providers, onProvidersChang
       await onProvidersChanged?.();
     } catch (disconnectError) {
       if (!mountedRef.current) return;
-      setError(disconnectError instanceof Error ? disconnectError.message : t("agent.chatgptPlan.errors.disconnect"));
+      setError(formatChatGptPlanError(disconnectError, "agent.chatgptPlan.errors.disconnect", t));
     } finally {
       if (mountedRef.current) setDisconnectPendingId(null);
     }
@@ -269,7 +290,7 @@ export default function SettingsChatGptPlanCard({ t, providers, onProvidersChang
       setQuarantined((current) => current.filter((item) => item.id !== entry.id));
     } catch (deleteError) {
       if (!mountedRef.current) return;
-      setError(deleteError instanceof Error ? deleteError.message : t("agent.chatgptPlan.errors.deleteQuarantined"));
+      setError(formatChatGptPlanError(deleteError, "agent.chatgptPlan.errors.deleteQuarantined", t));
     } finally {
       if (mountedRef.current) setQuarantinePendingId(null);
     }
@@ -408,7 +429,14 @@ export default function SettingsChatGptPlanCard({ t, providers, onProvidersChang
       {listError && (
         <ModelFeedbackLine feedback={{ kind: "error", message: listError, retry: load }} retryLabel={t("agent.providers.retry")} busy={loading} />
       )}
-      {error && <ModelFeedbackLine feedback={{ kind: "error", message: error, retry: null }} retryLabel={t("agent.providers.retry")} />}
+      {error && (
+        <ModelFeedbackLine
+          feedback={{ kind: "error", message: error, retry: null }}
+          retryLabel={t("agent.providers.retry")}
+          onDismiss={() => setError(null)}
+          dismissLabel={t("common.close")}
+        />
+      )}
     </section>
   );
 }

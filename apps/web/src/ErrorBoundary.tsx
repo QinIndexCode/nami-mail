@@ -8,6 +8,7 @@ type Props = {
   /** Shown in the fallback so the user knows which area failed (reader, dialog, ...). */
   area?: string;
   t: Translate;
+  onError?: () => void;
 };
 
 type State = { error: Error | null };
@@ -24,6 +25,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
+    this.props.onError?.();
     console.error("[nami] render error", error, info.componentStack);
   }
 
@@ -45,11 +47,17 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 }
 
+// An initial render error can prevent every startup effect from mounting.
+// Only the app-wide fallback should take over the startup surface.
+function revealStartupError() {
+  document.getElementById("nami-splash")?.remove();
+}
+
 /** App-wide boundary; consumes the active locale so the fallback is translated. */
 export function AppBoundary({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   return (
-    <ErrorBoundary t={t}>
+    <ErrorBoundary t={t} onError={revealStartupError}>
       {children}
     </ErrorBoundary>
   );

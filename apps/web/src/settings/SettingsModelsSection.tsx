@@ -52,7 +52,7 @@ function providerDotClass(provider: AgentProviderSummary): string {
   return " error";
 }
 
-/** The muted line under a row title: state, where the model runs, and the
+/** The muted line under a row title: state, endpoint location, and the
  *  connection's identity (model id). A kind this build cannot speak to reports
  *  that instead of the generic "setup incomplete" — the row is not broken, the
  *  build is just older. */

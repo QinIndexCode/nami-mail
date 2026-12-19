@@ -47,10 +47,19 @@ const nativeCopyKeys = {
   externalConfirmTitle: "native.externalConfirm.title",
   externalConfirmCaller: "native.externalConfirm.caller",
   externalConfirmOperation: "native.externalConfirm.operation",
+  externalConfirmExpiry: "native.externalConfirm.expiry",
   externalConfirmApprove: "native.externalConfirm.approve",
   externalConfirmReject: "native.externalConfirm.reject",
   externalAccessDriftTitle: "native.externalAccess.drift.title",
   externalAccessDriftBody: "native.externalAccess.drift.body",
+  crashTitle: "native.crash.title",
+  crashMessage: "native.crash.message",
+  serviceStopTitle: "native.serviceStop.title",
+  serviceStopMessage: "native.serviceStop.message",
+  serviceStopDetail: "native.serviceStop.detail",
+  serviceStopOk: "native.serviceStop.ok",
+  windowRestoreFailureTitle: "native.windowRestore.failure.title",
+  windowRestoreFailureMessage: "native.windowRestore.failure.message",
 };
 export function canonicalLocale(value) {
   if (typeof value !== "string") return null;

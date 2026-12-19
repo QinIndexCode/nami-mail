@@ -79,4 +79,29 @@ describe("Data and privacy controls", () => {
     expect(restoreDialog.querySelector(".settings-data-note.is-warning")!.textContent).toContain("当前数据保留");
     expect(restoreDialog.querySelector(".settings-data-dialog-head [data-tooltip]")).toBeNull();
   });
+  it("opens the desktop diagnostic logs folder when running in desktop mode", async () => {
+    const openLogsFolder = vi.fn(async () => false);
+    (window as unknown as { namiDesktop?: Record<string, unknown> }).namiDesktop = {
+      copyVerificationCode: async () => ({ copied: false }),
+      getUpdateStatus: async () => undefined,
+      checkForUpdates: async () => undefined,
+      downloadUpdate: async () => undefined,
+      skipUpdate: async () => undefined,
+      snoozeUpdate: async () => undefined,
+      installUpdate: async () => ({ accepted: false }),
+      onNewMail: () => () => undefined,
+      onOpenMessage: () => () => undefined,
+      openLogsFolder,
+    };
+    try {
+      await act(async () => { root.render(<I18nProvider><SettingsDataPanel key="desktop-logs" /></I18nProvider>); });
+      const logsButton = container.querySelector<HTMLButtonElement>("#data-diagnostics-logs")!;
+      expect(logsButton).not.toBeNull();
+      await act(async () => { logsButton.click(); });
+      expect(openLogsFolder).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("无法打开日志目录");
+    } finally {
+      delete (window as unknown as { namiDesktop?: unknown }).namiDesktop;
+    }
+  });
 });

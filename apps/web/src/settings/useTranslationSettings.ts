@@ -121,7 +121,6 @@ export function useTranslationSettings({
   const saveOrder = async () => {
     if (busyAction || !configuration) return;
     setBusyAction("translation-order");
-    setNotice(null);
     try {
       const next = await api.updateTranslationConfiguration(order);
       setConfiguration(next);
@@ -142,7 +141,6 @@ export function useTranslationSettings({
       return;
     }
     setBusyAction("translation-configuration");
-    setNotice(null);
     try {
       const next = await api.updateTranslationConfiguration({
         endpoint: trimmedEndpoint,
@@ -162,7 +160,6 @@ export function useTranslationSettings({
   const remove = async () => {
     if (busyAction || !configuration) return;
     setBusyAction("translation-configuration-remove");
-    setNotice(null);
     try {
       const next = await api.removeTranslationConfiguration();
       setConfiguration(next);
@@ -185,7 +182,6 @@ export function useTranslationSettings({
   const removeApiKey = async () => {
     if (busyAction || !configuration) return;
     setBusyAction("translation-configuration-remove-key");
-    setNotice(null);
     try {
       const next = await api.updateTranslationConfiguration({ clearApiKey: true });
       setConfiguration(next);

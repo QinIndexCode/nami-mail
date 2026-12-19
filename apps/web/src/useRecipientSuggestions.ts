@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "./api";
 import { usePopupExitTransition } from "./hooks/usePopupExitTransition";
 import type { Contact } from "./types";
@@ -32,8 +32,19 @@ export function useRecipientSuggestions({
   const searchRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
 
+  const cancelPending = useCallback(() => {
+    searchRef.current += 1;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPending, [cancelPending]);
+
   const fetchContacts = useCallback((needle: string) => {
-    const requestId = ++searchRef.current;
+    cancelPending();
+    const requestId = searchRef.current;
     if (isDemo) {
       setSuggestions([]);
       setOpen(false);
@@ -49,47 +60,57 @@ export function useRecipientSuggestions({
       setSuggestions([]);
       setOpen(false);
     });
-  }, [isDemo, limit]);
+  }, [isDemo, limit, cancelPending]);
 
   const search = useCallback((value: string) => {
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
+    // Invalidate pending lookups immediately, including during the debounce
+    // window, so results for a previous token cannot reopen this listbox.
+    cancelPending();
+    setSuggestions([]);
+    setOpen(false);
     const needle = getTrailingRecipientQuery(value);
     if (isDemo || !needle) {
-      searchRef.current += 1;
-      setSuggestions([]);
-      setOpen(false);
       return;
     }
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       fetchContacts(needle);
     }, 180);
-  }, [fetchContacts, isDemo]);
+  }, [fetchContacts, isDemo, cancelPending]);
 
   const toggle = useCallback((currentValue: string) => {
     if (open) {
+      cancelPending();
       beginClose();
       return;
     }
     const needle = getTrailingRecipientQuery(currentValue);
     fetchContacts(needle);
-  }, [open, beginClose, fetchContacts]);
+  }, [open, beginClose, fetchContacts, cancelPending]);
 
   const applyContact = useCallback((contact: Contact, currentValue: string) => {
+    if (closing) return;
+    cancelPending();
     const updated = applyRecipientToField(currentValue, contact.email);
     onApplyRecipient(updated);
     setSuggestions([]);
     setOpen(false);
-    searchRef.current += 1;
-  }, [onApplyRecipient]);
+  }, [onApplyRecipient, cancelPending, closing]);
+
+  const dismiss = useCallback(() => {
+    cancelPending();
+    setSuggestions([]);
+    setOpen(false);
+  }, [cancelPending]);
 
   const suggestedIndex = suggestions.length > 0 ? Math.min(suggestionIndex, suggestions.length - 1) : 0;
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>, currentValue: string) => {
+    // Enter is also used by IMEs to commit the currently composed text.
+    // Don't consume that key as a contact selection (229 covers older engines).
+    if (event.nativeEvent?.isComposing || event.keyCode === 229 || closing) return;
     if (event.key === "Escape") {
+      cancelPending();
       if (open) {
         event.stopPropagation();
         beginClose();
@@ -116,9 +137,9 @@ export function useRecipientSuggestions({
         applyContact(active, currentValue);
       }
     }
-  }, [open, suggestions, suggestedIndex, beginClose, fetchContacts, applyContact]);
+  }, [open, closing, suggestions, suggestedIndex, beginClose, fetchContacts, applyContact, cancelPending]);
 
-  const activeDescendantId = open && suggestions.length > 0
+  const activeDescendantId = open && !closing && suggestions.length > 0
     ? controlsId === "compose-contact-suggestions"
       ? `compose-contact-suggestion-${suggestedIndex}`
       : `${controlsId}-suggestion-${suggestedIndex}`
@@ -126,7 +147,7 @@ export function useRecipientSuggestions({
 
   return {
     suggestions,
-    open,
+    open: open && !closing,
     mounted,
     closing,
     suggestedIndex,
@@ -136,5 +157,6 @@ export function useRecipientSuggestions({
     applyContact,
     onKeyDown,
     setSuggestionIndex,
+    dismiss,
   };
 }

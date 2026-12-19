@@ -278,7 +278,10 @@ while ($true) {
       $writer.WriteLine('{"type":"response","error":"invalid-request"}')
     } else {
       $connectionId = [Guid]::NewGuid().ToString('N')
-      Write-ParentMessage @{ type = 'request'; connectionId = $connectionId; payload = $request.Payload }
+      # Start the native approval budget here, before waiting for the parent
+      # event loop. A queued request must not receive a fresh timeout there.
+      $replyBy = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $ParentResponseTimeoutMilliseconds
+      Write-ParentMessage @{ type = 'request'; connectionId = $connectionId; payload = $request.Payload; replyBy = $replyBy }
       $response = Read-ParentResponse -ConnectionId $connectionId -TimeoutMilliseconds $ParentResponseTimeoutMilliseconds
       if ($response.TimedOut) {
         # The parent took the request but produced no answer in time. Releasing

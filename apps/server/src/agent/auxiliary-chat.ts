@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { AgentError, CallerContext, ProviderChatRequest } from "@nami/agent-contracts";
 import type { AgentRuntime } from "@nami/agent-core";
+import type { ProviderConfiguration } from "./provider-service.js";
 
 /**
  * The host makes a few model calls that no user turn asked for: naming a
@@ -55,17 +57,36 @@ export type AuxiliaryChatOutcome =
  */
 export async function collectAuxiliaryChatText(input: {
   runtime: AgentRuntime;
-  requestId: string;
-  chat: ProviderChatRequest;
+  purpose: "translation" | "polish" | "rag-expansion" | "auto-reply" | "auto-reply-decision" | "auto-reply-draft";
+  provider: Pick<ProviderConfiguration, "id" | "model" | "maxOutputTokens">;
+  model?: string;
+  systemPrompt: string;
+  userPrompt: string;
+  temperature: number;
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;
   maxCharacters?: number;
 }): Promise<AuxiliaryChatOutcome> {
+  // Only the host trace carries the task name. Provider request IDs are UUIDs.
+  const chat: ProviderChatRequest = {
+    requestId: randomUUID(),
+    providerId: input.provider.id,
+    model: input.model ?? input.provider.model,
+    messages: [
+      { role: "system", content: input.systemPrompt },
+      { role: "user", content: input.userPrompt },
+    ],
+    tools: [],
+    allowToolCalls: false,
+    responseFormat: "text",
+    temperature: input.temperature,
+    ...(input.provider.maxOutputTokens !== undefined ? { maxOutputTokens: input.provider.maxOutputTokens } : {}),
+  };
   let text = "";
   for await (const event of input.runtime.streamChat({
-    requestId: input.requestId,
+    requestId: `${input.purpose}-${chat.requestId}`,
     caller: auxiliaryCaller,
-    chat: input.chat,
+    chat,
     ...(input.signal ? { signal: input.signal } : {}),
   })) {
     if (event.type === "text_delta") {

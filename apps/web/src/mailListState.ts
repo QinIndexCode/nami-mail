@@ -32,6 +32,15 @@ export type MessageListQuery = {
   before?: string;
 };
 
+export function isGlobalMailSearch({ search, searchScope }: Pick<MessageListQuery, "search" | "searchScope">): boolean {
+  return searchScope === "all" && search.trim() !== "";
+}
+
+/** A global search still remembers the sidebar view, but ignores its membership rules. */
+export function isUnreadList(query: MessageListQuery): boolean {
+  return query.messageView === "unread" && !isGlobalMailSearch(query);
+}
+
 /**
  * The accumulated state of a cursor-chained list load.
  *
@@ -169,6 +178,31 @@ export function isSnoozedMessage(message: Pick<Message, "snoozedUntil">, now = D
   return Boolean(message.snoozedUntil && new Date(message.snoozedUntil).getTime() > now);
 }
 
+/** A recipient or filename hit would otherwise be invisible in the list.
+ * Keep the same space-separated columns as ftsTextForPayload, including
+ * phrases that span adjacent recipients. Bcc is deliberately excluded. */
+export function mailSearchDetail(message: Message, needle: string) {
+  if (!needle) return;
+  const match = (entries: string[]) => {
+    const column = entries.filter(Boolean).join(" ");
+    if (!column.toLowerCase().includes(needle)) return;
+    return entries.find((entry) => entry.toLowerCase().includes(needle)) ?? column;
+  };
+  const file = match(message.attachments.map(({ filename }) => filename));
+  if (file) return { field: "attachments", text: file } as const;
+  for (const field of ["to", "cc"] as const) {
+    const recipient = match(message[field].map(({ name, address }) => `${name} ${address}`.trim()));
+    if (recipient) return { field, text: recipient };
+  }
+}
+
+/** Match each indexed column independently. A list row may lack a body. */
+function matchesMailText(message: Message, needle: string): boolean {
+  const includes = (text: string | undefined) => text?.toLowerCase().includes(needle);
+  return includes(message.subject) || includes(message.from.name) || includes(message.from.address)
+    || includes(message.snippet) || includes(message.textBody) || Boolean(mailSearchDetail(message, needle));
+}
+
 /** Mirrors the server's mailbox query semantics for locally retained move snapshots. */
 export function matchesServerMessageQuery(
   message: Message,
@@ -177,10 +211,7 @@ export function matchesServerMessageQuery(
   recentlyReadIds?: ReadonlySet<string>,
   serverSearchMatches?: ReadonlySet<string>,
 ): boolean {
-  if (query.searchScope === "all" && query.search.trim()) {
-    // Global search: the needle alone decides visibility, mirroring the
-    // server's scope=all which skips every account/folder/view restriction.
-  } else {
+  if (!isGlobalMailSearch(query)) {
     if (query.accountId !== "all" && message.accountId !== query.accountId) return false;
     if (query.folder) {
       if (message.mailbox !== query.folder) return false;
@@ -196,18 +227,15 @@ export function matchesServerMessageQuery(
       if (!hasVisibleAttachments(message.attachments)) return false;
     } else if (!isInboxMessage(message, accounts)) {
       return false;
-    } else if (query.messageView === "inbox" && isSnoozedMessage(message)) {
-      // Mirror the server: active snoozes are hidden from the unified inbox.
+    } else if (isSnoozedMessage(message)) {
+      // The unified inbox and its unread subset both exclude active snoozes.
       return false;
     }
     if (query.messageView === "unread" && message.seen && !recentlyReadIds?.has(message.id)) return false;
   }
 
   const needle = query.search.trim().toLowerCase();
-  if (needle && !serverSearchMatches?.has(message.id)) {
-    const preview = `${message.subject} ${message.from.name} ${message.from.address} ${message.textBody} ${message.snippet}`.toLowerCase();
-    if (!preview.includes(needle)) return false;
-  }
+  if (needle && !serverSearchMatches?.has(message.id) && !matchesMailText(message, needle)) return false;
   // Kind and date refinements mirror the server's SQL filters: they apply to
   // every mode (including global search) and only ever narrow the set. The
   // kind is re-derived from the attachment metadata with the same rules the

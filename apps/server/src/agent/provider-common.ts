@@ -219,6 +219,23 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+/** Responses, ChatGPT plan and System One use the same token counter names. */
+export function parseTokenUsage(value: unknown): ProviderTokenUsage | undefined {
+  const usage = asRecord(value);
+  if (!usage) return undefined;
+  const result: ProviderTokenUsage = {};
+  const entries = [
+    ["inputTokens", usage.input_tokens],
+    ["outputTokens", usage.output_tokens],
+    ["totalTokens", usage.total_tokens],
+    ["cachedInputTokens", asRecord(usage.input_tokens_details)?.cached_tokens],
+  ] as const;
+  for (const [field, count] of entries) {
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) result[field] = count;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 /**
  * Tool call arguments are model-controlled and get re-serialized on the way
  * back out, so an adapter that cannot bound them hands a payload to the

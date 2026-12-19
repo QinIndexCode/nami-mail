@@ -4,12 +4,12 @@ import type { RuntimeContext } from "../types.js";
 import { oauthErrorBody, mailFailure, validationMessage } from "../helpers.js";
 import { OAuthError, isSupportedOAuthProvider } from "../oauth.js";
 import { config } from "../config.js";
-import { normalizeLocale, oauthCallbackCopy } from "../localization.js";
 import { syncAccount } from "../sync.js";
 import { emitAccountSynced } from "../events.js";
-import { getAppSettings, getSyncMessageLimit } from "../settings.js";
+import { getAppSettings, getSyncMessageLimit, type AppSettings } from "../settings.js";
 import { emptyBodySchema } from "../schemas.js";
 import { ROUTE_ERROR_CODES } from "./error-codes.js";
+import { renderOAuthCallbackPage } from "./oauth-callback-page.js";
 
 export type OAuthRouteDeps = {
   context: RuntimeContext;
@@ -34,22 +34,25 @@ function oauthCallbackOrigin(
   return `http://127.0.0.1:${port}`;
 }
 
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>'"]/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "'": "&#39;",
-    '"': "&quot;",
-  })[character] ?? character);
+function oauthCallbackProviderLabel(provider: string): string | undefined {
+  if (provider === "google") return "Google";
+  if (provider === "microsoft") return "Microsoft";
+  return undefined;
 }
 
-function oauthCallbackDocument(locale: unknown, success: boolean): string {
-  const normalizedLocale = normalizeLocale(locale);
-  const copy = oauthCallbackCopy(normalizedLocale, success);
-  const title = escapeHtml(copy.title);
-  const message = escapeHtml(copy.message);
-  return `<!doctype html><html lang="${normalizedLocale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body><main><h1>${title}</h1><p>${message}</p></main><script>try{window.close()}catch(e){}</script></body></html>`;
+function oauthCallbackDocument(
+  settings: Pick<AppSettings, "locale" | "theme">,
+  success: boolean,
+  provider?: string,
+): string {
+  const detail = success && provider ? oauthCallbackProviderLabel(provider) : undefined;
+  const detailLabel = settings.locale === "en-US" ? "Provider" : "邮箱服务商";
+  return renderOAuthCallbackPage({
+    settings,
+    ok: success,
+    detail,
+    detailLabel,
+  });
 }
 
 function startOAuthInitialSync(app: FastifyInstance, context: RuntimeContext, accountId: string): void {
@@ -95,9 +98,9 @@ export function registerOAuthRoutes(app: FastifyInstance, deps: OAuthRouteDeps):
     }
   });
   app.get<{ Params: { provider: string } }>("/api/oauth/:provider/callback", async (request, reply) => {
-    const locale = getAppSettings(context.db).locale;
+    const settings = getAppSettings(context.db);
     if (!isSupportedOAuthProvider(request.params.provider) || !context.oauthService) {
-      return reply.code(404).type("text/html; charset=utf-8").send(oauthCallbackDocument(locale, false));
+      return reply.code(404).type("text/html; charset=utf-8").send(oauthCallbackDocument(settings, false));
     }
     try {
       const callbackUrl = new URL(
@@ -109,14 +112,14 @@ export function registerOAuthRoutes(app: FastifyInstance, deps: OAuthRouteDeps):
       return reply
         .type("text/html; charset=utf-8")
         .header("content-security-policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'")
-        .send(oauthCallbackDocument(locale, true));
+        .send(oauthCallbackDocument(settings, true, request.params.provider));
     } catch (error) {
       const details = oauthErrorBody(error);
       log.warn({ provider: request.params.provider, code: details.code }, "OAuth callback failed");
       return reply
         .type("text/html; charset=utf-8")
         .header("content-security-policy", "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'")
-        .send(oauthCallbackDocument(locale, false));
+        .send(oauthCallbackDocument(settings, false));
     }
   });
 

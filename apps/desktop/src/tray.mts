@@ -161,9 +161,9 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
     const mainWindow = options.getMainWindow();
     if (!mainWindow) return false;
     try {
-      mainWindowVisible = false;
       ensure();
       mainWindow.hide();
+      mainWindowVisible = false;
       return true;
     } catch (error) {
       console.error("Nami Mail could not create its tray icon", error);

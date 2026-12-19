@@ -118,10 +118,12 @@ async function normalizeBackgroundImage(bytes: Buffer, contentType: BackgroundIn
 export type SettingsRouteDeps = {
   context: RuntimeContext;
   log: FastifyInstance["log"];
+  agentService?: RuntimeContext["agentService"];
 };
 
 export function registerSettingsRoutes(app: FastifyInstance, deps: SettingsRouteDeps): void {
   const { context } = deps;
+  const activeAgentService = deps.agentService ?? context.agentService;
 
   app.get("/api/settings", async () => publicSettings(context, getAppSettings(context.db)));
 
@@ -137,9 +139,9 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: SettingsRoute
     // at the write boundary, so a pick that can never work fails here instead
     // of silently disabling auto-reply for every future message. Embedded
     // hosts without an Agent service keep the runtime-time checks only.
-    if (parsed.data.autoReply && context.agentService) {
+    if (parsed.data.autoReply && activeAgentService) {
       try {
-        context.agentService.validateAutoReplyProviders({ ...current.autoReply, ...parsed.data.autoReply });
+        activeAgentService.validateAutoReplyProviders({ ...current.autoReply, ...parsed.data.autoReply });
       } catch (error) {
         const message = error instanceof Error ? error.message : "自动回复模型配置无效。";
         return reply.code(400).send({ ok: false, code: ROUTE_ERROR_CODES.invalid_argument, message });

@@ -1,12 +1,10 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type PropsWithChildren } from "react";
+import { useCallback, useContext, useLayoutEffect, useMemo, useState, type PropsWithChildren } from "react";
+import { I18nContext, type I18nContextValue, type LocaleMetadata, type TranslationValues } from "./i18nContext";
 import zhCN from "./locales/zh-CN.json";
 import { initialLocaleFromPreference, type LocalePreferenceStorage } from "./localePreference";
 import { readDemoPresentation } from "./demoPresentation";
 
-export type LocaleMetadata = {
-  locale: string;
-  nativeName: string;
-};
+export type { LocaleMetadata, TranslationValues, Translate } from "./i18nContext";
 
 export type LocalePack = {
   meta: LocaleMetadata;
@@ -17,9 +15,6 @@ export type LocalePackCandidate = {
   source: string;
   pack: LocalePack;
 };
-
-export type TranslationValues = Record<string, string | number | null | undefined>;
-export type Translate = (key: string, values?: TranslationValues) => string;
 
 const baselineSource = "./locales/zh-CN.json";
 const modules = import.meta.glob<LocalePack>("./locales/*.json", { eager: true, import: "default" });
@@ -246,17 +241,6 @@ export function localePackIssues(): string[] {
 export function initialLocale(storage?: LocalePreferenceStorage | null): string {
   return initialLocaleFromPreference(resolveLocale, defaultLocale, storage);
 }
-
-type I18nContextValue = {
-  locale: string;
-  locales: readonly LocaleMetadata[];
-  setLocale: (locale: string) => void;
-  t: Translate;
-  formatDate: (value: Date | number | string, options?: Intl.DateTimeFormatOptions) => string;
-  formatRelativeTime: (value: number, unit: Intl.RelativeTimeFormatUnit, options?: Intl.RelativeTimeFormatOptions) => string;
-};
-
-const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: PropsWithChildren) {
   const [locale, setActiveLocale] = useState(() => readDemoPresentation(typeof window === "undefined" ? "" : window.location.search)?.locale ?? initialLocale());

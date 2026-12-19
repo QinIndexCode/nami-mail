@@ -48,7 +48,7 @@ export type SecurePipeRelayOptions = {
   /** Ceiling for one parent answer; must stay below the client's exchange budget. */
   parentResponseTimeoutMs?: number;
   eventLoopDelay?: RelayEventLoopDelayProbe;
-  onRequest: (payload: string) => Promise<string>;
+  onRequest: (payload: string, replyBy: number) => Promise<string>;
   onStderr?: (line: string) => void;
   /** One line per relay start, so a slow start names its stage instead of staying silent. */
   onDiagnostic?: (line: string) => void;
@@ -78,6 +78,7 @@ type RelayRequestMessage = {
   type: "request";
   connectionId: string;
   payload: string;
+  replyBy?: number;
 };
 
 function expectedPipePath(pipeName: string): string {
@@ -367,7 +368,11 @@ export class WindowsSidDaclPipeRelay {
     if (!child || child.killed || this.closed) return;
     let payload: string;
     try {
-      payload = await this.options.onRequest(message.payload);
+      const latest = Date.now() + (this.options.parentResponseTimeoutMs ?? defaultParentResponseTimeoutMs);
+      const replyBy = typeof message.replyBy === "number" && Number.isSafeInteger(message.replyBy)
+        ? Math.min(message.replyBy, latest)
+        : latest;
+      payload = await this.options.onRequest(message.payload, replyBy);
       if (typeof payload !== "string" || payload.length > maximumMessageLength) payload = asStableRelayFailure();
     } catch {
       payload = asStableRelayFailure();

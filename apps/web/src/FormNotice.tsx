@@ -41,6 +41,8 @@ export function FormNotice({
 }: FormNoticeProps): ReactNode {
   const closeLabel = useCloseLabel();
   const [closing, setClosing] = useState(false);
+  const [updateSeq, setUpdateSeq] = useState(0);
+  const prevNoticeRef = useRef<Notice>(notice);
   const onDismissRef = useRef(onDismiss);
   const noticeRef = useRef<HTMLDivElement>(null);
 
@@ -48,9 +50,15 @@ export function FormNotice({
     onDismissRef.current = onDismiss;
   }, [onDismiss]);
 
-  // Reset closing state when notice changes
+  // Reset closing state and pulse inner content when a visible notice updates in place
   useEffect(() => {
     setClosing(false);
+    if (!notice) {
+      setUpdateSeq(0);
+    } else if (prevNoticeRef.current && prevNoticeRef.current !== notice) {
+      setUpdateSeq((seq) => seq + 1);
+    }
+    prevNoticeRef.current = notice;
   }, [notice]);
 
   // Measure content height and bind to --status-height CSS property for smooth height accordion animation
@@ -101,20 +109,25 @@ export function FormNotice({
   return (
     <div
       ref={noticeRef}
-      key={`${notice.kind}:${notice.message}`}
       className={`form-status ${notice.kind}${closing ? " closing" : ""}`}
       role={notice.kind === "error" ? "alert" : "status"}
     >
-      {notice.kind === "success" ? <Check size={17} /> : <X size={17} />}
-      <span className="form-status-message">{notice.message}</span>
+      {notice.kind === "success" ? <Check size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
+      <span
+        key={updateSeq}
+        className={`form-status-message${updateSeq > 0 ? " is-updated" : ""}`}
+      >
+        {notice.message}
+      </span>
       {onDismiss ? (
         <button
           type="button"
           className="form-status-dismiss"
           aria-label={closeLabel}
+          data-tooltip={closeLabel}
           onClick={requestDismiss}
         >
-          <X size={14} />
+          <X size={14} aria-hidden="true" />
         </button>
       ) : null}
     </div>

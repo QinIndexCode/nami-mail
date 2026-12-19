@@ -1,3 +1,4 @@
+import type { ConfirmationRequest } from "@nami/agent-contracts";
 import type { AutoReplyScopeReason } from "./auto-reply-screening.js";
 
 export function parsedFlags(value: string | null): string[] {
@@ -13,6 +14,25 @@ export function replySubject(subject: string): string {
   const trimmed = subject.trim();
   if (/^re\s*:/i.test(trimmed)) return trimmed;
   return trimmed.length > 0 ? `Re: ${trimmed}` : "(无主题)";
+}
+
+export function autoReplyPreview(
+  payload: { subject: string; fromName: string; fromAddress: string },
+  replyText: string,
+  sensitive: boolean,
+): ConfirmationRequest["preview"] {
+  const sender = payload.fromName ? `${payload.fromName}（${payload.fromAddress}）` : payload.fromAddress;
+  const fields = [
+    { label: "收件人", value: payload.fromAddress || payload.fromName },
+    { label: "主题", value: replySubject(payload.subject) },
+    { label: "回复内容", value: replyText.slice(0, 1_800) },
+  ];
+  if (sensitive) fields.push({ label: "注意", value: "这封邮件可能涉及敏感信息，请核对收件人和回复内容后再决定是否发送。" });
+  return {
+    title: sensitive ? "自动回复确认（敏感）" : "自动回复确认",
+    summary: `Agent 想回复 ${sender} 的来信「${payload.subject}」。`,
+    fields,
+  };
 }
 
 const SCOPE_REASON_TEXT: Record<AutoReplyScopeReason, string> = {

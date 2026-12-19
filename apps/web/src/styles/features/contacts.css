@@ -379,7 +379,7 @@ cursor:default
 background:var(--danger);
 width:18px;
 height:18px;
-color:#fff;
+color:var(--focus-ring-text);
 border:0;
 border-radius:50%;
 opacity:0;

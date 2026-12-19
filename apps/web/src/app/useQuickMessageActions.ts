@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type MoveTarget } from "../api";
 import { usePopupExitTransition } from "../hooks/usePopupExitTransition";
 import { mailErrorToastMessage } from "../errorPresentation";
-import { isSnoozedMessage, type MessageListQuery } from "../mailListState";
+import { isGlobalMailSearch, isSnoozedMessage } from "../mailListState";
 import { demoMoveDestination, moveActionKey } from "./app-utils";
 import type { MailStore } from "./mailStore";
 import type { useToastQueue } from "../notifications/useToastQueue";
@@ -10,7 +10,6 @@ import type { Translate } from "../i18n";
 import type { Message } from "../types";
 
 type ShowToast = ReturnType<typeof useToastQueue>["showToast"];
-type MailView = MessageListQuery["messageView"];
 
 export interface QuickActionsLoadOptions {
   silent?: boolean;
@@ -23,7 +22,6 @@ export interface QuickMessageActionsOptions {
   t: Translate;
   showToast: ShowToast;
   store: MailStore;
-  viewRef: { current: MailView };
   /** Reader-domain busy flags stay in App; quick actions just flip them. */
   messageFlagging: boolean;
   messageAction: MoveTarget | null;
@@ -71,7 +69,6 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     t,
     showToast,
     store,
-    viewRef,
     messageFlagging,
     messageAction,
     setMessageFlagging,
@@ -271,7 +268,9 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
     setSnoozeOpen(false);
     // Optimistic: the row leaves the snoozed view (and the reader closes)
     // immediately; a failure restores both.
-    if (viewRef.current === "snoozed") setSelectedId(null);
+    const query = store.getQuery();
+    const leavesView = query.messageView === "snoozed" && !isGlobalMailSearch(query);
+    if (leavesView) setSelectedId(null);
     applyLocalSnooze(selected.id, null);
     try {
       if (!isDemo) {
@@ -281,7 +280,7 @@ export function useQuickMessageActions(options: QuickMessageActionsOptions): Qui
       showToast(t("mail.snooze.cleared"));
     } catch (error) {
       applyLocalSnooze(selected.id, previousUntil);
-      if (viewRef.current === "snoozed") setSelectedId(selected.id);
+      if (leavesView && store.getQuery() === query) setSelectedId(selected.id);
       showToast(mailErrorToastMessage(error, t("mail.error.snooze"), t), "error");
     }
   };

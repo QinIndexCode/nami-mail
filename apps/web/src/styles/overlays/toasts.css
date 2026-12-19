@@ -60,7 +60,7 @@ white-space:nowrap
 .toast-action:hover
 {
 background:var(--accent);
-color:#fff;
+color:var(--focus-ring-text);
 border-color:var(--accent)
 }
 .toast-action:active

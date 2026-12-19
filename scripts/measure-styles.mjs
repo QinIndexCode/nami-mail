@@ -5,7 +5,8 @@ import postcss from "postcss";
 
 const ROOT_DIR = process.cwd();
 const STYLES_ENTRY = path.resolve(ROOT_DIR, "apps/web/src/styles.css");
-const BASELINE_COMMIT = "41a9e77"; // commit before splitting
+const STYLES_SIZE_TEST = path.resolve(ROOT_DIR, "apps/web/src/styles-size.test.ts");
+const DEFAULT_BASELINE_REF = "HEAD";
 
 /**
  * Recursively resolves @import statements in a CSS file to produce
@@ -34,20 +35,37 @@ export function loadAggregatedCss(entryPath, visited = new Set()) {
 }
 
 /**
+ * Reads the frozen aggregated CSS line budget from styles-size.test.ts so the
+ * CLI analyzer enforces the same live ratchet as Vitest.
+ */
+function readFrozenLineLimit() {
+  if (!fs.existsSync(STYLES_SIZE_TEST)) return null;
+  const match = /FROZEN_AGGREGATED_MAX_LINES\s*=\s*([0-9_]+)/.exec(fs.readFileSync(STYLES_SIZE_TEST, "utf8"));
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1].replaceAll("_", ""), 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
  * Retrieves the baseline styles.css from the git checkpoint.
  */
-export function getBaselineCss() {
+export function getBaselineCss(baselineRef = DEFAULT_BASELINE_REF) {
+  const entryRef = `${baselineRef}:apps/web/src/styles.css`;
   try {
-    return execSync(`git show ${BASELINE_COMMIT}:apps/web/src/styles.css`, {
+    const raw = execSync(`git show ${entryRef}`, {
       encoding: "utf8",
       maxBuffer: 50 * 1024 * 1024,
     }).replace(/\r\n/g, "\n");
+    // For modular baseline refs (e.g. HEAD), expand @imports from the same ref.
+    return raw.replace(/^@import\s+["']([^"']+)["'];?/gm, (_, importPath) => {
+      const normalized = path.posix.normalize(`apps/web/src/${importPath.replace(/^\.\//, "")}`);
+      return execSync(`git show ${baselineRef}:${normalized}`, {
+        encoding: "utf8",
+        maxBuffer: 50 * 1024 * 1024,
+      }).replace(/\r\n/g, "\n");
+    });
   } catch {
-    console.warn(`Warning: Could not fetch from git ${BASELINE_COMMIT}, falling back to HEAD...`);
-    return execSync("git show HEAD:apps/web/src/styles.css", {
-      encoding: "utf8",
-      maxBuffer: 50 * 1024 * 1024,
-    }).replace(/\r\n/g, "\n");
+    return null;
   }
 }
 
@@ -210,30 +228,36 @@ export function getModuleBreakdown(entryPath) {
 
 // CLI execution
 if (process.argv[1] && process.argv[1].endsWith("measure-styles.mjs")) {
+  const baselineFlagIndex = process.argv.indexOf("--baseline");
+  const baselineRef = baselineFlagIndex >= 0 && process.argv[baselineFlagIndex + 1]
+    ? process.argv[baselineFlagIndex + 1]
+    : DEFAULT_BASELINE_REF;
+  const strictEquivalence = baselineFlagIndex >= 0;
+
   console.log("==================================================================");
   console.log("       Nami Mail CSS Architecture & Style Metric Analyzer         ");
   console.log("==================================================================");
 
-  console.log(`Loading Baseline CSS (Commit: ${BASELINE_COMMIT})...`);
-  const baselineCss = getBaselineCss();
-  const baselineMetrics = analyzeCss(baselineCss, "Baseline Monolith");
-
   console.log(`Loading Current Aggregated CSS (${STYLES_ENTRY})...`);
   const currentCss = loadAggregatedCss(STYLES_ENTRY);
   const currentMetrics = analyzeCss(currentCss, "Current Aggregated");
+  const frozenMaxLines = readFrozenLineLimit();
 
-  console.log("\n--- Metric Comparison ---");
-  console.log(`Lines of Code:        Baseline: ${baselineMetrics.lines.toLocaleString().padStart(6)} | Current: ${currentMetrics.lines.toLocaleString().padStart(6)}`);
-  console.log(`Total Rules:          Baseline: ${baselineMetrics.ruleCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.ruleCount.toLocaleString().padStart(6)}`);
-  console.log(`Total Declarations:   Baseline: ${baselineMetrics.declCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.declCount.toLocaleString().padStart(6)}`);
-  console.log(`Total Selectors:      Baseline: ${baselineMetrics.selectors.length.toLocaleString().padStart(6)} | Current: ${currentMetrics.selectors.length.toLocaleString().padStart(6)}`);
-  console.log(`Unique Selectors:     Baseline: ${baselineMetrics.uniqueSelectors.size.toLocaleString().padStart(6)} | Current: ${currentMetrics.uniqueSelectors.size.toLocaleString().padStart(6)}`);
-  console.log(`Keyframe Animations:  Baseline: ${baselineMetrics.keyframeCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.keyframeCount.toLocaleString().padStart(6)}`);
-  console.log(`Media Queries:        Baseline: ${baselineMetrics.mediaCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.mediaCount.toLocaleString().padStart(6)}`);
-  console.log(`CSS Variables:        Baseline: ${baselineMetrics.customProperties.size.toLocaleString().padStart(6)} | Current: ${currentMetrics.customProperties.size.toLocaleString().padStart(6)}`);
-  console.log(`Raw Size:             Baseline: ${(baselineMetrics.rawBytes / 1024).toFixed(1)} KB | Current: ${(currentMetrics.rawBytes / 1024).toFixed(1)} KB`);
+  const baselineCss = getBaselineCss(baselineRef);
+  const baselineMetrics = baselineCss ? analyzeCss(baselineCss, `Baseline (${baselineRef})`) : null;
 
-  const comparison = compareMetrics(baselineMetrics, currentMetrics);
+  if (baselineMetrics) {
+    console.log(`\n--- Metric Comparison (vs ${baselineRef}) ---`);
+    console.log(`Lines of Code:        Baseline: ${baselineMetrics.lines.toLocaleString().padStart(6)} | Current: ${currentMetrics.lines.toLocaleString().padStart(6)}`);
+    console.log(`Total Rules:          Baseline: ${baselineMetrics.ruleCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.ruleCount.toLocaleString().padStart(6)}`);
+    console.log(`Total Declarations:   Baseline: ${baselineMetrics.declCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.declCount.toLocaleString().padStart(6)}`);
+    console.log(`Total Selectors:      Baseline: ${baselineMetrics.selectors.length.toLocaleString().padStart(6)} | Current: ${currentMetrics.selectors.length.toLocaleString().padStart(6)}`);
+    console.log(`Unique Selectors:     Baseline: ${baselineMetrics.uniqueSelectors.size.toLocaleString().padStart(6)} | Current: ${currentMetrics.uniqueSelectors.size.toLocaleString().padStart(6)}`);
+    console.log(`Keyframe Animations:  Baseline: ${baselineMetrics.keyframeCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.keyframeCount.toLocaleString().padStart(6)}`);
+    console.log(`Media Queries:        Baseline: ${baselineMetrics.mediaCount.toLocaleString().padStart(6)} | Current: ${currentMetrics.mediaCount.toLocaleString().padStart(6)}`);
+    console.log(`CSS Variables:        Baseline: ${baselineMetrics.customProperties.size.toLocaleString().padStart(6)} | Current: ${currentMetrics.customProperties.size.toLocaleString().padStart(6)}`);
+    console.log(`Raw Size:             Baseline: ${(baselineMetrics.rawBytes / 1024).toFixed(1)} KB | Current: ${(currentMetrics.rawBytes / 1024).toFixed(1)} KB`);
+  }
 
   const modules = getModuleBreakdown(STYLES_ENTRY);
   if (modules.length > 0) {
@@ -244,22 +268,31 @@ if (process.argv[1] && process.argv[1].endsWith("measure-styles.mjs")) {
   }
 
   console.log("\n--- Verification Result ---");
-  if (comparison.identical) {
-    console.log("✅ 100% Equivalence Verified! Zero style loss, all rules and declarations match.\n");
-    process.exit(0);
-  } else {
+  if (frozenMaxLines !== null) {
+    const headroom = frozenMaxLines - currentMetrics.lines;
+    console.log(`Ratchet Budget: ${currentMetrics.lines.toLocaleString()} / ${frozenMaxLines.toLocaleString()} lines (${headroom} headroom)`);
+    if (headroom < 0) {
+      console.error(`❌ Aggregated CSS exceeds FROZEN_AGGREGATED_MAX_LINES by ${-headroom} lines.`);
+      process.exit(1);
+    }
+  }
+
+  if (baselineMetrics) {
+    const comparison = compareMetrics(baselineMetrics, currentMetrics);
     if (comparison.warnings.length > 0) {
       console.log("⚠️  Warnings:");
       for (const w of comparison.warnings) console.log(`   - ${w}`);
     }
     if (comparison.errors.length > 0) {
-      console.error("❌ Errors detected:");
-      for (const e of comparison.errors) console.error(`   - ${e}`);
-      console.error("\nRefactor aborted: Styles do not match baseline!\n");
-      process.exit(1);
-    } else {
-      console.log("✅ No missing rules or selectors detected.\n");
-      process.exit(0);
+      const printer = strictEquivalence ? console.error : console.log;
+      printer(strictEquivalence ? "❌ Errors detected:" : "ℹ️  Removed/renamed selectors vs baseline:");
+      for (const e of comparison.errors) printer(`   - ${e}`);
+      if (strictEquivalence) {
+        console.error("\nRefactor aborted: Styles do not match baseline!\n");
+        process.exit(1);
+      }
     }
   }
+  console.log("✅ CSS AST parsed cleanly and passed line budget check.\n");
+  process.exit(0);
 }

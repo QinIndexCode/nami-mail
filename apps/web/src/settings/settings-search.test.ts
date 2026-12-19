@@ -58,6 +58,7 @@ describe("settings search", () => {
     ["信任发件人", "data", "data-trusted-senders"],
     ["加密备份", "data", "data-backup-export"],
     ["恢复备份", "data", "data-backup-restore"],
+    ["日志", "data", "data-diagnostics-logs"],
     ["DeepSeek", "models", "models-providers-title"],
     ["SIWC", "models", "models-chatgpt-plan-title"],
     ["ChatGPT订阅", "models", "models-chatgpt-plan-title"],

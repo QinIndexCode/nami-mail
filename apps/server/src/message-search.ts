@@ -91,6 +91,19 @@ export function ftsLikeEscapeSuffix(escape: boolean): string {
   return escape ? " ESCAPE '\\'" : "";
 }
 
+// List pages, their batch selections and the agent's short-query fallback
+// must search the same columns. Only these fixed identifiers enter the SQL.
+const searchColumns = ["subject", "from_name", "from_address", "to", "cc", "attachment", "body"] as const;
+
+export function ftsSubstringFilter(value: string): { sql: string; params: string[] } {
+  const { pattern, escape } = ftsLikePattern(value);
+  const suffix = ftsLikeEscapeSuffix(escape);
+  return {
+    sql: `(${searchColumns.map((column) => `fts."${column}" LIKE ?${suffix}`).join(" OR ")})`,
+    params: searchColumns.map(() => pattern),
+  };
+}
+
 /**
  * The one FTS-driven FROM clause. The match is the narrow side, so it must
  * drive: CROSS JOIN pins that order. Left alone, SQLite can walk `messages`

@@ -4,7 +4,6 @@ import {
   AlertCircle,
   Cable,
   Check,
-  CheckCircle2,
   ChevronDown,
   CircleHelp,
   Code2,
@@ -17,10 +16,11 @@ import {
   Shield,
   Terminal,
   Trash2,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 import { desktopBridge } from "../desktop";
+import { FormNotice } from "../FormNotice";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { triggerBlobDownload } from "../attachmentZip";
 import type {
   AgentAccessLevel,
@@ -190,6 +190,21 @@ export default function SettingsConnectionsSection({
   const [pairingsError, setPairingsError] = useState<string | null>(null);
   const [pendingRevokeId, setPendingRevokeId] = useState<string | null>(null);
   const [revokingBusy, setRevokingBusy] = useState(false);
+  const revokeDialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(Boolean(pendingRevokeId), revokeDialogRef);
+
+  useEffect(() => {
+    if (!pendingRevokeId) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!revokingBusy) setPendingRevokeId(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pendingRevokeId, revokingBusy]);
   const [feedbackNotice, setFeedbackNotice] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const pairingLoads = useRef({ version: 0 });
 
@@ -317,15 +332,7 @@ export default function SettingsConnectionsSection({
         </div>
       </div>
 
-      {feedbackNotice && (
-        <div className={`form-status ${feedbackNotice.kind}`} role="alert">
-          {feedbackNotice.kind === "success" ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-          <span>{feedbackNotice.message}</span>
-          <button type="button" className="form-status-dismiss" onClick={() => setFeedbackNotice(null)}>
-            <X size={12} />
-          </button>
-        </div>
-      )}
+      <FormNotice notice={feedbackNotice} onDismiss={() => setFeedbackNotice(null)} />
 
       {/* Primary Sub-Navigation */}
       <div className="connections-tabs" role="tablist" aria-labelledby="connections-settings" onKeyDown={handleSettingsTabKeyDown}>
@@ -689,7 +696,10 @@ export default function SettingsConnectionsSection({
           </div>
 
           {pairingsError ? (
-            <p className="external-pairings-empty" role="alert">{pairingsError}</p>
+            <div className="form-status error" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span className="form-status-message">{pairingsError}</span>
+            </div>
           ) : pairingsLoading && pairings === null ? (
             <p className="external-pairings-empty" role="status">
               <LoaderCircle className="spin" size={13} aria-hidden="true" />
@@ -723,7 +733,7 @@ export default function SettingsConnectionsSection({
                   <li key={pairing.clientId} className={`external-pairing-row external-pairing-${pairing.status}`}>
                     <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="external-pairing-id" title={pairing.clientId}>
+                        <span className="external-pairing-id" data-tooltip={pairing.clientId}>
                           {pairing.clientId.slice(0, 22)}…
                         </span>
                         <span className="external-pairing-status">
@@ -771,12 +781,20 @@ export default function SettingsConnectionsSection({
           role="presentation"
           onMouseDown={(e) => e.target === e.currentTarget && !revokingBusy && setPendingRevokeId(null)}
         >
-          <div className="modal-card confirmation-card" role="alertdialog" aria-modal="true">
+          <div
+            ref={revokeDialogRef}
+            className="modal-card confirmation-card"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="connections-revoke-title"
+            aria-describedby="connections-revoke-desc"
+            tabIndex={-1}
+          >
             <div className="confirmation-card-head">
-              <AlertCircle size={18} className="confirmation-card-icon" />
-              <h3>{t("settings.connections.pairings.revokeConfirmTitle")}</h3>
+              <AlertCircle size={18} className="confirmation-card-icon" aria-hidden="true" />
+              <h3 id="connections-revoke-title">{t("settings.connections.pairings.revokeConfirmTitle")}</h3>
             </div>
-            <p className="confirmation-card-description">
+            <p id="connections-revoke-desc" className="confirmation-card-description">
               {t("settings.connections.pairings.revokeConfirmDesc", { id: pendingRevokeId.slice(0, 16) })}
             </p>
             <div className="confirmation-card-actions">

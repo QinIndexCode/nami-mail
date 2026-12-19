@@ -54,6 +54,7 @@ describe("useRecipientSuggestions hook harness", () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
   });
 
   it("searches contacts with debounce on typing", async () => {
@@ -89,7 +90,6 @@ describe("useRecipientSuggestions hook harness", () => {
     expect(hookState.suggestions).toEqual(mockContacts);
     expect(hookState.activeDescendantId).toBe("compose-contact-suggestion-0");
 
-    vi.useRealTimers();
   });
 
   it("toggles contact suggestions immediately on click", async () => {
@@ -159,5 +159,67 @@ describe("useRecipientSuggestions hook harness", () => {
 
     expect(onApply).toHaveBeenCalledWith("bob@example.com");
     expect(hookState.open).toBe(false);
+  });
+
+  it("ignores an older lookup that resolves while the next query is debouncing", async () => {
+    vi.useFakeTimers();
+    let resolveOld!: (value: { ok: true; items: typeof mockContacts }) => void;
+    vi.mocked(api.contacts)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ ok: true, items: [mockContacts[1]] });
+    let hookState!: ReturnType<typeof useRecipientSuggestions>;
+
+    function TestComponent() {
+      hookState = useRecipientSuggestions({ controlsId: "compose-contact-suggestions", onApplyRecipient: vi.fn() });
+      return null;
+    }
+    act(() => { root.render(<TestComponent />); });
+    await act(async () => { hookState.toggle("ali"); });
+    act(() => { hookState.search("bob"); });
+    await act(async () => { resolveOld({ ok: true, items: mockContacts }); });
+
+    expect(hookState.open).toBe(false);
+    expect(hookState.suggestions).toEqual([]);
+
+    await act(async () => { vi.advanceTimersByTime(180); });
+    expect(hookState.suggestions).toEqual([mockContacts[1]]);
+  });
+
+  it("cancels the queued lookup when Down opens suggestions immediately", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.contacts).mockResolvedValue({ ok: true, items: mockContacts });
+    let hookState!: ReturnType<typeof useRecipientSuggestions>;
+    function TestComponent() {
+      hookState = useRecipientSuggestions({ controlsId: "compose-contact-suggestions", onApplyRecipient: vi.fn() });
+      return null;
+    }
+    act(() => { root.render(<TestComponent />); });
+    act(() => { hookState.search("ali"); });
+    await act(async () => {
+      hookState.onKeyDown({ key: "ArrowDown", preventDefault: vi.fn() } as unknown as React.KeyboardEvent<HTMLInputElement>, "ali");
+    });
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(api.contacts).toHaveBeenCalledTimes(1);
+    expect(hookState.open).toBe(true);
+  });
+
+  it("does not apply a suggestion when Enter is composing IME text", async () => {
+    vi.mocked(api.contacts).mockResolvedValue({ ok: true, items: mockContacts });
+    const onApply = vi.fn();
+    let hookState!: ReturnType<typeof useRecipientSuggestions>;
+    function TestComponent() {
+      hookState = useRecipientSuggestions({ controlsId: "compose-contact-suggestions", onApplyRecipient: onApply });
+      return null;
+    }
+    act(() => { root.render(<TestComponent />); });
+    await act(async () => { hookState.toggle("ali"); });
+
+    act(() => {
+      const event = { key: "Enter", nativeEvent: { isComposing: true }, keyCode: 13, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as React.KeyboardEvent<HTMLInputElement>;
+      hookState.onKeyDown(event, "ali");
+    });
+
+    expect(onApply).not.toHaveBeenCalled();
+    expect(hookState.open).toBe(true);
   });
 });

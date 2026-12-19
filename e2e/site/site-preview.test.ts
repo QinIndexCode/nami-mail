@@ -13,12 +13,15 @@ async function activateDemo(page: Page, view: "mail" | "agent"): Promise<FrameLo
   await stage.scrollIntoViewIfNeeded();
   await expect(stage).toHaveAttribute("data-state", "ready");
   await expect(stage.locator("iframe")).toHaveCSS("opacity", "1");
-  const tourToggle = stage.locator("[data-demo-tour-toggle]");
-  if (await tourToggle.isVisible()) {
-    await expect(tourToggle).toHaveText("暂停演示");
+  // The toolbar is a sibling of the stage. Pause the camera before clicking
+  // inside its iframe. Reduced motion already starts the tour paused.
+  const tourToggle = page.locator(`[data-demo-tour-toggle="${view}"]`);
+  await expect(tourToggle).toBeVisible();
+  if (await stage.getAttribute("data-tour-state") !== "paused") {
+    await expect(tourToggle).toHaveText(/^(暂停演示|Pause tour)$/);
     await tourToggle.click();
-    await expect(stage).toHaveAttribute("data-tour-state", "paused");
   }
+  await expect(stage).toHaveAttribute("data-tour-state", "paused");
   // A fragment's initial smooth scroll may overlap the first scroll request.
   // Bring the whole parent viewport into view before exercising child controls.
   await stage.scrollIntoViewIfNeeded();
@@ -56,7 +59,8 @@ test("mail preview searches, clears, stars a sample message, and reset restores 
   const initialCount = await mail.locator(".message-item").count();
 
   await mail.locator(".search-toggle").click();
-  await mail.locator("#mail-search").fill("林澈");
+  await expect(mail.locator(".search-toggle")).toHaveAttribute("aria-expanded", "true");
+  await mail.getByRole("textbox", { name: "搜索邮件", exact: true }).fill("林澈");
   await expect(mail.locator(".message-item")).toHaveCount(1);
   await mail.locator(".search-clear").click();
   await expect(mail.locator(".message-item")).toHaveCount(initialCount);
@@ -286,6 +290,12 @@ test("standalone demo adds safe defaults before loading the client and makes no 
   const appLogo = page.locator(".brand-row img.brand-mark-image:visible");
   await expect(appLogo).toBeVisible();
   await expect.poll(() => appLogo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+
+  // Exercise the lazy composer in the production bundle under the site's CSP.
+  await page.locator(".compose-button").click();
+  await page.locator(".compose-body").fill("**离线预览**");
+  await page.getByRole("radio", { name: "预览", exact: true }).click();
+  await expect(page.locator(".compose-markdown-preview strong")).toHaveText("离线预览");
   expect(apiRequests).toEqual([]);
 });
 

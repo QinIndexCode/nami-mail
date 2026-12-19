@@ -203,4 +203,52 @@ describe("FormNotice component", () => {
     });
     expect(onDismiss).not.toHaveBeenCalled();
   });
+
+  it("updates consecutively in place without remounting and resets the auto-dismiss timer", () => {
+    const onDismiss = vi.fn();
+    act(() => {
+      root.render(
+        <FormNotice
+          notice={{ kind: "success", message: "Saved once." }}
+          onDismiss={onDismiss}
+        />,
+      );
+    });
+    const firstEl = container.querySelector(".form-status");
+    expect(firstEl).not.toBeNull();
+
+    // Advance 3000ms, then emit another identical/updated notice
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    act(() => {
+      root.render(
+        <FormNotice
+          notice={{ kind: "success", message: "Saved once." }}
+          onDismiss={onDismiss}
+        />,
+      );
+    });
+
+    // Same outer DOM element is reused (no height collapse/remount) and inner message gets subtle update cue
+    expect(container.querySelector(".form-status")).toBe(firstEl);
+    expect(container.querySelector(".form-status-message.is-updated")).not.toBeNull();
+
+    // Old timer would have fired at +1000ms; new 4000ms timer must keep it alive past 1500ms
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(container.querySelector(".form-status.closing")).toBeNull();
+
+    // Fires after full 4000ms from the second notice + 200ms exit
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(container.querySelector(".form-status.closing")).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

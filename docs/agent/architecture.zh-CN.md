@@ -74,11 +74,13 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 
 ## Provider 与翻译
 
-Provider 使用能力模型，而非以厂商名称授权。当前代码内置完整实现了四套原生适配器：OpenAI-compatible（同时覆盖本地 Ollama）、Anthropic Claude、Google Gemini 与 OpenAI Responses，均完整支持流式生成、工具调用、健康检查及多模态 Vision 图像理解能力。其他底层字面（如 custom）保留于契约中。
+运行时按[模型角色和能力](providers.zh-CN.md)选择调用路径。常规对话可用 OpenAI-compatible（含本地 Ollama）、Anthropic Claude、Google Gemini 和 OpenAI Responses。ChatGPT 订阅仅接入手动文本对话。System One / Jev 通过 `decide()` 返回判定概率，起草仍使用对话模型。
+
+对话和邮件助理由 `AgentRunEngine` 组织上下文。翻译、润色、检索扩展和自动回复的文本请求由 `collectAuxiliaryChatText` 统一构建，携带显式配置的输出上限并禁用工具。两条文本路径都经 `AgentRuntime.streamChat` 调用提供商。
 
 - 云端 Provider 的邮件内容外发默认关闭。用户必须在可见设置中明确同意，界面应显示 Provider、模型、范围和将发送的上下文。
 - API key 只可位于安全凭据存储或由 DPAPI 保护的配置中，不能写入普通设置、日志、浏览器状态或 IPC 输出。
-- 邮件正文翻译与 Agent Provider 完全分离：可选、主动触发、保留现有不准确提示，不会自动翻译邮件或自动向模型发送内容；正文会发送到所选翻译路径的端点（内置免费翻译、LibreTranslate 兼容服务或 LLM 翻译）。
+- 邮件正文翻译由用户触发。内置免费翻译和 LibreTranslate 兼容服务使用独立翻译接口。选择 LLM 翻译时，正文通过上面的文本请求路径发送到所选模型。
 
 ## 更新与故障边界
 

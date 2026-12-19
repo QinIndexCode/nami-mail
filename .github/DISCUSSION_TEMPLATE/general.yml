@@ -1,0 +1,42 @@
+title: "[Feedback]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎分享你在使用 Nami Mail 过程中的体验、建议或遇到的小问题。请勿上传真实邮件正文、账户密码、授权码、令牌或个人隐私信息。
+
+        Share your experience, suggestions, or friction points while using Nami Mail. Please do not include real email content, passwords, app credentials, tokens, or personal information.
+  - type: dropdown
+    id: feedback-type
+    attributes:
+      label: 反馈类型 / Feedback Type
+      options:
+        - 使用体验与界面交互 / UX & UI Experience
+        - 功能建议 / Feature Suggestion
+        - 邮箱接入或同步体验 / Email Provider & Sync
+        - AI 邮件助理与工作区 / NamiMail Agent & Workspace
+        - 性能与稳定性 / Performance & Stability
+        - 文档或引导 / Documentation & Onboarding
+        - 其他 / Other
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与具体反馈 / Scenario & Feedback
+      description: 你在什么场景下使用？觉得哪里好用、哪里卡顿或可以更好？ / What were you doing, what worked well, or what felt confusing or missing?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境（可选）/ Environment (Optional)
+      description: 例如：Nami Mail v0.7.0、Windows 11 桌面端 / Web 开发模式。 / e.g., Nami Mail v0.7.0, Windows 11 desktop / Web.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私边界确认 / Privacy Check
+      options:
+        - label: 本反馈不包含任何真实邮件、账户凭据、令牌或个人敏感信息。 / This feedback contains no real emails, credentials, tokens, or sensitive personal data.
+          required: true

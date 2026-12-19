@@ -1,5 +1,5 @@
 import { exec } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { minimalSpawnEnvironment } from "./spawn-environment.mjs";
@@ -129,7 +129,7 @@ const soundFilePathCache: Partial<Record<CustomNotificationSound, string>> = {};
 /** Lazily generates and caches the WAV file for the given sound. */
 export function getNotificationSoundFile(sound: CustomNotificationSound): string | undefined {
   const cached = soundFilePathCache[sound];
-  if (cached) return cached;
+  if (cached && existsSync(cached)) return cached;
   try {
     const filePath = path.join(tmpdir(), `nami-notification-${sound}.wav`);
     const wav = generateNotificationSoundWav(sound);
@@ -162,17 +162,20 @@ export function playCustomNotificationSound(
       resolve(false);
       return;
     }
-    // Escape single quotes for shell safety.
-    const safePath = filePath.replace(/'/g, `'\\''`);
     let command: string;
     if (process.platform === "win32") {
+      // PowerShell single-quoted strings escape apostrophes by doubling them.
+      const psPath = filePath.replace(/'/g, "''");
       // PowerShell SoundPlayer.PlaySync blocks until the sound finishes, but
       // exec runs it in a child process so the main process is not blocked.
-      command = `powershell -NoProfile -NonInteractive -Command "(New-Object Media.SoundPlayer '${safePath}').PlaySync()"`;
-    } else if (process.platform === "darwin") {
-      command = `afplay '${safePath}'`;
+      command = `powershell -NoProfile -NonInteractive -Command "(New-Object Media.SoundPlayer '${psPath}').PlaySync()"`;
     } else {
-      command = `aplay '${safePath}' 2>/dev/null || paplay '${safePath}' 2>/dev/null`;
+      const safePath = filePath.replace(/'/g, `'\\''`);
+      if (process.platform === "darwin") {
+        command = `afplay '${safePath}'`;
+      } else {
+        command = `aplay '${safePath}' 2>/dev/null || paplay '${safePath}' 2>/dev/null`;
+      }
     }
     // Hard cap so a wedged player process can never delay the notification
     // indefinitely; the caller shows the notification once this settles.

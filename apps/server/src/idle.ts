@@ -55,19 +55,42 @@ function nextDelay(attempt: number): number {
   return Math.min(INITIAL_RECONNECT_DELAY_MS * 2 ** attempt, MAX_RECONNECT_DELAY_MS);
 }
 
-function sleep(millis: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, millis));
+/**
+ * Cancellable delay: resolves when `millis` elapse OR when `abort()` runs.
+ * Used for IDLE reconnect backoff and post-IDLE cooldown so `close()` unwinds
+ * immediately instead of waiting up to 60s for a sleeping timer.
+ */
+function sleepUntilStopped(millis: number, isStopped: () => boolean, registerAbort: (fn: () => void) => () => void): Promise<void> {
+  if (isStopped()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let unregister: () => void = () => undefined;
+    const finish = () => {
+      clearTimeout(timer);
+      unregister();
+      resolve();
+    };
+    const timer = setTimeout(finish, millis);
+    timer.unref?.();
+    unregister = registerAbort(finish);
+  });
 }
+
+const IDLE_CLOSE_GRACE_MS = 350;
 
 export function createIdleWatcher(options: IdleWatcherOptions): IdleWatcher {
   const { db, masterKey } = options;
-  const active = new Map<string, { stop(): void; finished: Promise<void> }>();
+  const active = new Map<string, { stop(force?: boolean): void; finished: Promise<void> }>();
 
   /** Fires-and-forgets one account's watch loop; the loop owns reconnect/backoff. */
   const startAccount = (account: AccountRecord): void => {
     if (active.has(account.id)) return;
     let closed = false;
     let currentClient: ImapFlow | undefined;
+    const sleepAbortHandlers = new Set<() => void>();
+    const registerAbort = (fn: () => void): (() => void) => {
+      sleepAbortHandlers.add(fn);
+      return () => { sleepAbortHandlers.delete(fn); };
+    };
     const finished = (async () => {
       let attempt = 0;
       while (!closed) {
@@ -78,35 +101,49 @@ export function createIdleWatcher(options: IdleWatcherOptions): IdleWatcher {
             socketTimeout: IDLE_SOCKET_TIMEOUT,
             maxIdleTime: MAX_IDLE_MILLIS,
           });
+          if (closed) break;
           currentClient = client;
           await client.connect();
           attempt = 0;
           await client.mailboxOpen("INBOX");
           // Returns only when the connection died or the watcher was
           // stopped; fall through to reconnect (or exit) below.
-          await watchInbox(client, account.id, () => closed);
+          await watchInbox(client, account.id, () => closed, registerAbort);
         } catch (error) {
-          options.log?.warn?.(`IDLE watcher for ${account.email} failed`, { error });
+          if (!closed) options.log?.warn?.(`IDLE watcher for ${account.email} failed`, { error });
         } finally {
           if (currentClient === client) currentClient = undefined;
-          await safeLogout(client);
+          // On shutdown, force-closing the socket avoids hanging on a dead TCP peer.
+          if (closed) {
+            try { client?.close?.(); } catch { /* Best-effort socket teardown on shutdown. */ }
+          } else {
+            await safeLogout(client);
+          }
         }
         if (!closed) {
           const delay = nextDelay(attempt);
           attempt += 1;
-          await sleep(delay);
+          await sleepUntilStopped(delay, () => closed, registerAbort);
         }
       }
     })();
     void finished.catch((error) => options.log?.warn?.("IDLE watcher loop crashed", { error }));
     active.set(account.id, {
-      stop: () => {
+      stop: (force = false) => {
         closed = true;
+        for (const abort of [...sleepAbortHandlers]) abort();
+        sleepAbortHandlers.clear();
         // Breaking the pending IDLE wait is what lets the loop unwind; a
         // logout is safe from any state and is the only public handle into
-        // imapflow's blocked idle call.
+        // imapflow's blocked idle call. When force=true after the shutdown grace
+        // expires, close() tears down any half-open TCP socket immediately.
         const client = currentClient;
-        if (client) void client.logout().catch(() => undefined);
+        if (!client) return;
+        if (force) {
+          try { client.close?.(); } catch { /* Ignore socket close failures during teardown. */ }
+        } else {
+          void client.logout().catch(() => undefined);
+        }
       },
       finished,
     });
@@ -121,7 +158,12 @@ export function createIdleWatcher(options: IdleWatcherOptions): IdleWatcher {
    * imapflow; `idle()` settles only when the connection dies or `stop()`
    * breaks the park via logout, which unwinds into the reconnect path.
    */
-  const watchInbox = async (client: ImapFlow, accountId: string, isStopped: () => boolean): Promise<void> => {
+  const watchInbox = async (
+    client: ImapFlow,
+    accountId: string,
+    isStopped: () => boolean,
+    registerAbort: (fn: () => void) => () => void,
+  ): Promise<void> => {
     const fire = () => {
       if (!isStopped() && client.usable) options.onChange(accountId);
     };
@@ -142,7 +184,7 @@ export function createIdleWatcher(options: IdleWatcherOptions): IdleWatcher {
         // beat before re-parking — `idle()` resolves right away when another
         // session already holds the IDLE flag, and re-calling it in a tight
         // loop would starve the event loop.
-        await sleep(500);
+        await sleepUntilStopped(500, isStopped, registerAbort);
       }
     } finally {
       client.off("exists", fire);
@@ -179,7 +221,20 @@ export function createIdleWatcher(options: IdleWatcherOptions): IdleWatcher {
       const watchers = [...active.values()];
       for (const watcher of watchers) watcher.stop();
       active.clear();
-      await Promise.allSettled(watchers.map((watcher) => watcher.finished));
+      if (watchers.length === 0) return;
+      const settled = Promise.allSettled(watchers.map((watcher) => watcher.finished));
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        settled,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            for (const watcher of watchers) watcher.stop(true);
+            resolve();
+          }, IDLE_CLOSE_GRACE_MS);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
     },
   };
 }

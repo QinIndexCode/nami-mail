@@ -13,7 +13,6 @@ import {
   type CallerContext,
   type ConfirmationRequest,
   type LlmProvider,
-  type ProviderChatRequest,
   type ToolCall,
 } from "@nami/agent-contracts";
 import { AgentRuntime, createPermissionEngine, createToolRegistry, type ToolRegistry } from "@nami/agent-core";
@@ -64,6 +63,7 @@ import {
   type RagVerifyReport,
 } from "./agent-rag-worker.js";
 import { ImmutableGuiConfirmationStore, type TrustedDesktopConfirmationVerifier } from "./agent/confirmations.js";
+import { confirmExternalWrite, type ExternalConfirmationOptions } from "./agent/external-confirmation.js";
 import { AgentConfirmationLifecycle, type AgentConfirmationResolution } from "./agent/confirmation-lifecycle.js";
 import type { AutoReplyEvaluationInput, AutoReplyEvaluationResult } from "./agent/auto-reply-decision.js";
 import {
@@ -201,6 +201,7 @@ export type ExternalAgentToolInvocation = {
   caller: CallerContext;
   toolName: string;
   input: unknown;
+  confirmationDeadlineMs?: number;
 };
 
 export type { AgentUiStreamEvent } from "@nami/agent-contracts";
@@ -210,7 +211,7 @@ export { AGENT_ATTACHMENT_TEXT_LIMIT, composeAttachmentContent } from "./agent/r
 // Model retry policy moved with the run loop; re-exported for the public surface.
 export { defaultModelRetryBackoffMs } from "./agent/run-engine.js";
 
-export type AgentServiceOptions = {
+export type AgentServiceOptions = ExternalConfirmationOptions & {
   db: DatabaseHandle;
   masterKey: Buffer;
   lifecycle: AccountLifecycleStore;
@@ -224,23 +225,6 @@ export type AgentServiceOptions = {
   desktopConfirmation?: Readonly<{
     capability: unknown;
     verifier: TrustedDesktopConfirmationVerifier;
-  }>;
-  /**
-   * Electron main injects this so external CLI/MCP write operations in the
-   * "confirm" level can ask the user for a visible desktop decision. A native
-   * dialog is used because external requests have no renderer event stream.
-   * `--yes` or any CLI flag cannot bypass it: the host decides here.
-   */
-  externalConfirmation?: Readonly<{
-    request: (input: {
-      confirmationId: string;
-      requestId: string;
-      toolName: string;
-      callerLabel: string;
-      title: string;
-      summary: string;
-      fields: readonly { label: string; value: string }[];
-    }) => Promise<"approve" | "reject">;
   }>;
   // The runtime injects its one mail application facade. Embedded tests that
   // do not provide one retain chat/RAG only behavior rather than creating a
@@ -470,27 +454,17 @@ export class AgentService {
     // This arm exists only to read the user's mailbox, so it obeys the same
     // boundary as retrieval itself: no cloud endpoint without explicit consent.
     if (summary.cloud && !summary.cloudContentConsent) return [];
-    const chat: ProviderChatRequest = {
-      requestId: `rag-expansion-${randomUUID()}`,
-      providerId: configuration.id,
-      model: configuration.model,
-      messages: [
-        { role: "system", content: ragExpansionSystemPrompt },
-        { role: "user", content: question },
-      ],
-      tools: [],
-      allowToolCalls: false,
-      responseFormat: "text",
-      temperature: 0,
-    };
     const controller = new AbortController();
     const unlink = linkAbortSignals(controller, [signal]);
     const budget = reason === "weak" ? ragExpansionWeakRecallTimeoutMs : ragExpansionEmptyTimeoutMs;
     const timer = setTimeout(() => controller.abort(), budget);
     const outcome = await collectAuxiliaryChatText({
       runtime: this.runtime,
-      requestId: chat.requestId,
-      chat,
+      purpose: "rag-expansion",
+      provider: configuration,
+      systemPrompt: ragExpansionSystemPrompt,
+      userPrompt: question,
+      temperature: 0,
       signal: controller.signal,
       maxCharacters: ragExpansionMaxAnswerCharacters,
     }).finally(() => {
@@ -598,7 +572,7 @@ export class AgentService {
   }
 
   /**
-   * Executes a single pre-authorized external read request through the same
+   * Executes a single authenticated external request through the same
    * Tool Registry and Permission Engine used by the desktop Agent. The desktop
    * Broker owns caller authentication; this method owns tool validation,
    * scopes, audit, and result shaping.
@@ -796,48 +770,16 @@ export class AgentService {
     if (invocation.status === "denied") return fail(invocation.error);
     if (invocation.status === "confirmation_required") {
       const confirmation = invocation.confirmation;
-      const confirm = this.options.externalConfirmation;
-      if (!confirm) {
-        return fail(createAgentError({
-          code: "NOT_SUPPORTED",
-          message: "The desktop host cannot confirm external write operations right now.",
-          retryable: true,
-          suggestion: "Start (or focus) the Nami Mail desktop app so it can show the confirmation dialog, then retry this call.",
-        }));
-      }
-      const decision = await confirm.request({
-        confirmationId: confirmation.id,
-        requestId: input.requestId,
-        toolName,
-        callerLabel: `${rawCaller.kind} · ${rawCaller.callerId}`,
-        title: confirmation.preview.title,
-        summary: confirmation.preview.summary,
-        fields: confirmation.preview.fields,
+      const error = await confirmExternalWrite({
+        db: this.options.db,
+        caller,
+        confirmation,
+        store: this.confirmationStore!,
+        externalConfirmation: this.options.externalConfirmation,
+        listExternalPairings: this.options.listExternalPairings,
+        confirmationDeadlineMs: input.confirmationDeadlineMs,
       });
-      if (decision !== "approve") {
-        return fail(createAgentError({
-          code: "CONFIRMATION_REJECTED",
-          message: "The desktop user rejected the external write operation.",
-          suggestion: "A person in the Nami Mail app declined this operation. Check with them before retrying; repeated retries will keep showing the same dialog.",
-        }));
-      }
-      // Record the host's decision as a durable receipt so the runtime can
-      // consume it on the follow-up invocation. The store's external path
-      // treats the injected bridge as the trusted authority.
-      try {
-        this.confirmationStore!.recordExternalDecision({
-          confirmationId: confirmation.id,
-          requestId: input.requestId,
-          decision: "approved",
-          decidedAt: now(),
-          immutablePayloadHash: confirmation.immutablePayloadHash,
-        }, caller);
-      } catch {
-        return fail(createAgentError({
-          code: "CONFIRMATION_REJECTED",
-          message: "The desktop user approved the operation but the confirmation could not be recorded.",
-        }));
-      }
+      if (error) return fail(error);
       const approved = await this.runtime.invokeTool({
         requestId: input.requestId,
         caller,
@@ -985,23 +927,14 @@ export class AgentService {
       "3. Return ONLY the translated text. Do not include explanations, notes, source-language detection, quotation marks, or code fences.",
       "4. Preserve the original formatting, line breaks, and paragraph structure exactly.",
     ].join(" ");
-    const chat: ProviderChatRequest = {
-      requestId: `translation-${randomUUID()}`,
-      providerId: configuration.id,
-      model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: text },
-      ],
-      tools: [],
-      allowToolCalls: false,
-      responseFormat: "text",
-      temperature: 0.2,
-    };
     const outcome = await collectAuxiliaryChatText({
       runtime: this.runtime,
-      requestId: chat.requestId,
-      chat,
+      purpose: "translation",
+      provider: configuration,
+      model,
+      systemPrompt,
+      userPrompt: text,
+      temperature: 0.2,
       ...(options.signal ? { signal: options.signal } : {}),
       // Forward each token so a streaming transport can show incremental
       // progress instead of waiting for the full translation to finish.
@@ -1028,12 +961,9 @@ export class AgentService {
     return polishDraftWithProvider({ runtime: this.runtime, providerService: this.providerService, ...input, ...options });
   }
 
-  /** Offline auto-reply review used by the auto-reply pipeline. A single
-   * non-streaming call asks the default provider to classify the message and
-   * draft a plain-text reply; the pipeline still requires a visible user
-   * confirmation before anything is sent.
-   */
+  /** Screen with a typed decision or chat model. Only a chat model may draft. */
   async evaluateAutoReply(input: AutoReplyEvaluationInput): Promise<AutoReplyEvaluationResult> {
+    input.signal?.throwIfAborted();
     const defaultProviderId = this.providerService.list().defaultProviderId;
     const decisionProviderId = input.decisionProviderId || defaultProviderId;
     const draftProviderId = input.draftProviderId || defaultProviderId;
@@ -1078,15 +1008,33 @@ export class AgentService {
     const decisionAdapter = this.providerService.adapterFor(decisionConfig);
     if (typeof decisionAdapter?.decide === "function") {
       const decide = decisionAdapter.decide.bind(decisionAdapter);
-      const decisionResult = await evaluateAutoReplyWithDecisionAdapter({ decide }, decisionConfig, userPrompt, input.decisionThreshold);
+      const decisionResult = await evaluateAutoReplyWithDecisionAdapter({ decide }, decisionConfig, userPrompt, input.decisionThreshold, input.signal);
       if (decisionResult.replyValue !== "high") {
         return { replyValue: "low", sensitive: decisionResult.sensitive, decision: decisionResult.decision };
       }
-      return this.draftAutoReplyReply(draftProviderId, userPrompt, decisionResult);
+      return this.draftAutoReplyReply(draftProviderId, userPrompt, decisionResult, input.signal);
     }
 
-    // Fast path: when decision and draft models are the same, execute the unified single-pass prompt
-    if (decisionProviderId === draftProviderId) {
+    const combined = decisionProviderId === draftProviderId;
+    const review = (systemPrompt: string) => withDecisionRetry(async () => {
+      const result = await collectAuxiliaryChatText({
+        runtime: this.runtime,
+        provider: decisionConfig,
+        purpose: combined ? "auto-reply" : "auto-reply-decision",
+        systemPrompt,
+        userPrompt,
+        temperature: combined ? 0.2 : 0.1,
+        signal: input.signal,
+      });
+      if (result.status === "error") {
+        const stage = combined ? "自动回复评估" : "决策模型评估";
+        throw new AgentServiceError("PROVIDER_ERROR", `${stage}失败：${result.error.message}`, 502, result.error.retryable === true);
+      }
+      return result.text;
+    }, input.signal);
+
+    // A single chat model can review and draft in one request.
+    if (combined) {
       const systemPrompt = [
         "你是 Nami Mail 自动回复 Agent 的邮件审阅者。",
         "判断一封来信是否需要自动回复，并为需要回复的来信起草纯文本回信。",
@@ -1099,32 +1047,9 @@ export class AgentService {
         "6. 使用与来信相同的语言回复。",
       ].join("\n");
 
-      const chat: ProviderChatRequest = {
-        requestId: `auto-reply-${randomUUID()}`,
-        providerId: decisionConfig.id,
-        model: decisionConfig.model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        tools: [],
-        allowToolCalls: false,
-        responseFormat: "text",
-        temperature: 0.2,
-      };
-      // Transient failures (timeout / 429) get two backed-off retries: the
-      // evaluation stage is the last chance for this message — the notify path
-      // only fires for newly arrived mail, so a surrendered evaluation is a
-      // permanently skipped reply.
-      const outcome = await withDecisionRetry(async () => {
-        const result = await collectAuxiliaryChatText({ runtime: this.runtime, requestId: chat.requestId, chat });
-        if (result.status === "error") {
-          throw new AgentServiceError("PROVIDER_ERROR", `自动回复评估失败：${result.error.message}`, 502, result.error.retryable === true);
-        }
-        return result;
-      });
+      const text = await review(systemPrompt);
       return {
-        ...parseAutoReplyEvaluation(outcome.text),
+        ...parseAutoReplyEvaluation(text),
         decision: { providerId: decisionConfig.id, strategy: "chat-prompt" },
       };
     }
@@ -1140,32 +1065,7 @@ export class AgentService {
       "4. sensitive 为 true 的情形：来信涉及密码、验证码、支付、银行卡、账户安全、敏感提示，或可能暴露收件人隐私。",
     ].join("\n");
 
-    const decisionChat: ProviderChatRequest = {
-      requestId: `auto-reply-decision-${randomUUID()}`,
-      providerId: decisionConfig.id,
-      model: decisionConfig.model,
-      messages: [
-        { role: "system", content: decisionSystemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      tools: [],
-      allowToolCalls: false,
-      responseFormat: "text",
-      temperature: 0.1,
-    };
-
-    const decisionOutcome = await withDecisionRetry(async () => {
-      const result = await collectAuxiliaryChatText({
-        runtime: this.runtime,
-        requestId: decisionChat.requestId,
-        chat: decisionChat,
-      });
-      if (result.status === "error") {
-        throw new AgentServiceError("PROVIDER_ERROR", `决策模型评估失败：${result.error.message}`, 502, result.error.retryable === true);
-      }
-      return result;
-    });
-    const decisionResult = parseAutoReplyDecision(decisionOutcome.text);
+    const decisionResult = parseAutoReplyDecision(await review(decisionSystemPrompt));
     if (decisionResult.replyValue !== "high") {
       return { replyValue: "low", sensitive: decisionResult.sensitive, decision: { providerId: decisionConfig.id, strategy: "chat-prompt" } };
     }
@@ -1174,7 +1074,7 @@ export class AgentService {
     return this.draftAutoReplyReply(draftProviderId, userPrompt, {
       ...decisionResult,
       decision: { providerId: decisionConfig.id, strategy: "chat-prompt" },
-    });
+    }, input.signal);
   }
 
   /**
@@ -1187,6 +1087,7 @@ export class AgentService {
     draftProviderId: string | null,
     userPrompt: string,
     decision: { sensitive: boolean; decision?: AutoReplyEvaluationResult["decision"] },
+    signal?: AbortSignal,
   ): Promise<AutoReplyEvaluationResult> {
     if (!draftProviderId) {
       throw new AgentServiceError("NOT_FOUND", "未配置回复生成模型，无法起草回复正文。", 404, false);
@@ -1220,27 +1121,18 @@ export class AgentService {
       "3. 使用与来信相同的语言回复。",
     ].join("\n");
 
-    const draftChat: ProviderChatRequest = {
-      requestId: `auto-reply-draft-${randomUUID()}`,
-      providerId: draftConfig.id,
-      model: draftConfig.model,
-      messages: [
-        { role: "system", content: draftSystemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      tools: [],
-      allowToolCalls: false,
-      responseFormat: "text",
-      temperature: 0.3,
-    };
-
     const draftOutcome = await collectAuxiliaryChatText({
       runtime: this.runtime,
-      requestId: draftChat.requestId,
-      chat: draftChat,
+      purpose: "auto-reply-draft",
+      provider: draftConfig,
+      systemPrompt: draftSystemPrompt,
+      userPrompt,
+      temperature: 0.3,
+      signal,
     });
+    signal?.throwIfAborted();
     if (draftOutcome.status === "error") {
-      throw new AgentServiceError("PROVIDER_ERROR", `回复草稿生成失败：${draftOutcome.error.message}`, 502, true);
+      throw new AgentServiceError("PROVIDER_ERROR", `回复草稿生成失败：${draftOutcome.error.message}`, 502, draftOutcome.error.retryable === true);
     }
 
     const rawReply = draftOutcome.text.trim();

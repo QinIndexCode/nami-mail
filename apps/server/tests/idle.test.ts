@@ -25,6 +25,10 @@ class FakeImapClient extends EventEmitter {
     this.usable = false;
     this.failPendingIdle(new Error("connection closed"));
   });
+  close = vi.fn(() => {
+    this.usable = false;
+    this.failPendingIdle(new Error("socket destroyed"));
+  });
   private pendingIdle: { resolve: (value: boolean) => void; reject: (reason: Error) => void } | undefined;
 
   idle = vi.fn(() => {
@@ -177,5 +181,33 @@ describe("IMAP IDLE watcher", () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(imapClientForAccount).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(clients[0]!.idle).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  });
+
+  it("close() cancels reconnect backoff sleep immediately instead of waiting for backoff expiry", async () => {
+    imapClientForAccount.mockImplementationOnce(async () => {
+      const client = new FakeImapClient();
+      client.connect.mockRejectedValueOnce(new Error("connect failed"));
+      clients.push(client);
+      return client;
+    });
+    await watcher!.ensureAccounts();
+    await vi.waitFor(() => expect(clients).toHaveLength(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(clients[0]!.connect).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+
+    const startedAt = Date.now();
+    await watcher!.close();
+    expect(Date.now() - startedAt).toBeLessThan(300);
+  });
+
+  it("close() force-closes hung IMAP sockets after the short shutdown grace window", async () => {
+    await watcher!.ensureAccounts();
+    const client = clients[0]!;
+    await vi.waitFor(() => expect(client.idle).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    client.logout.mockImplementationOnce(() => new Promise<void>(() => undefined));
+
+    const startedAt = Date.now();
+    await watcher!.close();
+    expect(client.close).toHaveBeenCalled();
+    expect(Date.now() - startedAt).toBeLessThan(900);
   });
 });

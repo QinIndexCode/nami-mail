@@ -1,6 +1,6 @@
 .form-status.error:not(.closing)
 {
-animation:.34s cubic-bezier(.2,.8,.2,1) both shake-in
+animation:.24s cubic-bezier(.16,1,.3,1) both form-status-in, .3s cubic-bezier(.2,.8,.2,1) .14s both shake-in
 }
 @keyframes checkbox-pop
 {

@@ -1,10 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { RuntimeContext } from "../types.js";
-import { normalizeLocale, oauthCallbackCopy } from "../localization.js";
 import { getAppSettings, type AppSettings } from "../settings.js";
 import { routeErrorCodeForStatus, ROUTE_ERROR_CODES } from "./error-codes.js";
-import { escapeHtml } from "./oauth.js";
+import { renderOAuthCallbackPage } from "./oauth-callback-page.js";
 import {
   ChatGptPlanCredentialError,
   ChatGptPlanCredentialStore,
@@ -61,38 +60,12 @@ function defaultLoopbackBaseUrl(app: FastifyInstance): string {
 }
 
 function callbackPage(settings: Pick<AppSettings, "locale" | "theme">, ok: boolean, detail?: string): string {
-  const locale = normalizeLocale(settings.locale);
-  const copy = oauthCallbackCopy(locale, ok);
-  const title = escapeHtml(copy.title);
-  const content = detail && (ok
-    ? `<dl><dt>ChatGPT</dt><dd>${escapeHtml(detail)}</dd></dl>`
-    : `<p class="detail" role="alert">${escapeHtml(detail)}</p>`);
-  return `<!doctype html>
-<html lang="${locale}" data-theme="${settings.theme}">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
-<style>
-:root{color-scheme:light dark}
-:root[data-theme="light"]{color-scheme:light}
-:root[data-theme="dark"]{color-scheme:dark}
-body{margin:0;min-height:100dvh;box-sizing:border-box;display:grid;place-items:center;padding:20px;background:light-dark(#f2f2f4,#09090a);color:light-dark(#20212a,#f0f1f5);font:14px/1.5 system-ui,sans-serif}
-main{box-sizing:border-box;width:min(100%,410px);padding:22px;border:1px solid light-dark(#20212a24,#ffffff24);border-radius:14px;background:light-dark(#fff,#17181d);overflow-wrap:anywhere}
-h1{font-size:17px;margin:0 0 12px}
-p,dl{margin:0;color:light-dark(#575b68,#bec1cc)}
-dl,.detail{border-top:1px solid light-dark(#20212a24,#ffffff24);padding-block:10px;margin-bottom:8px}
-dl{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between}
-dd{margin:0;color:light-dark(#20212a,#f0f1f5)}
-</style>
-</head>
-<body>
-<main>
-<h1>${title}</h1>
-${content ?? ""}
-<p>${escapeHtml(copy.message)}</p>
-</main>
-${ok ? "<script>setTimeout(function(){window.close();},1200);</script>" : ""}
-</body>
-</html>`;
+  return renderOAuthCallbackPage({
+    settings,
+    ok,
+    detail,
+    detailLabel: "ChatGPT",
+  });
 }
 
 function sendOAuthError(reply: { code: (statusCode: number) => { send: (body: unknown) => unknown } }, error: unknown) {

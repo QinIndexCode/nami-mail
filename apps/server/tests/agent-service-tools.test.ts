@@ -3,7 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { agentUiStreamEventSchema, externalReadMailContracts, externalWriteMailContracts, type CallerContext, type ProviderChatRequest } from "@nami/agent-contracts";
+import { agentUiStreamEventSchema, externalReadMailContracts, externalWriteMailContracts, type CallerContext, type ExternalPairingSummary, type ProviderChatRequest } from "@nami/agent-contracts";
 import { AgentService } from "../src/agent-service.js";
 
 // Assembled at runtime so secret scanners do not flag the synthetic test key.
@@ -137,7 +137,7 @@ function desktopConfirmation() {
   };
 }
 
-function fixture(options: { desktopConfirmation?: boolean; externalConfirmation?: boolean } = {}) {
+function fixture(options: { desktopConfirmation?: boolean; externalConfirmation?: boolean; listExternalPairings?: () => ExternalPairingSummary[] } = {}) {
   const db = openDatabase(":memory:");
   const masterKey = randomBytes(32);
   insertAccount(db);
@@ -159,6 +159,7 @@ function fixture(options: { desktopConfirmation?: boolean; externalConfirmation?
     mailApplication: mail.service,
     ...(desktop ? { desktopConfirmation: desktop } : {}),
     ...(external ? { externalConfirmation: external } : {}),
+    ...(options.listExternalPairings ? { listExternalPairings: options.listExternalPairings } : {}),
   });
   const provider = service.createProvider({
     label: "Local test provider",
@@ -586,6 +587,82 @@ describe("AgentService external write facade", () => {
       expect(result).toMatchObject({ success: true });
       expect(value.mail.createDraft).toHaveBeenCalledTimes(1);
     } finally {
+      await closeFixture(value);
+    }
+  });
+
+  it.each(["cli", "mcp"] as const)("honors a %s downgrade while the native confirmation is open", async (kind) => {
+    const value = fixture({ desktopConfirmation: true, externalConfirmation: true });
+    try {
+      const key = kind === "cli" ? "agentCliAccessLevel" : "agentMcpAccessLevel";
+      updateAppSettings(value.db, { agentCliAccessLevel: "send-confirmed", agentMcpAccessLevel: "send-confirmed" });
+      value.external!.request.mockImplementationOnce(async () => {
+        updateAppSettings(value.db, { [key]: "read-only" });
+        return "approve";
+      });
+      const result = await value.service.invokeExternalTool({
+        requestId: "c6dcd7a1-7b78-4dcc-a820-16aa16cf3442",
+        caller: { ...externalCallerAt("read-only"), kind, entryPoint: kind },
+        toolName: "mail.draft.create",
+        input: draftInput,
+      });
+      expect(value.external?.request).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ success: false, error: { code: "PERMISSION_DENIED" } });
+      expect(value.mail.createDraft).not.toHaveBeenCalled();
+    } finally {
+      await closeFixture(value);
+    }
+  });
+
+  it("rechecks the approved pairing after the native dialog returns", async () => {
+    const pairing: ExternalPairingSummary = { clientId: "paired-client-001", createdAt: timestamp, accountIds: ["account-1"] };
+    const value = fixture({ desktopConfirmation: true, externalConfirmation: true, listExternalPairings: () => [pairing] });
+    try {
+      updateAppSettings(value.db, { agentCliAccessLevel: "send-confirmed" });
+      value.external!.request.mockImplementationOnce(async () => {
+        pairing.revokedAt = new Date().toISOString();
+        return "approve";
+      });
+      const result = await value.service.invokeExternalTool({
+        requestId: "ccf2d1a0-1b2c-4d3e-8f5a-6c7b8d9e0f11",
+        caller: externalCallerAt("read-only"),
+        toolName: "mail.draft.create",
+        input: draftInput,
+      });
+      expect(result).toMatchObject({ success: false, error: { code: "PAIRING_REVOKED" } });
+      expect(value.mail.createDraft).not.toHaveBeenCalled();
+    } finally {
+      await closeFixture(value);
+    }
+  });
+
+  it("ends a pending external confirmation inside the broker budget and ignores a late approval", async () => {
+    const value = fixture({ desktopConfirmation: true, externalConfirmation: true });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      updateAppSettings(value.db, { agentCliAccessLevel: "send-confirmed" });
+      let approve!: () => void;
+      value.external!.request.mockReturnValueOnce(new Promise((resolve) => { approve = () => resolve("approve"); }));
+      const deadline = Date.now() + 8_000;
+      const result = value.service.invokeExternalTool({
+        requestId: "f6ca77d6-d24c-4692-b938-96eddc15bd03",
+        caller: externalCallerAt("read-only"),
+        toolName: "mail.draft.create",
+        input: draftInput,
+        confirmationDeadlineMs: deadline,
+      });
+      let completed = false;
+      void result.then(() => { completed = true; });
+      await vi.advanceTimersByTimeAsync(8_001);
+      const completedInTime = completed;
+      approve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toMatchObject({ success: false, error: { code: "CONFIRMATION_EXPIRED" } });
+      expect(completedInTime).toBe(true);
+      expect(value.external?.request).toHaveBeenCalledWith(expect.objectContaining({ deadlineMs: deadline }));
+      expect(value.mail.createDraft).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
       await closeFixture(value);
     }
   });

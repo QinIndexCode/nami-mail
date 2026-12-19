@@ -41,7 +41,7 @@ import {
 } from "./sync-locks.js";
 import { accountById } from "./account-store.js";
 import { isRecoverableStaleMove, recoverStaleMoveIntent } from "./move-recovery.js";
-import { UID_GENERATION_CHANGED_ERROR, cachedUidValidity, copyUidEvidence, copyUidLanding, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
+import { UID_GENERATION_CHANGED_ERROR, cachedUidValidity, copyUidEvidence, copyUidLanding, duplicateCopyUids, liveUidValidity, moveAcceptanceEvidence, partitionRefusedByGeneration, refuseRebuiltMailbox, type AcceptedUidGeneration } from "./mailbox-generation.js";
 import {
   applyMoveConfirmedUidPlus,
   applyMovePendingReconciliation,
@@ -440,14 +440,14 @@ async function moveMessagesInOneCommand(
         for (const entry of claimed) outcome.failures.push({ id: entry.id, message: "邮件服务器未确认移动操作，请稍后重试。" });
         return outcome;
       }
-      // One COPYUID response describes the whole message set, so its generation
-      // is evidence for every entry. Without it a destination UID is only a
-      // number: the same value may already name another message in the cache.
+      // Check the generation and uniqueness once for the entire COPYUID map.
+      // Binding two rows in sequence to the same UID would delete the first.
+      const duplicates = duplicateCopyUids(moved.uidMap);
       const cachedGeneration = cachedUidValidity(db, accountId, destination.path);
       for (const entry of claimed) {
         try {
           const destinationUid = moved.uidMap?.get(entry.uid);
-          const landing = copyUidLanding(moved, cachedGeneration, destinationUid);
+          const landing = copyUidLanding(moved, cachedGeneration, destinationUid, duplicates);
           if (landing === "confirmed" && typeof destinationUid === "number") {
             applyMoveConfirmedUidPlus(db, entry.id, entry, destination, destinationUid, agentEvents, agentLease);
             outcome.updated += 1;
@@ -455,8 +455,8 @@ async function moveMessagesInOneCommand(
           }
           const reconciled = applyMovePendingReconciliation(db, entry.id, entry, destination, agentEvents, agentLease);
           if (reconciled.refreshPending) outcome.pendingAccounts.add(accountId);
-          // Unverified: a UID was named without a generation this cache can
-          // trust, so the entry is reconciled and not reported as moved.
+          // A duplicate UID or untrusted generation cannot identify the row.
+          // Leave reconciliation in charge without reporting it as moved.
           if (landing === "unverified") {
             outcome.failures.push({
               id: entry.id,

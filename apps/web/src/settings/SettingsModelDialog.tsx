@@ -59,20 +59,50 @@ export function ModelField({ id, label, help, hint, children }: {
 }
 
 /** One outcome line plus, for failures, the action that repeats it. */
-export function ModelFeedbackLine({ feedback, retryLabel, busy = false }: {
+export function ModelFeedbackLine({ feedback, retryLabel, busy = false, onDismiss, dismissLabel }: {
   feedback: ModelFeedback;
   retryLabel: string;
   /** A retry already in flight must not be started twice. */
   busy?: boolean;
+  onDismiss?: () => void;
+  dismissLabel?: string;
 }) {
+  const [closing, setClosing] = useState(false);
+  const onDismissRef = useRef(onDismiss);
   const failed = feedback.kind === "error";
+
+  useEffect(() => {
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  useEffect(() => {
+    setClosing(false);
+  }, [feedback]);
+
+  useEffect(() => {
+    if (!closing || !onDismissRef.current) return undefined;
+    const timer = window.setTimeout(() => onDismissRef.current?.(), 200);
+    return () => window.clearTimeout(timer);
+  }, [closing]);
+
   return (
-    <p className={`settings-model-feedback${failed ? " error" : " success"}`} role={failed ? "alert" : "status"}>
+    <p className={`form-status settings-model-feedback ${failed ? "error" : "success"}${closing ? " closing" : ""}`} role={failed ? "alert" : "status"}>
       {failed ? <CircleAlert size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
-      <span>{feedback.message}</span>
+      <span className="form-status-message">{feedback.message}</span>
       {feedback.retry && (
-        <button className="secondary-button" type="button" disabled={busy} onClick={() => void feedback.retry?.()}>
+        <button className="secondary-button" type="button" disabled={busy || closing} onClick={() => void feedback.retry?.()}>
           <RefreshCw size={13} />{retryLabel}
+        </button>
+      )}
+      {onDismiss && (
+        <button
+          className="form-status-dismiss"
+          type="button"
+          aria-label={dismissLabel ?? "Close"}
+          data-tooltip={dismissLabel ?? "Close"}
+          onClick={() => { if (!closing) setClosing(true); }}
+        >
+          <X size={13} aria-hidden="true" />
         </button>
       )}
     </p>

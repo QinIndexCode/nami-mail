@@ -27,8 +27,6 @@
  * caller can substitute it into the textarea verbatim.
  */
 
-import { randomUUID } from "node:crypto";
-import type { ProviderChatRequest } from "@nami/agent-contracts";
 import type { AgentRuntime } from "@nami/agent-core";
 import { AgentServiceError } from "./agent-shared.js";
 import { collectAuxiliaryChatText } from "./auxiliary-chat.js";
@@ -127,25 +125,13 @@ export async function polishDraftWithProvider(input: {
       true,
     );
   }
-  const chat: ProviderChatRequest = {
-    requestId: `polish-${randomUUID()}`,
-    providerId: configuration.id,
-    model: configuration.model,
-    messages: [
-      { role: "system", content: POLISH_SYSTEM_PROMPT },
-      { role: "user", content: polishUserPrompt(input.text, input.locale, input.markdown) },
-    ],
-    tools: [],
-    allowToolCalls: false,
-    responseFormat: "text",
-    // Lower than the translation call's 0.2 is wrong here: polishing asks the
-    // model to choose wording, and 0 would flatten it into the input.
-    temperature: 0.3,
-  };
   const outcome = await collectAuxiliaryChatText({
     runtime: input.runtime,
-    requestId: chat.requestId,
-    chat,
+    purpose: "polish",
+    provider: configuration,
+    systemPrompt: POLISH_SYSTEM_PROMPT,
+    userPrompt: polishUserPrompt(input.text, input.locale, input.markdown),
+    temperature: 0.3,
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (outcome.status === "error") {

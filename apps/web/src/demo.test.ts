@@ -54,7 +54,7 @@ describe("demo mailbox data", () => {
     const store = createMailStore({ reconcile: async () => undefined });
     store.adoptSnapshot(
       { accounts: demoAccounts, stats: demoStats, items: demoMessages, total: demoMessages.length, nextCursor: null },
-      { query: store.getQuery(), view: "inbox", recentlyReadIds: new Set(), pendingArchiveMoves: [] },
+      { query: store.getQuery(), recentlyReadIds: new Set(), pendingArchiveMoves: [] },
     );
 
     store.applyMove([personalMessage!.id], icloudArchive!.path, { mappedUid: 9001 });

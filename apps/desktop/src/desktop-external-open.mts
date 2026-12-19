@@ -40,7 +40,8 @@ export function resolveChromePath(): Promise<string | null> {
         return;
       }
       const match = /REG_SZ\s+(.+)\r?$/.exec(stdout.trim());
-      resolve(match ? match[1]!.trim() : null);
+      const resolved = match ? match[1]!.trim().replace(/^"(.*)"$/, "$1") : null;
+      resolve(resolved && existsSync(resolved) ? resolved : null);
     });
   });
 }
@@ -60,7 +61,9 @@ async function cachedChromePath(): Promise<string | null> {
 }
 
 function launchDetached(command: string, args: readonly string[]): { unref: () => void } {
-  return nodeSpawn(command, [...args], { detached: true, env: minimalSpawnEnvironment(), stdio: "ignore" });
+  const child = nodeSpawn(command, [...args], { detached: true, env: minimalSpawnEnvironment(), stdio: "ignore" });
+  child.on("error", () => {});
+  return child;
 }
 
 export async function openInBrowser(url: string, options: ExternalOpenOptions): Promise<void> {

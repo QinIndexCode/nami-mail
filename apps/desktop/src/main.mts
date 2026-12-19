@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, Notification, powerMonitor, safeStorage, session, shell, type NativeImage } from "electron";
 import { parse as parseDotenv } from "dotenv";
 import { randomBytes } from "node:crypto";
-import { externalPairingConfirmationPrefix } from "@nami/agent-contracts";
+import { externalPairingConfirmationPrefix, type ExternalConfirmationPrompt } from "@nami/agent-contracts";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -31,7 +31,12 @@ import {
 import { createTrayController, loadDesktopIcon } from "./tray.mjs";
 import { createGuiActivationWiring, installOpenUrlHandling } from "./gui-activation-wiring.mjs";
 import { loadOrCreateDesktopMasterKey } from "./secure-master-key.mjs";
-import { DesktopDiagnostics, desktopAgentStartEventLoopDelay, serializeRuntimeError } from "./desktop-diagnostics.mjs";
+import {
+  DesktopDiagnostics,
+  desktopAgentStartEventLoopDelay,
+  serializeRuntimeError,
+  shouldForwardServerOutputLine,
+} from "./desktop-diagnostics.mjs";
 import { installDesktopRuntimeDiagnostics } from "./desktop-runtime-diagnostics.mjs";
 import { openInBrowser as openExternalUrl } from "./desktop-external-open.mjs";
 import { installNavigationGuards, installRendererPermissionPolicy } from "./window-hardening.mjs";
@@ -85,19 +90,8 @@ import { createServiceRestartCoordinator, isServiceLifecycleShuttingDown, servic
 import { registerRendererLocalStoreIpc } from "./renderer-local-store-ipc.mjs";
 
 type ExternalConfirmationRuntimeOptions = Readonly<{
-  request: (input: {
-    confirmationId: string;
-    requestId: string;
-    toolName: string;
-    callerLabel: string;
-    title: string;
-    summary: string;
-    fields: readonly { label: string; value: string }[];
-  }) => Promise<"approve" | "reject">;
+  request: (input: ExternalConfirmationPrompt) => Promise<"approve" | "reject">;
 }>;
-
-/** Payload the service sends back over the bridge for a confirmation request. */
-type ExternalConfirmationInput = Parameters<ExternalConfirmationRuntimeOptions["request"]>[0];
 
 type NewMailPayload = {
   id: string;
@@ -145,6 +139,7 @@ let localServer: ServerBridgeHandle | undefined;
 // loop no longer share the event loop that paints the window (measured before
 // the split: 258-426ms of main-thread work per list request, 16s flag batches).
 let serverProcess: ServerProcessHandle | undefined;
+let prewarmedServerFork: { handle: ServerProcessHandle; adopt(): ServerProcessHandle | undefined } | undefined;
 // Set before an intentional kill so the exit hook does not report a healthy
 // shutdown as a crash.
 let serverProcessExpectedExit = false;
@@ -161,17 +156,20 @@ let serverProcessExpectedExit = false;
  */
 function createExternalConfirmationBridge(): ExternalConfirmationRuntimeOptions {
   return {
-    request: async ({ callerLabel, toolName, title, summary, fields }) => {
+    request: async ({ callerLabel, toolName, title, summary, fields, deadlineMs }) => {
       const window = mainWindow;
-      if (!window) return "reject";
+      const remaining = deadlineMs - Date.now();
+      if (!window || window.isDestroyed() || !Number.isSafeInteger(remaining) || remaining <= 0) return "reject";
       const detail = [
         nativeCopy("externalConfirmCaller", { caller: callerLabel }),
         nativeCopy("externalConfirmOperation", { tool: toolName }),
+        nativeCopy("externalConfirmExpiry", { seconds: Math.ceil(remaining / 1000) }),
         "",
         summary,
         ...fields.map((field) => `${field.label}: ${field.value}`),
       ].join("\n");
       const { response } = await dialog.showMessageBox(window, {
+        signal: AbortSignal.timeout(remaining),
         type: "question",
         title: nativeCopy("externalConfirmTitle"),
         message: title,
@@ -181,7 +179,7 @@ function createExternalConfirmationBridge(): ExternalConfirmationRuntimeOptions 
         cancelId: 1,
         noLink: true,
       });
-      return response === 0 ? "approve" : "reject";
+      return response === 0 && Date.now() < deadlineMs ? "approve" : "reject";
     },
   };
 }
@@ -651,6 +649,8 @@ function handleMainWindowClose(event: Electron.Event): void {
  */
 function stopLocalServerProcess(): void {
   serverProcessExpectedExit = true;
+  prewarmedServerFork?.handle.kill();
+  prewarmedServerFork = undefined;
   serverProcess?.kill();
   serverProcess = undefined;
 }
@@ -699,6 +699,7 @@ function shutdownLocalServerAndQuit(): void {
   // bypasses the close handler that routes back into this path) also makes
   // the window disappear immediately instead of freezing during teardown.
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+  trayController.destroy();
   void closeLocalServerForExit().finally(() => app.quit());
 }
 
@@ -983,7 +984,11 @@ function nativeSplashUrl(): string {
     // A missing logo still leaves a faithful wordmark splash.
   }
   const image = logoBase64 ? `<img class="logo" src="data:image/png;base64,${logoBase64}" alt=""/>` : "";
-  const html = `<!doctype html><html><head><meta charset="utf-8"/><style>
+  // This data URL is shown before the local server can supply its CSP header.
+  // The splash only needs its inline stylesheet and embedded logo.
+  const html = `<!doctype html><html><head><meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:"/>
+<style>
 html,body{margin:0;height:100%}
 body{display:flex;align-items:center;justify-content:center;background:${surfaceColor}}
 .content{display:flex;align-items:center;justify-content:center}
@@ -1262,6 +1267,7 @@ function observeSplashDismissal(): void {
       })
       .catch(() => undefined);
   }, 500);
+  timer.unref?.();
 }
 
 /** Absolute path to the compiled utility-process entry shipped next to main. */
@@ -1277,7 +1283,7 @@ function serverHostModulePath(): string {
 function forwardServerProcessOutput(stream: "stdout" | "stderr", chunk: string): void {
   for (const line of chunk.split("\n")) {
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed || !shouldForwardServerOutputLine(trimmed, stream)) continue;
     desktopDiagnostics.appendRuntimeLog("server-process-output", { stream, message: trimmed });
   }
 }
@@ -1301,7 +1307,10 @@ const serviceRestartCoordinator = createServiceRestartCoordinator({
   restart: restartLocalServiceAfterCrash,
   // A falsy first argument is Electron's "no parent" form, so a destroyed main
   // window degrades to it; parenting keeps the notice off other displays.
-  giveUp: () => void dialog.showMessageBox((mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined) as BrowserWindow, serviceGiveUpDialogOptions()).finally(() => app.quit()),
+  giveUp: () => void dialog.showMessageBox(
+    (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined) as BrowserWindow,
+    serviceGiveUpDialogOptions(currentNativeLocale()),
+  ).finally(() => app.quit()),
 });
 async function restartLocalServiceAfterCrash(): Promise<void> {
   const dataDirectory = path.join(app.getPath("userData"), "data");
@@ -1329,8 +1338,8 @@ async function restartLocalServiceAfterCrash(): Promise<void> {
     // service came back must say so instead of failing into the void. The app
     // keeps running: the service is healthy and the tray is still there.
     onWindowRestoreFailure: (error) => dialog.showErrorBox(
-      "Nami Mail could not restore the window",
-      `The local mail service is running again, but the app window did not come back. Restart Nami Mail to continue.\n\n${error instanceof Error ? error.message : String(error)}`,
+      nativeCopy("windowRestoreFailureTitle"),
+      nativeCopy("windowRestoreFailureMessage", { error: error instanceof Error ? error.message : String(error) }),
     ),
     // The surfaces come back on their own; the handshake must not wait on a
     // renderer that may never finish loading.
@@ -1348,7 +1357,9 @@ async function startLocalServiceInUtilityProcess(options: {
   masterKey: Buffer;
 }): Promise<ServerBridgeHandle> {
   try {
-    const forked = forkServerProcess({
+    const prewarmed = prewarmedServerFork;
+    prewarmedServerFork = undefined;
+    const forked = prewarmed?.adopt() ?? forkServerProcess({
       modulePath: serverHostModulePath(),
       env: { WEB_DIST_PATH: path.join(app.getAppPath(), "apps", "web", "dist") },
       onOutput: forwardServerProcessOutput,
@@ -1369,7 +1380,7 @@ async function startLocalServiceInUtilityProcess(options: {
       onSettingsChanged: () => applyDesktopSettingsFromServer(),
       listExternalPairings: () => (desktopAgentBroker ? desktopAgentBroker.describePairings() : Promise.resolve([])),
       revokeExternalPairing: (clientId) => pairingApproval.revoke(clientId),
-      requestExternalConfirmation: (input) => createExternalConfirmationBridge().request(input as ExternalConfirmationInput),
+      requestExternalConfirmation: (input) => createExternalConfirmationBridge().request(input as ExternalConfirmationPrompt),
     });
 
     await startDesktopService(bridge, {
@@ -1406,6 +1417,45 @@ function localServiceStartupEffects(dataDirectory: string): Pick<ServiceStartupP
   };
 }
 
+/**
+ * Pre-forks the server utility process so V8 parses and loads `runtime.js` in
+ * parallel while Electron creates the splash window, clears cache, and unwraps
+ * the DPAPI master key. Safe if called once; returns early on failures.
+ */
+function prewarmLocalServerProcess(): void {
+  if (prewarmedServerFork || serverProcess) return;
+  try {
+    let adopted = false;
+    let exitedEarly = false;
+    const forked = forkServerProcess({
+      modulePath: serverHostModulePath(),
+      env: { WEB_DIST_PATH: path.join(app.getAppPath(), "apps", "web", "dist") },
+      onOutput: forwardServerProcessOutput,
+      onExit: (code) => {
+        if (adopted) {
+          serviceRestartCoordinator.onServiceProcessExit(code);
+          return;
+        }
+        exitedEarly = true;
+        if (prewarmedServerFork?.handle === forked) prewarmedServerFork = undefined;
+        serverProcess = undefined;
+      },
+    });
+    serverProcess = forked;
+    serverProcessExpectedExit = false;
+    prewarmedServerFork = {
+      handle: forked,
+      adopt: () => {
+        if (exitedEarly) return undefined;
+        adopted = true;
+        return forked;
+      },
+    };
+  } catch {
+    // Non-fatal: startup falls back to spawning on demand.
+  }
+}
+
 /** The single boot failure path: service errors and rejections escaping boot() both land here. */
 async function reportDesktopStartupFailure(error: unknown): Promise<void> {
   desktopAgentBrokerRecoveryGate = "closed";
@@ -1426,7 +1476,7 @@ async function reportDesktopStartupFailure(error: unknown): Promise<void> {
 async function boot(): Promise<void> {
   desktopAgentBrokerRecoveryGate = "accepting";
   desktopDiagnostics.initialize(app.getPath("userData"));
-  installDesktopRuntimeDiagnostics((event, detail) => desktopDiagnostics.appendRuntimeLog(event, detail));
+  installDesktopRuntimeDiagnostics((event, detail) => desktopDiagnostics.appendRuntimeLog(event, detail), currentNativeLocale);
   desktopDiagnostics.recordStartupTiming("boot-start");
   await writeDesktopSmokeProgress("waiting-for-electron-ready");
   await app.whenReady();
@@ -1439,22 +1489,11 @@ async function boot(): Promise<void> {
   void warmUpNotificationSoundPlayer();
   await writeDesktopSmokeProgress("electron-ready");
   appIcon = loadDesktopIcon();
-  // Windows/Linux register the mailto protocol with the OS; macOS receives
-  // open-url events instead (the packaged Info.plist declares the scheme).
-  if (process.platform !== "darwin") {
-    try {
-      if (app.isPackaged) {
-        app.setAsDefaultProtocolClient("mailto", process.execPath);
-      } else {
-        app.setAsDefaultProtocolClient("mailto", process.execPath, [path.resolve(app.getAppPath())]);
-      }
-    } catch {
-      // Registration can fail in locked-down development shells; the window
-      // still handles mailto arguments handed to a new instance.
-    }
-  }
   await loadDesktopLocalConfiguration();
   configureLocalService();
+  // Pre-fork the service host right after env setup so it imports `runtime.js`
+  // concurrently with splash painting, cache clear, and DPAPI key unwrapping.
+  prewarmLocalServerProcess();
   // Prune once the configuration is final so a kill switch from nami-mail.env
   // is honored for this same launch; earlier appends (boot-start, at most a
   // couple of lines) are trimmed here when appending stays enabled.
@@ -1472,6 +1511,22 @@ async function boot(): Promise<void> {
     // waitForSplashPresentation).
     await waitForSplashPresentation(1200);
     await writeDesktopSmokeProgress("window-splash-visible");
+  }
+  // Windows/Linux register the mailto protocol with the OS; run after the
+  // splash window appears so registry I/O never delays first paint.
+  if (process.platform !== "darwin") {
+    setImmediate(() => {
+      try {
+        if (app.isPackaged) {
+          app.setAsDefaultProtocolClient("mailto", process.execPath);
+        } else {
+          app.setAsDefaultProtocolClient("mailto", process.execPath, [path.resolve(app.getAppPath())]);
+        }
+      } catch {
+        // Registration can fail in locked-down development shells; the window
+        // still handles mailto arguments handed to a new instance.
+      }
+    });
   }
 
   try {
@@ -1913,6 +1968,20 @@ if (desktopCliArguments !== undefined) {
       console.warn("Nami Mail could not show item in folder", error);
     }
   });
+  ipcMain.handle("nami:open-logs-folder", async (event) => {
+    if (!isCurrentRenderer(event)) return false;
+    try {
+      const result = await shell.openPath(app.getPath("userData"));
+      if (result) {
+        console.warn("Nami Mail could not open logs folder:", result);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      console.warn("Nami Mail could not open logs folder", error);
+      return false;
+    }
+  });
   ipcMain.on("nami:set-launch-at-startup", (event, enabled: unknown) => {
     if (!isCurrentRenderer(event) || typeof enabled !== "boolean") return;
     applyLaunchAtStartup(enabled);
@@ -2005,6 +2074,7 @@ if (desktopCliArguments !== undefined) {
   app.on("will-quit", () => {
     desktopAgentBrokerRecoveryGate = "closed";
     desktopDiagnostics.recordStartupTiming("quit-complete");
+    desktopDiagnostics.dispose();
     globalShortcut.unregisterAll();
     powerMonitor.removeListener("resume", checkForUpdatesAfterExternalTrigger);
     desktopUpdater?.dispose();

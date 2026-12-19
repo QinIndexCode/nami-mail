@@ -10,6 +10,7 @@ import {
 } from "./agent-service.js";
 import type { AgentResponseEnvelope, BrokerJsonValue, ExternalPairingSummary } from "@nami/agent-contracts";
 import type { TrustedDesktopConfirmationVerifier } from "./agent/confirmations.js";
+import type { ExternalConfirmationOptions } from "./agent/external-confirmation.js";
 import { ImmutableGuiConfirmationStore } from "./agent/confirmations.js";
 import { EncryptedAgentAuditStore } from "./agent/audit.js";
 import { EncryptedAgentMemoryStore } from "./agent/memory.js";
@@ -118,17 +119,7 @@ export type ServerRuntimeOptions = {
    * dialog so paired CLI/MCP write operations at the confirm level ask the
    * user for a visible decision. `--yes` or any CLI flag cannot bypass it.
    */
-  externalConfirmation?: Readonly<{
-    request: (input: {
-      confirmationId: string;
-      requestId: string;
-      toolName: string;
-      callerLabel: string;
-      title: string;
-      summary: string;
-      fields: readonly { label: string; value: string }[];
-    }) => Promise<"approve" | "reject">;
-  }>;
+  externalConfirmation?: ExternalConfirmationOptions["externalConfirmation"];
   /**
    * Desktop-injected pairing summaries for the renderer's external access
    * panel. Absent in browser-only and test hosts, whose API then reports an
@@ -275,6 +266,12 @@ export async function createMicrosoftOAuthCallbackBridge(app: FastifyInstance, p
 
 export async function closeMicrosoftOAuthCallbackBridge(bridge: Server | undefined): Promise<void> {
   if (!bridge?.listening) return;
+  try {
+    bridge.closeIdleConnections?.();
+    bridge.closeAllConnections?.();
+  } catch {
+    // Best-effort connection close during shutdown.
+  }
   await new Promise<void>((resolve, reject) => {
     bridge.close((error) => {
       if (!error || (error as NodeJS.ErrnoException).code === "ERR_SERVER_NOT_RUNNING") {
@@ -486,6 +483,7 @@ export async function startServer(options: ServerRuntimeOptions = {}): Promise<R
       onSettingsChanged: () => emitSettingsChanged(serverEvents),
       ...(options.desktopConfirmation ? { desktopConfirmation: options.desktopConfirmation } : {}),
       ...(options.externalConfirmation ? { externalConfirmation: options.externalConfirmation } : {}),
+      ...(options.listExternalPairings ? { listExternalPairings: options.listExternalPairings } : {}),
     });
     noteStartupPhase("server:agent-service-construct");
     agentService.start();
@@ -685,7 +683,13 @@ export async function startServer(options: ServerRuntimeOptions = {}): Promise<R
 
     await fastify.listen({ host: config.host, port: config.port });
     noteStartupPhase("server:listen");
-    startCacheCleanupTimer(runtimeMasterKey);
+    // Defer the initial image-cache directory walk slightly after listen() so
+    // the local HTTP service can serve the renderer immediately on startup.
+    let cacheCleanupDeferred: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+      cacheCleanupDeferred = undefined;
+      startCacheCleanupTimer(runtimeMasterKey);
+    }, 1_500);
+    cacheCleanupDeferred.unref?.();
     const address = fastify.server.address();
     if (!address || typeof address === "string") {
       throw new Error("Nami Mail local service did not provide a TCP address.");
@@ -705,45 +709,43 @@ export async function startServer(options: ServerRuntimeOptions = {}): Promise<R
 
     const close = () => {
       closePromise ??= (async () => {
+        if (cacheCleanupDeferred) clearTimeout(cacheCleanupDeferred);
         translationAbortController.abort();
         syncAbortController.abort();
         // Stop routing background logs into an app that is being torn down; the
         // facade falls back to stderr for anything that still reports.
         setServerLogger(undefined);
         try {
-          await closeMicrosoftOAuthCallbackBridge(microsoftOAuthCallbackBridge);
-        } finally {
+          closeActiveEventStreams();
           try {
-            closeActiveEventStreams();
-            try {
-              fastify.server.closeAllConnections?.();
-            } catch {
-              // Ignore socket close errors during teardown
-            }
-            await Promise.all([
-              scheduler?.close(),
-              idleWatcher?.close(),
-              fastify.close(),
-              agentService?.close(),
-            ]);
-          } finally {
-            autoReplyEngine?.close();
-            registerAutoReplyEngine(undefined);
-            // Persist the image-cache index before the process goes away. Its
-            // in-memory recency updates are written back lazily, so without
-            // this an orderly quit would drop them; a no-op when nothing is
-            // pending, and it cannot throw past here because the cache index
-            // is rebuildable — `listUnindexedFiles` reclaims whatever it does
-            // not describe on the next start.
-            try {
-              flushMeta(runtimeMasterKey);
-            } catch (error) {
-              serverLog.warn({ error }, "Image cache index could not be written back on shutdown");
-            }
-            database.close();
-            masterKey?.fill(0);
-            hostKey?.fill(0);
+            fastify.server.closeAllConnections?.();
+          } catch {
+            // Ignore socket close errors during teardown
           }
+          await Promise.all([
+            closeMicrosoftOAuthCallbackBridge(microsoftOAuthCallbackBridge),
+            scheduler?.close(),
+            idleWatcher?.close(),
+            fastify.close(),
+            agentService?.close(),
+          ]);
+        } finally {
+          autoReplyEngine?.close();
+          registerAutoReplyEngine(undefined);
+          // Persist the image-cache index before the process goes away. Its
+          // in-memory recency updates are written back lazily, so without
+          // this an orderly quit would drop them; a no-op when nothing is
+          // pending, and it cannot throw past here because the cache index
+          // is rebuildable — `listUnindexedFiles` reclaims whatever it does
+          // not describe on the next start.
+          try {
+            flushMeta(runtimeMasterKey);
+          } catch (error) {
+            serverLog.warn({ error }, "Image cache index could not be written back on shutdown");
+          }
+          database.close();
+          masterKey?.fill(0);
+          hostKey?.fill(0);
         }
       })();
       return closePromise;

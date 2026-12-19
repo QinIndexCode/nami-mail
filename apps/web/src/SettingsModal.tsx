@@ -468,7 +468,6 @@ export default function SettingsModal({
     }
 
     setBusyAction("background-upload");
-    setNotice(null);
     let demoObjectUrl: string | null = null;
     let saved = false;
     try {
@@ -510,7 +509,6 @@ export default function SettingsModal({
   const clearCustomBackground = async () => {
     if (!currentSettings.customBackgroundUrl || busyAction) return;
     setBusyAction("background-remove");
-    setNotice(null);
     const demoObjectUrl = demoMode ? currentSettings.customBackgroundUrl : null;
     try {
       const next = demoMode
@@ -562,7 +560,6 @@ export default function SettingsModal({
   const testNotification = async () => {
     if (busyAction) return;
     setBusyAction("notification-test");
-    setNotice(null);
     try {
       if (onTestNotification) {
         // The App-level test runs the FULL pipeline (banner plus the main-
@@ -597,7 +594,7 @@ export default function SettingsModal({
   ) => {
     if (updateActionBusy) return;
     setUpdateActionBusy(action);
-    setNotice(null);
+    setNotice((prev) => (prev?.kind === "error" ? null : prev));
     // The operation's own snapshot predates any progress event broadcast while
     // it ran; only apply it when nothing newer arrived meanwhile.
     const seqAtStart = updateEventSeqRef.current;
@@ -676,7 +673,6 @@ export default function SettingsModal({
   const restoreDefaults = async () => {
     if (busyAction) return;
     setBusyAction("restore-defaults");
-    setNotice(null);
     const demoObjectUrl = demoMode ? currentSettings.customBackgroundUrl : null;
     try {
       if (demoMode) {

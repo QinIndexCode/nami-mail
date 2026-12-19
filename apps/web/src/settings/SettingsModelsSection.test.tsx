@@ -198,6 +198,19 @@ describe("settings models panel", () => {
     expect(providerRows[1]!.getAttribute("data-default")).toBe("false");
   });
 
+  it("shows the effective consent setting when a cloud endpoint is changed to a loopback proxy", async () => {
+    await render();
+    click(byText('[data-provider-id="provider-cloud"] .secondary-button', "编辑")!);
+    const consent = query<HTMLButtonElement>(`[role="switch"][aria-label="${t("agent.providers.cloud.title")}"]`);
+    expect(consent.getAttribute("aria-checked")).toBe("true");
+    type(query<HTMLInputElement>("#agent-provider-endpoint"), "http://localhost:8081/v1");
+    expect(consent.disabled).toBe(true);
+    expect(consent.getAttribute("aria-checked")).toBe("false");
+    type(query<HTMLInputElement>("#agent-provider-endpoint"), h.cloud.endpoint);
+    expect(consent.disabled).toBe(false);
+    expect(consent.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("offers the set-default action only on the non-default provider", async () => {
     await render();
 

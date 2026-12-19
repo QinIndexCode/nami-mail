@@ -167,7 +167,7 @@ export default function CalendarImportModal({
           ) : (
             <>
               <div className="calendar-import-meta">
-                <span className="calendar-import-filename" title={fileName}>{fileName}</span>
+                <span className="calendar-import-filename" data-tooltip={fileName}>{fileName}</span>
                 <span className="calendar-import-badge">
                   {t("calendar.importSummary", { count: parsedEvents.length })}
                 </span>

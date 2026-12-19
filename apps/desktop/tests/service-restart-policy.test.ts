@@ -118,6 +118,12 @@ test("give-up dialog copy is an error box pointing at the runtime log", () => {
   assert.ok(options.message.includes("could not be restarted"));
   assert.ok(options.detail.includes("runtime-log.jsonl"));
   assert.ok(options.buttons.includes("OK"));
+
+  const zhOptions = serviceGiveUpDialogOptions("zh-CN");
+  assert.equal(zhOptions.type, "error");
+  assert.ok(zhOptions.title.includes("本地服务已停止"));
+  assert.ok(zhOptions.detail.includes("runtime-log.jsonl"));
+  assert.deepEqual(zhOptions.buttons, ["确定"]);
 });
 
 test("wiring: an unexpected exit logs, decides a backoff restart, and logs the recovery", async () => {

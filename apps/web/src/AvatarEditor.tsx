@@ -36,7 +36,7 @@ export function AvatarEditor({ name, address, current, disabled, onChange }: Ava
       <button
         className="avatar-editor-choose"
         type="button"
-        title={t("settings.avatars.custom.choose")}
+        data-tooltip={t("settings.avatars.custom.choose")}
         aria-label={t("settings.avatars.custom.choose")}
         disabled={disabled}
         onClick={() => inputRef.current?.click()}
@@ -63,7 +63,7 @@ export function AvatarEditor({ name, address, current, disabled, onChange }: Ava
         <button
           className="avatar-editor-clear"
           type="button"
-          title={t("settings.avatars.custom.clear")}
+          data-tooltip={t("settings.avatars.custom.clear")}
           aria-label={t("settings.avatars.custom.clear")}
           disabled={disabled}
           onClick={() => onChange(null)}

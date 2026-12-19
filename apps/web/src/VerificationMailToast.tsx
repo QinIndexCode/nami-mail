@@ -49,7 +49,7 @@ export function VerificationMailToast({ notice, onDismiss, onOpen }: Props) {
         <button className="auto-reply-toast-dismiss" type="button" aria-label={t("common.closeNotification")} onClick={requestClose}><X size={15} /></button>
       </header>
       <p className="auto-reply-toast-subject" id={`${id}-subject`}><bdi>{subject}</bdi></p>
-      <p className="auto-reply-toast-sender verification-mail-sender" id={`${id}-sender`} title={senderLabel}><bdi>{sender}</bdi></p>
+      <p className="auto-reply-toast-sender verification-mail-sender" id={`${id}-sender`} data-tooltip={senderLabel}><bdi>{sender}</bdi></p>
       {showExcerpt && (
         <p className="auto-reply-toast-reply" id={`${id}-excerpt`}>
           {t("mail.verification.notice.excerpt", { source: t(`mail.verification.${source}`) })} · <bdi>{excerpt}</bdi>

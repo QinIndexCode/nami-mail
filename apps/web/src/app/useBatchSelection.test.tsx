@@ -79,7 +79,6 @@ let setMatchingTotalState: (value: number) => void = () => undefined;
 
 const snapshotContext = (): SnapshotContext => ({
   query: store.getQuery(),
-  view: "inbox",
   recentlyReadIds: new Set(),
   pendingArchiveMoves: [],
 });
@@ -99,7 +98,7 @@ function seedStore(messages: Message[]): MailStore {
 
 /** `snapshotContext` reads the module-level store; seeding needs its own. */
 function snapshotContextFor(target: MailStore): SnapshotContext {
-  return { query: target.getQuery(), view: "inbox", recentlyReadIds: new Set(), pendingArchiveMoves: [] };
+  return { query: target.getQuery(), recentlyReadIds: new Set(), pendingArchiveMoves: [] };
 }
 
 const inboxQuery: MessageListQuery = { accountId: "all", folder: "", search: "", messageView: "inbox" };

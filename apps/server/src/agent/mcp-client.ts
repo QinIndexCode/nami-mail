@@ -73,6 +73,7 @@ export type McpClientErrorCode =
   | "CONNECT_TIMEOUT"
   | "TIMEOUT"
   | "CANCELLED"
+  | "INVALID_ARGUMENT"
   | "PROTOCOL_ERROR"
   | "CLOSED"
   | "NOT_CONNECTED";
@@ -127,6 +128,11 @@ export type McpCallToolResult = {
 
 export type McpJsonRpcId = number | string | null;
 
+type McpControlFrame =
+  | { method: string; params: unknown }
+  | { id: string | number; result: object }
+  | { id: string | number; error: { code: number; message: string } };
+
 type PendingRequest = {
   resolve: (value: unknown) => void;
   reject: (error: McpClientError) => void;
@@ -139,6 +145,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function isToolContent(value: unknown): value is McpCallToolResult["content"][number] {
+  if (!isPlainObject(value) || typeof value.type !== "string" || !value.type) return false;
+  if (value.type === "text") return typeof value.text === "string";
+  return value.text === undefined || typeof value.text === "string";
 }
 
 /**
@@ -219,8 +231,8 @@ function mcpClientError(error: unknown): McpClientError {
 /**
  * Owns one child MCP server process and serializes JSON-RPC requests over
  * stdout. Multiple in-flight requests are tracked by id, each with its own
- * timeout and optional AbortSignal. Notifications and out-of-band messages
- * are ignored. Closing the client rejects every pending request.
+ * timeout and optional AbortSignal. Peer requests use a separate id space.
+ * Closing the client rejects every pending request.
  */
 export class McpStdioClient {
   private child?: ChildProcessWithoutNullStreams;
@@ -247,6 +259,15 @@ export class McpStdioClient {
     return Boolean(this.child && !this.closing);
   }
 
+  private takePending(id: number): PendingRequest | undefined {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    if (pending.abortListener) pending.signal?.removeEventListener("abort", pending.abortListener);
+    return pending;
+  }
+
   private request(method: string, params: unknown, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     if (!this.child || this.closing) {
       return Promise.reject(new McpClientError("NOT_CONNECTED", "The MCP server is not connected.", true));
@@ -254,24 +275,27 @@ export class McpStdioClient {
     const id = this.nextId++;
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
     return new Promise<unknown>((resolve, reject) => {
+      const cancel = (error: McpClientError) => {
+        const pending = this.takePending(id);
+        if (!pending) return;
+        // MCP forbids cancelling initialize. connect() closes the child instead.
+        if (method !== "initialize") {
+          this.sendControl({ method: "notifications/cancelled", params: { requestId: id, reason: error.message } });
+        }
+        pending.reject(error);
+      };
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new McpClientError("TIMEOUT", `The MCP ${method} request timed out after ${timeoutMs} ms.`, true));
+        cancel(new McpClientError("TIMEOUT", `The MCP ${method} request timed out after ${timeoutMs} ms.`, true));
       }, timeoutMs);
-      const pending: PendingRequest = { resolve, reject, timer };
       const signal = options.signal;
+      const pending: PendingRequest = { resolve, reject, timer, signal };
       if (signal) {
         if (signal.aborted) {
           clearTimeout(timer);
           reject(new McpClientError("CANCELLED", "The MCP request was cancelled.", true));
           return;
         }
-        const abortListener = () => {
-          this.pending.delete(id);
-          clearTimeout(timer);
-          this.sendNotification("notifications/cancelled", { requestId: id, reason: "Aborted by caller" });
-          reject(new McpClientError("CANCELLED", "The MCP request was cancelled.", true));
-        };
+        const abortListener = () => cancel(new McpClientError("CANCELLED", "The MCP request was cancelled.", true));
         pending.abortListener = abortListener;
         signal.addEventListener("abort", abortListener, { once: true });
       }
@@ -281,17 +305,18 @@ export class McpStdioClient {
     });
   }
 
-  private sendNotification(method: string, params: unknown): void {
+  private sendControl(frame: McpControlFrame): void {
     if (!this.child || this.closing) return;
     try {
-      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
     } catch {
-      // The session may already be closing; the notification is best-effort.
+      // The session may already be closing.
     }
   }
 
   /** Spawns the server process, performs the initialize handshake, then discovers tools. */
   async connect(options: { signal?: AbortSignal } = {}): Promise<McpServerCapabilities> {
+    if (options.signal?.aborted) throw new McpClientError("CANCELLED", "The MCP connection was cancelled.", true);
     if (this.connected) return this.capabilities!;
     if (this.child && !this.closing) {
       throw new McpClientError("CONNECTION_FAILED", "The MCP server process is already starting.", true);
@@ -338,14 +363,14 @@ export class McpStdioClient {
     lines.on("line", handleLine);
 
     try {
-      const initialize = await this.requestWithTimeout(
+      const initialize = await this.request(
         "initialize",
         {
           protocolVersion: mcpProtocolVersion,
           capabilities: {},
           clientInfo: { name: "nami-mail-agent", version: "1.0.0" },
         },
-        this.connectTimeoutMs,
+        { timeoutMs: this.connectTimeoutMs, signal: options.signal },
       );
       if (!isPlainObject(initialize)) {
         throw new McpClientError("PROTOCOL_ERROR", "The MCP initialize response is not an object.", false);
@@ -363,23 +388,19 @@ export class McpStdioClient {
       const serverInfo = isPlainObject(initialize.serverInfo) && typeof initialize.serverInfo.name === "string"
         ? { name: initialize.serverInfo.name, version: typeof initialize.serverInfo.version === "string" ? initialize.serverInfo.version : "0.0.0" }
         : { name: this.transport.command, version: "0.0.0" };
-      this.connected = true;
-      this.sendNotification("notifications/initialized", {});
-      const tools = await this.listTools();
+      this.sendControl({ method: "notifications/initialized", params: {} });
+      const tools = await this.listTools({ signal: options.signal });
       clearTimeout(timeout);
       this.capabilities = { protocolVersion: initialize.protocolVersion, serverInfo, tools };
       // Reject only if an abort raced the handshake.
       if (options.signal?.aborted) throw new McpClientError("CANCELLED", "The MCP connection was cancelled.", true);
+      this.connected = true;
       return this.capabilities;
     } catch (error) {
       clearTimeout(timeout);
       this.teardown();
       throw mcpClientError(error);
     }
-  }
-
-  private async requestWithTimeout(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
-    return this.request(method, params, { timeoutMs });
   }
 
   /**
@@ -447,18 +468,23 @@ export class McpStdioClient {
 
   async callTool(name: string, args: unknown, options: { signal?: AbortSignal } = {}): Promise<McpCallToolResult> {
     if (typeof name !== "string" || !name.trim() || name.length > 128) {
-      throw new McpClientError("INVALID_ARGUMENT" as McpClientErrorCode, "The MCP tool name is invalid.", false);
+      throw new McpClientError("INVALID_ARGUMENT", "The MCP tool name is invalid.", false);
     }
     if (args !== undefined && !isSafeJsonValue(args)) {
-      throw new McpClientError("INVALID_ARGUMENT" as McpClientErrorCode, "The MCP tool arguments must be JSON-safe.", false);
+      throw new McpClientError("INVALID_ARGUMENT", "The MCP tool arguments must be JSON-safe.", false);
     }
     const response = await this.request("tools/call", { name, arguments: args ?? {} }, { signal: options.signal });
     if (!isPlainObject(response)) {
       throw new McpClientError("PROTOCOL_ERROR", "The MCP tools/call response is not an object.", false);
     }
-    const content = Array.isArray(response.content) ? response.content.filter((entry) => isPlainObject(entry) && typeof entry.type === "string") : [];
+    const content = response.content;
+    if (!Array.isArray(content) || !content.every(isToolContent)
+      || (response.isError !== undefined && typeof response.isError !== "boolean")
+      || (response.structuredContent !== undefined && !isPlainObject(response.structuredContent))) {
+      throw new McpClientError("PROTOCOL_ERROR", "The MCP tools/call response contains an invalid tool result.", false);
+    }
     return {
-      content: content as McpCallToolResult["content"],
+      content,
       ...(Object.prototype.hasOwnProperty.call(response, "structuredContent") ? { structuredContent: response.structuredContent } : {}),
       isError: response.isError === true,
     };
@@ -508,15 +534,19 @@ export class McpStdioClient {
       }
       return;
     }
-    if (!Object.prototype.hasOwnProperty.call(message, "id")) return; // Notifications are acknowledged and ignored.
+    if (message.jsonrpc !== "2.0" || !Object.hasOwn(message, "id")) return;
     const id = message.id;
-    if (!isJsonRpcId(id)) return;
+    if (!isJsonRpcId(id) || id === null) return;
+    // A server can ping us while answering a tool call, using the same id.
+    // Only a response can settle our request. We advertise no other handlers.
+    if (Object.hasOwn(message, "method")) {
+      if (message.method === "ping") this.sendControl({ id, result: {} });
+      else if (typeof message.method === "string") this.sendControl({ id, error: { code: -32601, message: "Method not found." } });
+      return;
+    }
     if (typeof id !== "number") return; // We only issue numeric ids; ignore foreign responses.
-    const pending = this.pending.get(id);
+    const pending = this.takePending(id);
     if (!pending) return;
-    this.pending.delete(id);
-    clearTimeout(pending.timer);
-    if (pending.abortListener && pending.signal) pending.signal.removeEventListener("abort", pending.abortListener);
     if (Object.prototype.hasOwnProperty.call(message, "error")) {
       const error = isPlainObject(message.error) ? message.error : undefined;
       const messageText = error && typeof error.message === "string" ? error.message : "The MCP server returned an error.";
@@ -527,12 +557,7 @@ export class McpStdioClient {
   }
 
   private failPending(error: McpClientError): void {
-    for (const pending of [...this.pending.values()]) {
-      clearTimeout(pending.timer);
-      if (pending.abortListener && pending.signal) pending.signal.removeEventListener("abort", pending.abortListener);
-      pending.reject(error);
-    }
-    this.pending.clear();
+    for (const id of this.pending.keys()) this.takePending(id)?.reject(error);
   }
 
   private teardown(): void {

@@ -101,11 +101,11 @@ const toInput = (): HTMLInputElement => {
   return input;
 };
 
-const typeTo = (text: string) => {
-  const input = toInput();
+const typeRecipient = (text: string, input = toInput()) => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
   if (!setter) throw new Error("no input value setter");
   act(() => {
+    input.focus();
     setter.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -194,7 +194,7 @@ afterEach(() => {
 describe("compose contact suggestions", () => {
   it("announces the expanding suggestion listbox from the To field", async () => {
     renderCompose();
-    typeTo("ali");
+    typeRecipient("ali");
     await settleContactDebounce();
 
     expect(toInput().getAttribute("aria-autocomplete")).toBe("list");
@@ -213,7 +213,7 @@ describe("compose contact suggestions", () => {
 
   it("moves the highlighted suggestion with arrows and applies it with Enter", async () => {
     const { onSent } = renderCompose();
-    typeTo("ali");
+    typeRecipient("ali");
     await settleContactDebounce();
 
     pressKey("ArrowDown");
@@ -234,12 +234,14 @@ describe("compose contact suggestions", () => {
 
   it("closes the suggestions with Escape", async () => {
     renderCompose();
-    typeTo("ali");
+    typeRecipient("ali");
     await settleContactDebounce();
 
     expect(toInput().getAttribute("aria-expanded")).toBe("true");
     pressKey("Escape");
     expect(container.querySelector("#compose-contact-suggestions.closing")).not.toBeNull();
+    pressKey("Enter");
+    expect(toInput().value).toBe("ali");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 160)); });
     expect(container.querySelector("#compose-contact-suggestions")).toBeNull();
     expect(toInput().getAttribute("aria-expanded")).toBe("false");
@@ -248,7 +250,7 @@ describe("compose contact suggestions", () => {
 
   it("looks up only the trailing recipient token in a multi-recipient field", async () => {
     renderCompose();
-    typeTo("ada@example.com, wa");
+    typeRecipient("ada@example.com, wa");
     await settleContactDebounce();
 
     // The lookup needle is the token after the last separator, not the whole
@@ -259,7 +261,7 @@ describe("compose contact suggestions", () => {
 
   it("keeps earlier space-separated recipients when applying a suggestion", async () => {
     renderCompose();
-    typeTo("ada@example.com wa");
+    typeRecipient("ada@example.com wa");
     await settleContactDebounce();
 
     pressKey("Enter");
@@ -283,6 +285,7 @@ describe("compose contact suggestions", () => {
     });
 
     expect(h.contacts).toHaveBeenCalledWith("", 8);
+    expect(document.activeElement).toBe(toInput());
     expect(toInput().getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector("#compose-contact-suggestions")).not.toBeNull();
   });
@@ -305,6 +308,32 @@ describe("compose contact suggestions", () => {
     expect(h.contacts).toHaveBeenCalledWith("bob", 8);
     expect(ccInput?.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector("#compose-cc-contact-suggestions")).not.toBeNull();
+  });
+
+  it("shows suggestions only for the focused recipient field", async () => {
+    renderCompose("", { cc: "bob" });
+    typeRecipient("ali");
+    await settleContactDebounce();
+    expect(container.querySelector("#compose-contact-suggestions")).not.toBeNull();
+
+    const ccInput = container.querySelector<HTMLInputElement>("#compose-cc")!;
+    typeRecipient("bobb", ccInput);
+    expect(container.querySelector("#compose-contact-suggestions")).toBeNull();
+    await settleContactDebounce();
+    expect(container.querySelector("#compose-cc-contact-suggestions")).not.toBeNull();
+    expect(container.querySelector("#compose-contact-suggestions")).toBeNull();
+  });
+
+  it("keeps suggestions at the picker and closes them when tabbing out of the row", async () => {
+    renderCompose();
+    typeRecipient("ali");
+    await settleContactDebounce();
+    const picker = container.querySelector<HTMLButtonElement>(".compose-contact-picker-btn")!;
+    act(() => { picker.focus(); });
+    expect(container.querySelector("#compose-contact-suggestions")).not.toBeNull();
+    act(() => { bodyInput().focus(); });
+    expect(container.querySelector("#compose-contact-suggestions")).toBeNull();
+    expect(toInput().getAttribute("aria-expanded")).toBe("false");
   });
 });
 

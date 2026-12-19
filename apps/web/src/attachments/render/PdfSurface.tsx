@@ -150,7 +150,7 @@ export default function PdfSurface({ document, onDownload }: SurfaceProps) {
         >
           <ChevronRight size={14} aria-hidden="true" />
         </button>
-        <button type="button" className="attachment-preview-download" title={downloadLabel} onClick={onDownload}>
+        <button type="button" className="attachment-preview-download" data-tooltip={downloadLabel} aria-label={downloadLabel} onClick={onDownload}>
           <Download size={14} aria-hidden="true" />
           <span className="attachment-preview-download-label">{downloadLabel}</span>
         </button>

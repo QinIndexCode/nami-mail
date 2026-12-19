@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { openDatabase, type DatabaseHandle } from "../src/db.js";
-import { deleteMessageFts, ftsIndexedMessageCount, indexMessageFts, messageFtsDrift, rebuildMessageFtsIndex } from "../src/message-search.js";
+import { deleteMessageFts, ftsIndexedMessageCount, indexMessageFts, messageFtsDrift, rebuildMessageFtsIndex, type FtsPayload } from "../src/message-search.js";
 import { messagePayloadForRow, protectedMessageColumns, type MessageStorageRow } from "../src/message-storage.js";
 
 const MASTER_KEY = Buffer.alloc(32, 19);
@@ -31,7 +31,7 @@ function insertIndexedMessage(
   accountId: string,
   mailbox: string,
   uid: number,
-  payload: { subject: string; fromName: string; fromAddress: string; textBody: string },
+  payload: FtsPayload,
 ): void {
   const now = new Date().toISOString();
   const protectedColumns = protectedMessageColumns(MASTER_KEY, id, accountId, {
@@ -39,21 +39,21 @@ function insertIndexedMessage(
     subject: payload.subject,
     fromName: payload.fromName,
     fromAddress: payload.fromAddress,
-    to: [],
-    cc: [],
+    to: payload.to ?? [],
+    cc: payload.cc ?? [],
     inReplyTo: null,
     references: [],
     snippet: payload.textBody.slice(0, 220),
     textBody: payload.textBody,
     htmlBody: "",
-    attachments: null,
+    attachments: payload.attachments ?? null,
   });
   db.prepare(`
     INSERT INTO messages (
       id, account_id, mailbox, uid, sent_at, flags_json, has_attachments,
       size, created_at, encrypted_payload, payload_version
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
-  `).run(id, accountId, mailbox, uid, now, "[]", now, protectedColumns.encryptedPayload, protectedColumns.payloadVersion);
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+  `).run(id, accountId, mailbox, uid, now, "[]", payload.attachments?.length ? 1 : 0, now, protectedColumns.encryptedPayload, protectedColumns.payloadVersion);
   indexMessageFts(db, id, payload);
 }
 
@@ -104,6 +104,34 @@ describe("message FTS search", () => {
     const miss = await app.inject({ method: "GET", url: "/api/messages?q=zebra" });
     expect(miss.statusCode).toBe(200);
     expect(miss.json().total).toBe(0);
+  });
+
+  it("searches recipient, cc, and attachment names already present in the FTS index", async () => {
+    db = openDatabase(":memory:");
+    insertAccount(db);
+    app = await buildApp({ db, masterKey: MASTER_KEY });
+    insertIndexedMessage(db, "indexed-fields", "account-1", "INBOX", 1, {
+      subject: "Routine update",
+      fromName: "Sender",
+      fromAddress: "sender@example.com",
+      textBody: "Nothing special.",
+      to: [{ name: "林青", address: "recipient@example.test" }],
+      cc: [{ name: "Carbon", address: "carbon@example.test" }],
+      attachments: [{ filename: "quarterly_report-20%.pdf", partId: "2", contentType: "application/pdf", size: 42, disposition: "attachment", related: false }],
+    });
+    // Both wildcard characters must be literal. An unescaped LIKE would also
+    // select this row, including when resolving the user's bulk selection.
+    insertIndexedMessage(db, "wildcard-decoy", "account-1", "INBOX", 2, {
+      subject: "Unrelated", fromName: "Sender", fromAddress: "sender@example.com", textBody: "",
+      attachments: [{ filename: "quarterlyXreport-200.pdf", partId: "2", contentType: "application/pdf", size: 42, disposition: "attachment", related: false }],
+    });
+
+    for (const query of ["林青", "RECIPIENT@example", "carbon@example", "quarterly_report-20%.pdf"]) {
+      const response = await app.inject({ method: "GET", url: `/api/messages?q=${encodeURIComponent(query)}` });
+      expect(response.statusCode, query).toBe(200);
+      expect(response.json().total, query).toBe(1);
+      expect(response.json().items.map((item: { id: string }) => item.id), query).toEqual(["indexed-fields"]);
+    }
   });
 
   it("matches two-character CJK queries", async () => {

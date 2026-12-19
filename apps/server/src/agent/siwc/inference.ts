@@ -7,7 +7,6 @@ import {
   type ProviderChatRequest,
   type ProviderHealth,
   type ProviderStreamEvent,
-  type ProviderTokenUsage,
 } from "@nami/agent-contracts";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "../context-budget.js";
 import {
@@ -15,6 +14,7 @@ import {
   awaitAbortable,
   linesFrom,
   maximumSseLineBytes,
+  parseTokenUsage,
   providerRequest,
   safeMessage,
   statusError,
@@ -125,21 +125,6 @@ function textOnlyRequest(request: ProviderChatRequest) {
   return { model: request.model, input, store: false, stream: true, ...(instructions ? { instructions } : {}) };
 }
 
-function usageFrom(value: unknown): ProviderTokenUsage {
-  const usage = asRecord(value);
-  const result: ProviderTokenUsage = {};
-  const entries = [
-    ["inputTokens", usage?.input_tokens],
-    ["outputTokens", usage?.output_tokens],
-    ["totalTokens", usage?.total_tokens],
-    ["cachedInputTokens", asRecord(usage?.input_tokens_details)?.cached_tokens],
-  ] as const;
-  for (const [field, count] of entries) {
-    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) result[field] = count;
-  }
-  return result;
-}
-
 async function* responseEvents(body: NonNullable<Response["body"]>, signal: AbortSignal): AsyncGenerator<Record<string, unknown>> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -246,8 +231,8 @@ export class SiwcInferenceProvider implements LlmProvider {
         } else if (event.type === "response.completed") {
           const terminal = asRecord(event.response);
           if (!terminal || (terminal.status !== undefined && terminal.status !== "completed")) throw new Error("ChatGPT returned an invalid completion event.");
-          const usage = usageFrom(terminal.usage);
-          if (Object.keys(usage).length) yield { type: "usage", usage };
+          const usage = parseTokenUsage(terminal.usage);
+          if (usage) yield { type: "usage", usage };
           yield { type: "completed", finishReason: "stop" };
           return;
         } else if (event.type === "response.failed" || event.type === "response.incomplete" || event.type === "error") {

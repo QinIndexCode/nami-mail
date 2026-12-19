@@ -202,6 +202,49 @@ export function SettingsDesktopPanel({
         tooltip={t("settings.shortcut.description")}
         onChange={() => void applyOptimisticSettings({ globalShortcutEnabled: !currentSettings.globalShortcutEnabled }, null)}
       />
+      <details
+        id="settings-app-shortcuts"
+        style={{
+          border: "1px solid var(--line)",
+          borderRadius: "var(--radius-sm)",
+          background: "var(--panel-muted)",
+          padding: "8px 12px",
+          marginTop: "6px",
+        }}
+      >
+        <summary style={{ cursor: "pointer", fontSize: "12px", fontWeight: 550, color: "var(--text-soft)" }}>
+          {t("settings.shortcuts.summary")}
+        </summary>
+        <div style={{ display: "grid", gap: "6px", marginTop: "10px", fontSize: "12px" }}>
+          {[
+            ["Ctrl / ⌘ + K", t("settings.shortcuts.search")],
+            ["N", t("settings.shortcuts.compose")],
+            ["R / Shift + R", t("settings.shortcuts.reply")],
+            ["F", t("settings.shortcuts.forward")],
+            ["J / K", t("settings.shortcuts.navigate")],
+            ["Shift + J / K", t("settings.shortcuts.range")],
+            ["Esc", t("settings.shortcuts.escape")],
+          ].map(([keys, label]) => (
+            <div key={keys} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+              <span style={{ color: "var(--text-soft)" }}>{label}</span>
+              <kbd
+                style={{
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "11px",
+                  padding: "2px 6px",
+                  borderRadius: "var(--radius-xs)",
+                  border: "1px solid var(--line-strong)",
+                  background: "var(--panel-solid)",
+                  color: "var(--text)",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </details>
       <h3 className="setting-subheading" id="settings-desktop-close"><span>{t("settings.closeBehavior.groupLabel")}</span></h3>
       <div className="settings-option-grid close-behavior-grid" role="group" aria-labelledby="settings-desktop-close">
         {closeBehaviorOptions.map((option) => (

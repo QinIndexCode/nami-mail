@@ -54,9 +54,8 @@ const items = [unreadMessage, secondInbox, archivedMessage];
 const stats: Stats = { accounts: 1, messages: 3, unread: 2 };
 const inboxQuery: MessageListQuery = { accountId: "all", folder: "", search: "", messageView: "inbox" };
 
-const context = (store: MailStore, view: SnapshotContext["view"] = "inbox"): SnapshotContext => ({
+const context = (store: MailStore): SnapshotContext => ({
   query: store.getQuery(),
-  view,
   recentlyReadIds: new Set(),
   pendingArchiveMoves: [],
 });
@@ -75,6 +74,77 @@ function makeStore(options: Partial<MailStoreOptions> = {}): MailStore {
 }
 
 describe("mail store", () => {
+  it("counts every global search hit from Unread, even after marking a hit as read", () => {
+    const store = makeStore();
+    store.setQuery({ ...inboxQuery, messageView: "unread", searchScope: "all", search: "project" });
+    const request = context(store);
+    store.adoptSnapshot({ accounts, stats, items, total: 3, nextCursor: null }, request);
+    store.applySeen([unreadMessage.id], true);
+    expect(store.getState().total).toBe(3);
+    // A read retained for the Unread view must not enter an unrelated search page.
+    store.adoptSnapshot({ accounts, stats, items: [secondInbox], total: 1, nextCursor: null },
+      { ...request, recentlyReadIds: new Set([unreadMessage.id]) });
+    expect(store.getMessages()).toEqual([secondInbox]);
+    store.setQuery({ ...request.query, search: "  " });
+    store.applySeen([secondInbox.id], true);
+    expect(store.getState().total).toBe(0);
+  });
+
+  it("keeps the starred search total in step when the user removes and restores a star", () => {
+    const store = makeStore();
+    store.setQuery({ ...inboxQuery, messageView: "starred", search: "body-only-token" });
+    store.adoptSnapshot({ accounts, stats, items: [{ ...unreadMessage, flagged: true }], total: 4, nextCursor: null }, context(store));
+    store.applyFlag([unreadMessage.id], false);
+    expect(store.getState().total).toBe(3);
+    store.applyFlag([unreadMessage.id], true);
+    expect(store.getState().total).toBe(4);
+  });
+
+  it("drops the exact stale search hit on a complete refresh and preserves a loaded tail on a partial one", () => {
+    const store = makeStore();
+    store.setQuery({ ...inboxQuery, search: "only-in-body" });
+    const snapshot = { accounts, stats, items: [unreadMessage, secondInbox], total: 2, nextCursor: null };
+    store.adoptSnapshot(snapshot, context(store));
+    store.mergeSnapshot({ ...snapshot, items: [unreadMessage], nextCursor: "page2" }, context(store));
+    expect(store.getState().serverSearchMatches?.ids).toEqual(new Set([unreadMessage.id, secondInbox.id]));
+    const firstId = store.getMessages()[0]!.id;
+    const remaining = snapshot.items.find((item) => item.id !== firstId)!;
+    store.mergeSnapshot({ ...snapshot, items: [remaining], total: 1 }, context(store));
+    expect(store.getMessages()).toEqual([remaining]);
+    expect(store.getState().serverSearchMatches?.ids).toEqual(new Set([remaining.id]));
+  });
+
+  it("derives demo inbox counts without snoozes and counts cross-folder views across the account", () => {
+    const store = makeStore({ deriveCounts: deriveDemoCounts });
+    store.applyFlag([archivedMessage.id], true);
+    store.applySnooze(unreadMessage.id, "2100-01-01T00:00:00.000Z");
+    expect(store.sidebarCounts()).toMatchObject({ inbox: 1, unread: 1, starred: 1, snoozed: 1 });
+    expect(store.getState().total).toBe(2);
+    store.applySnooze(unreadMessage.id, null);
+    expect(store.getState().total).toBe(3);
+  });
+
+  it("keeps a pending archive copy alongside every confirmed row on a complete refresh", () => {
+    const store = makeStore();
+    store.setQuery({ ...inboxQuery, messageView: "archived" });
+    const snapshot = { ...unreadMessage, mailbox: "Archive", archived: true, movePending: true };
+    const pending = { id: snapshot.id, accountId: snapshot.accountId, destination: snapshot.mailbox, snapshot };
+    store.mergeSnapshot({ accounts, stats, items: [archivedMessage], total: 1, nextCursor: null },
+      { ...context(store), pendingArchiveMoves: [pending] });
+    expect(store.getMessages().map((message) => message.id)).toEqual([archivedMessage.id, snapshot.id]);
+    expect(store.getState().total).toBe(2);
+  });
+
+  it("scopes demo badges to the selected account until a global search starts", () => {
+    const another = { ...accounts[0]!, id: "second" };
+    const otherMail = { ...secondInbox, accountId: another.id, flagged: true };
+    const counts = (search: string) => deriveDemoCounts([unreadMessage, otherMail], [...accounts, another], {
+      ...inboxQuery, accountId: unreadMessage.accountId, searchScope: "all", search,
+    }).stats;
+    expect(counts(" ")).toMatchObject({ accounts: 1, messages: 1, starred: 0 });
+    expect(counts("hello")).toMatchObject({ accounts: 2, messages: 2, starred: 1 });
+  });
+
   it("toggles a row's seen flag without touching the server's counters", () => {
     const store = makeStore();
     const before = store.getState();
@@ -120,11 +190,11 @@ describe("mail store", () => {
     const query: MessageListQuery = { ...inboxQuery, messageView: "unread", search: "body-only-token", attachmentsOnly: true };
 
     store.setQuery({ ...query, search: "previous-query" });
-    store.adoptSnapshot({ accounts, stats, items: [retained], total: 1, nextCursor: null }, context(store, "unread"));
+    store.adoptSnapshot({ accounts, stats, items: [retained], total: 1, nextCursor: null }, context(store));
 
     store.setQuery(query);
     const recentlyReadIds = new Set([retained.id]);
-    store.adoptSnapshot({ accounts, stats, items: [matching], total: 1, nextCursor: null }, { ...context(store, "unread"), recentlyReadIds });
+    store.adoptSnapshot({ accounts, stats, items: [matching], total: 1, nextCursor: null }, { ...context(store), recentlyReadIds });
 
     const { messages, serverSearchMatches } = store.getState();
     expect(messages).toContainEqual(retained);
@@ -191,7 +261,7 @@ describe("mail store", () => {
     store.setQuery({ accountId: "all", folder: "", search: "", messageView: "archived" });
     store.adoptSnapshot(
       { accounts: gmailAccounts, stats, items: [archivedPending], total: 1, nextCursor: null },
-      context(store, "archived"),
+      context(store),
     );
 
     store.applyMove([archivedPending.id], "[Gmail]/Trash", { movePending: true });

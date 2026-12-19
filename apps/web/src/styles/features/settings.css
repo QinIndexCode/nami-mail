@@ -203,14 +203,20 @@ background:color-mix(in srgb, var(--panel-muted) 32%, transparent)
 color:var(--text-faint);
 letter-spacing:.05em;
 text-transform:uppercase;
-margin:0 0 3px;
+margin:0 0 4px;
 padding:0 10px;
 font-size:10px;
 font-weight:650
 }
+.settings-nav-group
+{
+display:flex;
+flex-direction:column;
+gap:2px
+}
 .settings-nav-group + .settings-nav-group
 {
-margin-top:8px
+margin-top:14px
 }
 .settings-nav-list { min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
 .settings-nav-search { border:1px solid var(--line); background:var(--panel-solid); flex:none; min-height:32px; color:var(--text-faint); border-radius:var(--radius-sm);corner-shape:var(--corner-shape); align-items:center; gap:6px; margin:0 0 10px; padding:3px 8px; display:flex; transition:border-color .14s,box-shadow .14s }
@@ -236,8 +242,8 @@ border:0;
 border-radius:var(--radius-sm);corner-shape:var(--corner-shape);
 align-items:center; gap:8px;
 margin:0;
-padding:5px 10px;
-min-height:28px;
+padding:6px 10px;
+min-height:30px;
 font-size:12px; font-weight:500;
 transition:background .14s,color .14s;
 display:flex
@@ -865,10 +871,7 @@ margin-top:13px
 .settings-model-add-env { border:1px dashed var(--line-strong); background:0 0; color:var(--text-soft); cursor:pointer; border-radius:var(--radius-sm);corner-shape:var(--corner-shape); align-items:center; gap:5px; padding:6px 12px; font-size:11px; font-weight:500; display:inline-flex }
 .settings-model-add-env:hover:not(:disabled) { border-color:var(--text-faint); color:var(--text); background:var(--hover) }
 .settings-model-add-env:disabled { cursor:default; opacity:.5 }
-.settings-model-feedback { align-items:center; gap:6px; margin:10px 0 0; font-size:11px; line-height:1.45; display:flex }
-.settings-model-feedback>span { flex:1; min-width:0 }
-.settings-model-feedback.error { color:var(--danger) }
-.settings-model-feedback.success { color:var(--success) }
+.settings-model-feedback { margin:12px 0 0 }
 .settings-model-feedback .secondary-button { flex:none }
 .settings-model-delete-note { color:var(--warning); margin:8px 0 0; font-size:11px; line-height:1.45 }
 [data-models-card="chatgpt-plan"] .settings-section-title { align-items:center; flex-wrap:wrap }

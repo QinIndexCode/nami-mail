@@ -470,11 +470,11 @@ const commonOptionHints: readonly CliOptionHint[] = [
 ];
 
 function optionsForCommand(command: CliCommandDefinition): readonly CliOptionHint[] {
-  // Launcher commands (pair, revoke, service.*, mcp.start) accept common
-  // options but are dispatched by the desktop entry point, not the CLI client.
-  // Read-only and local commands show common options in help for discoverability.
+  // The stdio launcher reserves stdout for JSON-RPC and accepts only a profile.
+  if (command.id === "mcp.start") return commonOptionHints.filter((option) => option.name === "profile");
+  // The rest of the launcher options must mirror the desktop entry point.
   const specific = commandOptionHints[command.id] ?? [];
-  const showCommon = command.access === "read-only" || command.access === "external" || command.access === "local" || command.id === "pair" || command.id === "revoke" || command.id === "service.stop" || command.id === "service.restart" || command.id === "mcp.start";
+  const showCommon = command.access === "read-only" || command.access === "external" || command.access === "local" || command.id === "pair" || command.id === "revoke" || command.id === "service.stop" || command.id === "service.restart";
   return showCommon ? [...specific, ...commonOptionHints] : specific;
 }
 

@@ -114,6 +114,10 @@ function insertFolder(db: ReturnType<typeof openDatabase>, accountId: string, pa
     .run(accountId, path, path, specialUse);
 }
 
+// Each test rebinds the same port to a fresh app. Do not reuse a keep-alive
+// socket from the previous server while its shutdown is still reaching Windows.
+const loopback = () => ({ hostname: "127.0.0.1", port: boundPort, agent: false as const });
+
 async function postJson(
   path: string,
   payload: unknown,
@@ -121,8 +125,7 @@ async function postJson(
 ): Promise<{ statusCode?: number; body: string }> {
   return await new Promise((resolve, reject) => {
     const request = httpRequest({
-      hostname: "127.0.0.1",
-      port: boundPort,
+      ...loopback(),
       method: "POST",
       path,
       // No content-type without a body: Fastify rejects an empty JSON body.
@@ -144,8 +147,7 @@ async function postJson(
 async function get(path: string): Promise<{ statusCode?: number; body: string }> {
   return await new Promise((resolve, reject) => {
     const request = httpRequest({
-      hostname: "127.0.0.1",
-      port: boundPort,
+      ...loopback(),
       method: "GET",
       path,
       headers: { host: `127.0.0.1:${boundPort}` },

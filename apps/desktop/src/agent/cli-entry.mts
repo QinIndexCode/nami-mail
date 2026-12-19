@@ -83,6 +83,19 @@ function emitEnvelope(options: Pick<DesktopCliEntryOptions, "output" | "error">,
   return formatted.exitCode;
 }
 
+function parseFailureOutput(argv: readonly string[]): ParsedCliInvocation["output"] {
+  if (argv[0] === "mcp" && argv[1] === "start") return "table";
+  const values: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    if (token === "--") break;
+    if (token.startsWith("--output=")) values.push(token.slice("--output=".length));
+    else if (token === "--output") values.push(argv[index + 1] ?? "");
+  }
+  const value = values[0];
+  return values.length === 1 && (value === "table" || value === "json" || value === "jsonl" || value === "text") ? value : "table";
+}
+
 export async function prepareDesktopCliStartup(app: Pick<App, "getPath" | "setPath" | "whenReady"> & {
   commandLine: Pick<App["commandLine"], "appendSwitch">;
 }): Promise<void> {
@@ -99,7 +112,7 @@ export async function prepareDesktopCliStartup(app: Pick<App, "getPath" | "setPa
 
 export function emitDesktopCliStartupFailure(options: Pick<DesktopCliEntryOptions, "argv" | "version" | "output" | "error">): number {
   const parsed = parseCliArguments(options.argv);
-  const output = parsed.ok && !isMcpStdioInvocation(parsed.invocation) ? parsed.invocation.output : "table";
+  const output = parsed.ok ? (isMcpStdioInvocation(parsed.invocation) ? "table" : parsed.invocation.output) : parseFailureOutput(options.argv);
   return emitEnvelope(options, envelopeFailure(options.version, createAgentError({
     code: "HOST_UNAVAILABLE",
     message: "NamiMail CLI could not start.",
@@ -433,7 +446,7 @@ async function runMcp(options: DesktopCliEntryOptions, invocation: ParsedCliInvo
 /** Executes a packaged CLI process. It never opens Runtime, Fastify, or SQLite. */
 export async function runDesktopCli(options: DesktopCliEntryOptions): Promise<number> {
   const parsed = parseCliArguments(options.argv);
-  if (!parsed.ok) return emitEnvelope(options, envelopeFailure(options.version, parsed.error), "table");
+  if (!parsed.ok) return emitEnvelope(options, envelopeFailure(options.version, parsed.error), parseFailureOutput(options.argv));
   const invocation = parsed.invocation;
   if (isMcpStdioInvocation(invocation)) return runMcp(options, invocation);
   if (isPairInvocation(invocation) || isRevokeInvocation(invocation)) {

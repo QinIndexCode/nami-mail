@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { autoUpdate, computePosition, flip, offset, shift, size, type Placement } from "@floating-ui/dom";
+import { autoUpdate, computePosition, flip, offset, platform, shift, size, type Placement } from "@floating-ui/dom";
 import { registerDialogPortal } from "./useDialogFocus";
 
 /**
@@ -78,21 +78,41 @@ export function useFloatingPanel({
     const trigger = triggerRef.current;
     const panel = panelRef.current;
     if (!trigger || !panel) return undefined;
+    let cancelled = false;
+    let seq = 0;
     const update = () => {
+      const requestSeq = ++seq;
       void computePosition(trigger, panel, {
         strategy: "fixed",
         placement,
+        platform: {
+          ...platform,
+          async getElementRects(data) {
+            // Measure the panel's intrinsic (unclamped) size before flip/shift/size
+            // run; otherwise a previously applied --floating-panel-max-height would
+            // make flip() think a compressed panel still "fits" and trap it there.
+            const prevMaxHeight = panel.style.getPropertyValue("--floating-panel-max-height");
+            if (prevMaxHeight) panel.style.removeProperty("--floating-panel-max-height");
+            try {
+              return await platform.getElementRects(data);
+            } finally {
+              if (prevMaxHeight) panel.style.setProperty("--floating-panel-max-height", prevMaxHeight);
+            }
+          },
+        },
         middleware: [
           offset(offsetPx),
-          flip(),
-          // Cap the panel at the space the viewport actually offers: shift only
-          // moves the cross axis, so on a short window neither flip side fits
-          // and the panel would run off-viewport. size() publishes the height
-          // budget instead of writing max-height directly, so the stylesheet
-          // keeps its own cap (280px / 44dvh) as an upper bound.
+          flip({ fallbackStrategy: "bestFit" }),
+          // Allow vertical cross-axis shift when neither top nor bottom alone fits
+          // the panel's full height, so it uses the full viewport before shrinking.
+          shift({ padding: 8, crossAxis: true }),
+          // Cap the panel at the viewport space remaining after flip/shift. size()
+          // publishes the height budget rather than writing max-height directly, so
+          // stylesheets keep their own design cap (e.g. 280px / 44dvh) as a ceiling.
           size({
             padding: 8,
             apply({ availableHeight, availableWidth, elements, rects }) {
+              if (cancelled || requestSeq !== seq) return;
               elements.floating.style.setProperty(
                 "--floating-panel-max-height",
                 `${Math.max(0, availableHeight)}px`,
@@ -105,14 +125,18 @@ export function useFloatingPanel({
               elements.floating.style.maxWidth = `${Math.max(availableWidth, rects.reference.width)}px`;
             },
           }),
-          shift({ padding: 8 }),
         ],
       }).then(({ x, y }) => {
+        if (cancelled || requestSeq !== seq) return;
         panel.style.left = `${x}px`;
         panel.style.top = `${y}px`;
       });
     };
     update();
-    return autoUpdate(trigger, panel, update);
+    const stopAutoUpdate = autoUpdate(trigger, panel, update);
+    return () => {
+      cancelled = true;
+      stopAutoUpdate();
+    };
   }, [open, placement, offsetPx, matchTriggerWidth, triggerRef, panelRef]);
 }

@@ -186,21 +186,28 @@ export const agentProviderKindRoles: Record<AgentProviderKind, readonly AgentPro
 /**
  * Question vocabulary for decision models. Unlike chat prompts these return
  * labels or calibrated probabilities instead of prose:
- * - `noul` — a boolean judgement ("null-or-not" style: is X the case?),
- *   answered with a calibrated probability of "yes";
- * - `choice` — pick one label from `criteria` (comma-separated options);
- * - `score` — a 0–1 utility score.
+ * - `noul` — the probability that a statement is true;
+ * - `choice` — pick one of the named options;
+ * - `score` — a position on an ordered scale starting at zero.
  */
 export const providerDecisionQuestionTypes = ["noul", "choice", "score"] as const;
 export const providerDecisionQuestionTypeSchema = z.enum(providerDecisionQuestionTypes);
 export type ProviderDecisionQuestionType = z.infer<typeof providerDecisionQuestionTypeSchema>;
 
-export const providerDecisionQuestionSchema = z.object({
-  type: providerDecisionQuestionTypeSchema,
-  instructions: z.string().trim().min(1).max(2_000),
-  /** For `choice`: the allowed labels. For others: extra grading guidance. */
-  criteria: z.string().trim().max(2_000).optional(),
-}).strict();
+const decisionText = z.string().trim().min(1).max(2_000);
+export const providerDecisionQuestionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("noul"), instructions: decisionText,
+    criteria: z.object({ true: decisionText.optional(), false: decisionText.optional() }).strict().optional(),
+  }).strict(),
+  z.object({
+    type: z.literal("choice"), instructions: decisionText,
+    criteria: z.record(z.string().min(1).max(128), decisionText.nullable()),
+  }).strict(),
+  z.object({
+    type: z.literal("score"), instructions: decisionText, criteria: z.array(decisionText).min(1).max(10),
+  }).strict(),
+]);
 
 export const providerDecisionRequestSchema = z.object({
   requestId: requestIdSchema,
@@ -214,12 +221,13 @@ export const providerDecisionRequestSchema = z.object({
 
 export const providerDecisionAnswerSchema = z.object({
   type: providerDecisionQuestionTypeSchema,
-  /** `noul` answer; `probabilities` carries the calibrated side. */
-  noul: z.boolean().optional(),
+  /** TypeSafe returns a probability. Older gateways send a boolean plus labels. */
+  noul: z.union([z.number().min(0).max(1), z.boolean()]).optional(),
   /** `choice` answer: one of the labels offered in `criteria`. */
   choice: z.string().trim().max(128).optional(),
-  /** `score` answer, normalized to 0–1. */
-  score: z.number().min(0).max(1).optional(),
+  /** A score can fall between the indices of two adjacent levels. */
+  score: z.number().min(0).max(9).optional(),
+  legend: z.record(z.string(), decisionText).optional(),
   /** Label → calibrated probability (for `noul`/`choice`). */
   probabilities: z.record(z.string().min(1).max(128), z.number().min(0).max(1)).optional(),
   confidence: z.number().min(0).max(1).optional(),

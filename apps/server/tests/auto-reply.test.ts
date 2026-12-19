@@ -336,10 +336,37 @@ describe("Agent auto-reply engine", () => {
     expect(mail.prepareSubmission).toHaveBeenCalledTimes(1);
   });
 
-  it("surfaces sensitive evaluations through a higher-priority confirmation preview", async () => {
-    const evaluate = vi.fn(async (): Promise<AutoReplyEvaluationResult> => ({
+  it("aborts an in-flight evaluation on close and leaves its queue row for recovery", async () => {
+    let finishEvaluation: ((value: AutoReplyEvaluationResult) => void) | undefined;
+    let evaluationSignal: AbortSignal | undefined;
+    const evaluate = vi.fn((input: AutoReplyEvaluationInput) => {
+      evaluationSignal = input.signal;
+      return new Promise<AutoReplyEvaluationResult>((resolve) => { finishEvaluation = resolve; });
+    });
+    const { engine, mail, db: handle } = makeEngine(30, evaluate);
+    insertMessage(handle, masterKey!, { id: "message-1" });
+
+    const processing = engine.notifyInboxMessages("account-1", ["message-1"]);
+    const deadline = Date.now() + 2_000;
+    while (!finishEvaluation && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(finishEvaluation).toBeDefined();
+    expect(evaluationSignal).toBeDefined();
+
+    engine.close();
+    expect(evaluationSignal?.aborted).toBe(true);
+    finishEvaluation!({ replyValue: "high", sensitive: false, replyText: "收到，谢谢！" });
+    await processing;
+
+    expect(ledgerDecision(handle, "message-1")).toBeUndefined();
+    expect(handle.prepare("SELECT 1 FROM auto_reply_queue WHERE message_id = ?").get("message-1")).toBeTruthy();
+    expect(mail.prepareSubmission).not.toHaveBeenCalled();
+    expect(engine.listPending()).toHaveLength(0);
+  });
+
+  it("does not let a negative model evaluation override a local sensitive keyword hit", async () => {
+    const evaluate = vi.fn(async (_input: AutoReplyEvaluationInput): Promise<AutoReplyEvaluationResult> => ({
       replyValue: "high" as const,
-      sensitive: true,
+      sensitive: false,
       replyText: "已处理，请勿在邮件中发送验证码。",
     }));
     const { engine, db: handle } = makeEngine(30, evaluate);
@@ -347,6 +374,7 @@ describe("Agent auto-reply engine", () => {
 
     const notify = engine.notifyInboxMessages("account-1", ["message-1"]);
     const [pending] = await waitForPending(engine, 1);
+    expect(evaluate.mock.calls[0]?.[0].sensitiveKeywords).toContain("验证码");
     expect(pending!.sensitive).toBe(true);
     expect(pending!.preview.title).toBe("自动回复确认（敏感）");
     expect(engine.resolveConfirmation(pending!.confirmationId, "approve")).toEqual({ ok: true });

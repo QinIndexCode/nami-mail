@@ -410,6 +410,57 @@ describe("AgentWorkspace conversation switching", () => {
     expect(aRow?.className).not.toContain("active");
   });
 
+  it("guides subscription-only users to Chat and requires an explicit model choice", async () => {
+    const planProvider: AgentProviderSummary = {
+      ...h.provider,
+      id: "provider-plan",
+      label: "ChatGPT subscription",
+      kind: "chatgpt-plan",
+      roles: ["interactive-chat"],
+      credentialId: "credential-plan",
+      endpoint: "https://api.openai.com/v1",
+      model: "gpt-subscription",
+    };
+    const bootstrap: AgentBootstrap = {
+      ...h.bootstrap,
+      providers: [planProvider],
+      defaultProviderId: null,
+      conversations: [],
+    };
+    await renderWorkspace(bootstrap);
+
+    expect(container.textContent).toContain("订阅模型仅支持普通对话");
+    expect(container.querySelector(".agent-composer-model")).toBeNull();
+
+    const chatMode = container.querySelector<HTMLButtonElement>(".agent-empty-state button");
+    if (!chatMode) throw new Error("Chat mode button not found");
+    expect(chatMode.textContent).toContain("切换到普通对话");
+    act(() => { chatMode.click(); });
+
+    expect(container.textContent).toContain("在下方选择订阅模型");
+    expect(container.querySelector("#agent-composer")?.getAttribute("placeholder")).toBe("输入消息…");
+    expect(container.querySelector(".agent-configure-provider-action")).toBeNull();
+    const modelPicker = container.querySelector<HTMLButtonElement>(".agent-composer-model");
+    if (!modelPicker) throw new Error("manual chat model picker not found");
+    act(() => { modelPicker.click(); });
+    const planOption = Array.from(container.querySelectorAll<HTMLButtonElement>(".agent-model-option"))
+      .find((button) => button.textContent?.includes("ChatGPT subscription"));
+    if (!planOption) throw new Error("subscription model option not found");
+    act(() => { planOption.click(); });
+    expect(container.querySelector(".agent-suggestion-card")).toBeNull();
+
+    setComposer("hello");
+    clickSend();
+    await flush();
+    expect(api.createAgentConversation).toHaveBeenCalledWith(expect.objectContaining({ providerId: "provider-plan" }));
+    expect(api.streamAgentMessage).toHaveBeenCalledWith(
+      "conv-b",
+      expect.objectContaining({ mode: "chat", providerId: "provider-plan" }),
+      expect.any(Function),
+      expect.anything(),
+    );
+  });
+
   it("closing the panel never cancels the server-side run (leave, not cancel)", async () => {
     await renderWorkspace();
     expect(headingFor()).toContain("Conversation A");
@@ -473,14 +524,14 @@ describe("AgentWorkspace conversation switching", () => {
     expect(modelButton).not.toBeNull();
     const name = modelButton?.querySelector("span");
     expect(name?.textContent).toBe("Local");
-    expect(name?.getAttribute("title")).toBe("m");
+    expect(name?.getAttribute("data-tooltip")).toBe("m");
 
     act(() => {
       modelButton!.click();
     });
     const options = Array.from(container.querySelectorAll<HTMLElement>(".agent-model-option-name"));
     expect(options.map((option) => option.textContent)).toContain("Local");
-    expect(options.every((option) => option.getAttribute("title") === "m")).toBe(true);
+    expect(options.every((option) => option.getAttribute("data-tooltip") === "m")).toBe(true);
   });
 
   it("types /@ to reveal the mention menu and introduces a mail as a reference chip", async () => {

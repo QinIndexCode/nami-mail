@@ -48,7 +48,11 @@ export class AgentMcpServerManager {
   private readonly mcpServerToolNames = new Map<string, string[]>();
   private readonly registrationReports = new Map<string, McpToolAdapterReport>();
   private readonly mcpFingerprints = new Map<string, string>();
+  // A pass reads one snapshot. Changes while it awaits another server must
+  // also prevent the superseded command from being spawned later in that pass.
+  private readonly invalidatedDuringSync = new Set<string>();
   private mcpSyncPromise: Promise<AgentMcpSyncReport> | null = null;
+  private disposed = false;
 
   constructor(
     db: DatabaseHandle,
@@ -75,6 +79,7 @@ export class AgentMcpServerManager {
       if (!this.servers.get(id)) throw new AgentMcpServerStoreError("NOT_FOUND", "MCP 服务器配置不存在。", 404);
       const updated = this.servers.save(input, id);
       // The configuration changed; drop any live process so the next run reconnects.
+      if (this.mcpSyncPromise) this.invalidatedDuringSync.add(id);
       this.disconnect(id);
       return updated;
     } catch (error) {
@@ -124,6 +129,7 @@ export class AgentMcpServerManager {
     } catch (error) {
       throw this.mapStoreError(error);
     }
+    if (this.mcpSyncPromise) this.invalidatedDuringSync.add(id);
     this.disconnect(id);
   }
 
@@ -133,16 +139,32 @@ export class AgentMcpServerManager {
    * Agent turns share one synchronization pass.
    */
   async sync(signal?: AbortSignal): Promise<AgentMcpSyncReport> {
-    if (this.mcpSyncPromise) return this.mcpSyncPromise;
-    this.mcpSyncPromise = this.performSync(signal);
-    try {
-      return await this.mcpSyncPromise;
-    } finally {
-      this.mcpSyncPromise = null;
+    if (!this.mcpSyncPromise) {
+      this.mcpSyncPromise = this.performSync().finally(() => {
+        this.mcpSyncPromise = null;
+        this.invalidatedDuringSync.clear();
+      });
     }
+    if (!signal) return this.mcpSyncPromise;
+    if (signal.aborted) return { connected: [], failed: [], registration: [] };
+    return new Promise<AgentMcpSyncReport>((resolve, reject) => {
+      const onAbort = () => resolve({ connected: [], failed: [], registration: [] });
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.mcpSyncPromise!.then(
+        (report) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(report);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
-  private async performSync(signal?: AbortSignal): Promise<AgentMcpSyncReport> {
+  private async performSync(): Promise<AgentMcpSyncReport> {
+    if (this.disposed) return { connected: [], failed: [], registration: [] };
     const configured = this.servers.listAll();
     const enabledIds = new Set(configured.filter((entry) => entry.enabled).map((entry) => entry.id));
     for (const id of [...this.mcpClients.keys()]) {
@@ -152,25 +174,32 @@ export class AgentMcpServerManager {
     const failed: AgentMcpSyncReport["failed"] = [];
     const registration: AgentMcpSyncReport["registration"] = [];
     for (const configuration of configured) {
-      if (!configuration.enabled) continue;
-      if (signal?.aborted) break;
+      if (this.disposed) break;
+      if (!configuration.enabled || this.invalidatedDuringSync.has(configuration.id)) continue;
       try {
-        await this.connect(configuration, signal);
+        await this.connect(configuration);
+        if (this.disposed || this.invalidatedDuringSync.has(configuration.id)) continue;
         connected.push(configuration.id);
         const report = this.registrationReports.get(configuration.id);
         if (report) registration.push({ id: configuration.id, label: configuration.label, ...report });
       } catch (error) {
+        if (this.disposed || this.invalidatedDuringSync.has(configuration.id)) continue;
         const message = error instanceof Error ? error.message : "MCP 服务器连接失败。";
         failed.push({ id: configuration.id, label: configuration.label, error: message });
       }
     }
-    return { connected, failed, registration };
+    const current = (id: string) => !this.disposed && !this.invalidatedDuringSync.has(id);
+    return {
+      connected: connected.filter(current),
+      failed: failed.filter(({ id }) => current(id)),
+      registration: registration.filter(({ id }) => current(id)),
+    };
   }
 
   private async connect(configuration: AgentMcpServerConfiguration, signal?: AbortSignal): Promise<void> {
     const fingerprint = configurationFingerprint(configuration);
     const existing = this.mcpClients.get(configuration.id);
-    if (existing && existing.isConnected && this.mcpFingerprints.get(configuration.id) === fingerprint) return;
+    if (existing?.isConnected && this.mcpFingerprints.get(configuration.id) === fingerprint) return;
     if (existing) this.disconnect(configuration.id);
     const client = new McpStdioClient({
       command: configuration.command,
@@ -180,16 +209,18 @@ export class AgentMcpServerManager {
       connectTimeoutMs: Math.min(configuration.timeoutMs, 15_000),
       requestTimeoutMs: configuration.timeoutMs,
     });
-    let capabilities: McpServerCapabilities;
+    // Own the child from the start, so disconnect() can stop even a stalled
+    // handshake. Only the current client may publish its discovered tools.
+    this.mcpClients.set(configuration.id, client);
     try {
-      capabilities = await client.connect({ signal });
+      const capabilities = await client.connect({ signal });
+      if (this.mcpClients.get(configuration.id) !== client) return;
+      this.mcpFingerprints.set(configuration.id, fingerprint);
+      this.registerTools(configuration.id, configuration.label, capabilities.tools);
     } catch (error) {
-      client.close();
+      if (this.mcpClients.get(configuration.id) === client) this.disconnect(configuration.id);
       throw error;
     }
-    this.mcpClients.set(configuration.id, client);
-    this.mcpFingerprints.set(configuration.id, fingerprint);
-    this.registerTools(configuration.id, configuration.label, capabilities.tools);
   }
 
   private registerTools(serverId: string, serverLabel: string, tools: McpServerCapabilities["tools"]): void {
@@ -257,10 +288,7 @@ export class AgentMcpServerManager {
 
   /** Closes every live MCP process; called from AgentService.close(). */
   dispose(): void {
-    for (const client of this.mcpClients.values()) client.close();
-    this.mcpClients.clear();
-    this.mcpServerToolNames.clear();
-    this.mcpFingerprints.clear();
-    this.registrationReports.clear();
+    this.disposed = true;
+    for (const id of this.mcpClients.keys()) this.disconnect(id);
   }
 }

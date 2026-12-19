@@ -26,7 +26,8 @@ Mail outside the scope is never retrieved or sent; content sent to cloud models 
 
 - Type a question and send; click **Stop** while generating.
 - You can **attach files** as conversation context: when selecting a multimodal-enabled model, the file picker adaptively supports images (PNG/JPEG/GIF/WEBP) and PDF documents, displaying dedicated file type badges inside the composer; removing an attachment takes it out of the context.
-- Local models never send mail content to the cloud; before cloud consent, a cloud model only receives text you actively type, and after consent it still only receives content within the selected scope.
+- **Local endpoint** means Nami Mail connects to a service on this device. Check its forwarding settings before using real mail. A local proxy may send requests to the cloud.
+- For direct cloud connections, the model receives only text you type until you grant access to mail. After consent, mail content stays within the selected scope.
 - Sending mail and high-risk operations always require your confirmation.
 
 ## Source Citations
