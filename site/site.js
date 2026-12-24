@@ -48,7 +48,6 @@
       var isZh = root.dataset.lang !== "en";
       var label = theme === "dark" ? (isZh ? "切换为浅色主题" : "Switch to light theme") : (isZh ? "切换为深色主题" : "Switch to dark theme");
       button.setAttribute("aria-label", label);
-      button.title = label;
     }
     syncDemos();
   }
@@ -86,11 +85,14 @@
     var mobileNavigationLabel = document.querySelector(".mobile-navigation nav");
     if (mainNavigation) mainNavigation.setAttribute("aria-label", lang === "zh" ? "主导航" : "Main");
     if (mobileNavigationLabel) mobileNavigationLabel.setAttribute("aria-label", lang === "zh" ? "移动导航" : "Mobile");
+    var scrollCue = document.querySelector(".hero-scroll-cue");
+    if (scrollCue) scrollCue.setAttribute("aria-label", lang === "zh" ? "向下滚动至演示" : "Scroll down to demo");
+    var footerNav = document.querySelector(".footer-nav");
+    if (footerNav) footerNav.setAttribute("aria-label", lang === "zh" ? "页脚" : "Footer");
     var themeButton = document.getElementById("theme-toggle");
     if (themeButton) {
       var themeLabel = root.dataset.theme === "dark" ? (lang === "zh" ? "切换为浅色主题" : "Switch to light theme") : (lang === "zh" ? "切换为深色主题" : "Switch to dark theme");
       themeButton.setAttribute("aria-label", themeLabel);
-      themeButton.title = themeLabel;
     }
     syncDemos();
     var labels = COPY_LABEL[lang] || COPY_LABEL.en;
@@ -366,10 +368,8 @@
    * free from the build.
    */
   var COPY_ICON =
-    '<svg class="copy-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">' +
-    '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 4H6a2 2 0 0 0-2 2v9" stroke-linecap="round"/></svg>' +
-    '<svg class="copy-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">' +
-    '<path d="m5 12.5 4.5 4.5L19 7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    '<svg class="nami-icon copy-icon" data-icon-slot="copy" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="icon-accent" d="M4.2 6.2L6.4 4.0H15.2V8.2H8.6V15.0H4.2V6.2Z" fill="currentColor" fill-opacity="0.2" /><path d="M8.6 15.0H4.2V6.2L6.4 4.0H15.2V8.2" stroke="currentColor" stroke-width="1.7" stroke-opacity="0.72" stroke-linejoin="miter" /><path d="M8.6 8.2H19.8V17.6L17.4 20.0H8.6V8.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="miter" /><rect class="icon-shift" x="11.4" y="11.6" width="5.8" height="1.6" fill="currentColor" fill-opacity="0.35" /><rect class="icon-shift" x="11.4" y="15.0" width="3.6" height="1.6" fill="currentColor" fill-opacity="0.35" /></svg>' +
+    '<svg class="nami-icon copy-check" data-icon-slot="check" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="icon-accent" d="M3.5 8.8L5.9 6.4H17.3V17.8L14.9 20.2H3.5V8.8Z" fill="currentColor" fill-opacity="0.16" /><path class="icon-accent" d="M11.9 6.4H5.9L3.5 8.8V20.2H14.9L17.3 17.8V14.0" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.45" stroke-linejoin="miter" /><path class="icon-shift" d="M5.9 11.6L7.7 9.8L10.1 12.2L18.7 3.6L20.5 5.4L10.1 15.8L5.9 11.6Z" fill="currentColor" /></svg>';
 
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);

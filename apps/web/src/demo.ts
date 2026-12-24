@@ -130,12 +130,12 @@ export const demoMessages: Message[] = [
     mailbox: "INBOX",
     uid: 101,
     subject: "周末，在安静的地方见",
-    from: { name: "林澈", address: "lin@example.com" },
+    from: { name: "周明", address: "zhou@example.com" },
     to: [{ name: "You", address: "hello@icloud.com" }],
     cc: [],
     sentAt: new Date(now - 12 * 60_000).toISOString(),
     snippet: "找到一家很安静的新店。窗边的位置下午有很好的光，我们周六四点见？",
-    textBody: "找到一家很安静的新店。\n\n窗边的位置下午有很好的光，我们周六四点见？\n\n林澈",
+    textBody: "找到一家很安静的新店。\n\n窗边的位置下午有很好的光，我们周六四点见？\n\n周明",
     htmlBody: "",
     flags: [],
     seen: false,
@@ -420,8 +420,8 @@ export const demoMessages: Message[] = [
 const demoTranslatedBodies: Record<string, { detectedLanguage: string; zh: string; en: string }> = {
   m1: {
     detectedLanguage: "zh",
-    zh: "找到一家很安静的新店。\n\n窗边的位置下午有很好的光，我们周六四点见？\n\n林澈",
-    en: "I found a lovely new quiet place.\n\nThe window seats have beautiful light in the afternoon. Shall we meet at four on Saturday?\n\nLin Che",
+    zh: "找到一家很安静的新店。\n\n窗边的位置下午有很好的光，我们周六四点见？\n\n周明",
+    en: "I found a lovely new quiet place.\n\nThe window seats have beautiful light in the afternoon. Shall we meet at four on Saturday?\n\nZhou Ming",
   },
   m2: {
     detectedLanguage: "en",

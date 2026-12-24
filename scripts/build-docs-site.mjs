@@ -565,8 +565,8 @@ function themeToggle(lang) {
   return `<button class="icon-button" type="button" id="theme-toggle" aria-label="${
     lang === "zh" ? "切换主题" : "Switch theme"
   }">
-            <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-            <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <svg class="nami-icon theme-icon-sun" data-icon-slot="theme-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="icon-accent" cx="12" cy="12" r="5.15" fill="currentColor" fill-opacity="0.16" /><circle cx="12" cy="12" r="5.15" stroke="currentColor" stroke-width="1.7" /><circle class="icon-accent" cx="12" cy="12" r="2.1" fill="currentColor" /><path class="icon-shift" d="M12 2V4.2M12 19.8V22M2 12H4.2M19.8 12H22" stroke="currentColor" stroke-width="2" /><path d="M17.6 6.4L18.7 5.3M17.6 17.6L18.7 18.7M6.4 17.6L5.3 18.7M6.4 6.4L5.3 5.3" stroke="currentColor" stroke-width="1.6" stroke-opacity="0.55" /></svg>
+            <svg class="nami-icon theme-icon-moon" data-icon-slot="theme-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M10.63 4.49A7.8 7.8 0 1 0 19.51 13.37A6.4 6.4 0 1 1 10.63 4.49Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" /><path class="icon-accent" d="M17.6 4.0L18.35 5.65L20.0 6.4L18.35 7.15L17.6 8.8L16.85 7.15L15.2 6.4L16.85 5.65Z" fill="currentColor" /></svg>
           </button>`;
 }
 
@@ -615,10 +615,15 @@ ${localeTags}    <meta property="og:title" content="${escapeHtml(title)}" />
 /** Open Graph locales for a page that carries exactly one language. */
 const OG_LOCALE = { zh: "zh_CN", en: "en_US" };
 
+/** Inline bilingual markup toggled by `[data-lang]` CSS rules. */
+function bilingualText(zh, en) {
+  return `<span data-lang="zh">${zh}</span><span data-lang="en">${en}</span>`;
+}
+
 function siteHeader({ prefix, lang, languageControl, current }) {
-  const bilingual = (zh, en) => `<span data-lang="zh">${zh}</span><span data-lang="en">${en}</span>`;
-  const extIcon = `<svg class="site-icon site-icon-sm" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`;
-  const dlIcon = `<svg class="site-icon site-icon-sm" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`;
+  const bilingual = bilingualText;
+  const extIcon = `<svg class="nami-icon site-icon site-icon-sm" data-icon-slot="ext-link" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="icon-accent" d="M4.5 9.2L7.2 6.5H10.5V13.5H17.5V16.8L14.8 19.5H4.5V9.2Z" fill="currentColor" fill-opacity="0.16" /><path d="M11 6.5H7.2L4.5 9.2V19.5H14.8L17.5 16.8V13" stroke="currentColor" stroke-width="1.9" stroke-linejoin="miter" /><path class="icon-shift" d="M9.4 14.6L16.5 7.5" stroke="currentColor" stroke-width="2" /><polygon class="icon-shift" points="12.5,4.5 19.5,4.5 19.5,11.5" fill="currentColor" /></svg>`;
+  const dlIcon = `<svg class="nami-icon site-icon site-icon-sm" data-icon-slot="download" width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="icon-accent" d="M4.9 15.8H19.1V16.7L17.1 18.6H6.9L4.9 16.7V15.8Z" fill="currentColor" fill-opacity="0.18" /><path d="M4 13.5V17L6.5 19.5H17.5L20 17V13.5" stroke="currentColor" stroke-width="1.9" stroke-linejoin="miter" /><rect class="icon-accent" x="10.6" y="3.5" width="2.8" height="1.9" fill="currentColor" fill-opacity="0.48" /><path class="icon-shift" d="M10.6 7H13.4V9.8H17.4L12 15.2L6.6 9.8H10.6V7Z" fill="currentColor" /></svg>`;
   const links = [
     ["home", prefix, "首页", "Home"],
     ["features", `${prefix}#features`, "功能", "Features"],
@@ -652,7 +657,16 @@ function siteHeader({ prefix, lang, languageControl, current }) {
     </header>`;
 }
 
-function siteFooter({ prefix, lang, editHref }) {
+function siteFooter({ prefix, lang, editHref, isBilingual = false }) {
+  const label = (zh, en) => (isBilingual ? bilingualText(zh, en) : lang === "zh" ? zh : en);
+  const legal = isBilingual
+    ? bilingualText(
+        "本页由仓库 <code>docs/</code> 在构建时生成，与应用共用同一套设计规范；不使用 Cookie 或分析脚本。",
+        "Built at deploy time from the repository <code>docs/</code> directory and using the same design system as the app. No cookies, no analytics.",
+      )
+    : lang === "zh"
+      ? "本页由仓库 <code>docs/</code> 在构建时生成，与应用共用同一套设计规范；不使用 Cookie 或分析脚本。"
+      : "Built at deploy time from the repository <code>docs/</code> directory and using the same design system as the app. No cookies, no analytics.";
   return `    <footer class="site-footer">
       <div class="wrap">
         <div class="footer-grid">
@@ -662,20 +676,16 @@ function siteFooter({ prefix, lang, editHref }) {
             <span>Nami Mail</span>
           </div>
           <nav class="footer-nav" aria-label="${lang === "zh" ? "页脚" : "Footer"}">
-            <a href="${prefix}docs/">${lang === "zh" ? "文档总览" : "Docs overview"}</a>
-            <a href="${editHref}" rel="noopener">${lang === "zh" ? "在 GitHub 上查看原文" : "View source on GitHub"}</a>
-            <a href="${prefix}#download">${lang === "zh" ? "下载" : "Download"}</a>
+            <a href="${prefix}docs/">${label("文档总览", "Docs overview")}</a>
+            <a href="${editHref}" rel="noopener">${label("在 GitHub 上查看原文", "View source on GitHub")}</a>
+            <a href="${prefix}#download">${label("下载", "Download")}</a>
             <a href="https://github.com/QinIndexCode/nami-mail/wiki" rel="noopener">Wiki</a>
-            <a href="${REPO_URL}/issues" rel="noopener">${lang === "zh" ? "反馈" : "Issues"}</a>
+            <a href="${REPO_URL}/issues" rel="noopener">${label("反馈", "Issues")}</a>
           </nav>
         </div>
         <div class="footer-legal">
           <span>© <span id="year">2026</span> Nami Mail</span>
-          <span>${
-            lang === "zh"
-              ? "本页由仓库 <code>docs/</code> 在构建时生成，与应用共用同一套设计规范；不使用 Cookie 或分析脚本。"
-              : "Built at deploy time from the repository <code>docs/</code> directory and using the same design system as the app. No cookies, no analytics."
-          }</span>
+          <span>${legal}</span>
         </div>
       </div>
     </footer>`;
@@ -837,7 +847,7 @@ function renderQuickLinks(topics, lang) {
               <span class="quick-link-title">${escapeHtml(entry.label[lang])}</span>
               <span class="quick-link-blurb">${escapeHtml(entry.blurb[lang])}</span>
             </span>
-            <span class="quick-link-arrow" aria-hidden="true"><svg class="site-icon site-icon-sm" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+            <span class="quick-link-arrow" aria-hidden="true"><svg class="nami-icon site-icon site-icon-sm" data-icon-slot="arrow-right" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="icon-accent" cx="4.2" cy="12" r="1.5" fill="currentColor" fill-opacity="0.55" /><path d="M7.8 12H15.8" stroke="currentColor" stroke-width="2" /><polygon class="icon-shift" points="12.8,6.2 20.2,12 12.8,17.8 15.2,12" fill="currentColor" /></svg></span>
           </a>`;
   })
     .filter(Boolean)
@@ -901,7 +911,7 @@ ${renderQuickLinks(topics, "en")}
 ${columns}
       </div>
     </main>
-${siteFooter({ prefix: "../", lang: "zh", editHref: `${REPO_URL}/tree/main/docs` })}
+${siteFooter({ prefix: "../", lang: "zh", editHref: `${REPO_URL}/tree/main/docs`, isBilingual: true })}
     <script src="../site.js" defer></script>
   </body>
 </html>
