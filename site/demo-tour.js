@@ -3,6 +3,10 @@
  * entry point fixes demo=1&preview=site and forbids API connections by CSP. */
 const HOLD_MS = 2600;
 const INTRO_MS = 1100;
+const LOOP_PAUSE_MS = 1800;
+const RESUME_AFTER_LEAVE_MS = 2000;
+const RESUME_AFTER_IDLE_MS = 6000;
+const RESUME_DEFER_MS = 2000;
 const VISIBLE_FRACTION = 0.5;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const STEPS = {
@@ -95,29 +99,48 @@ class DemoTour {
     this.index = 0;
     this.run = 0;
     this.visible = false;
+    this.pointerInside = false;
     this.target = null;
     this.cursorTarget = null;
+    this.resumeTimer = null;
     this.removeInputListeners = () => {};
-    this.toggle.addEventListener("click", () => {
-      if (this.playing || (!this.userStopped && !this.finished && (!this.motion.matches || this.userRequested))) {
-        this.pause("button");
-      } else {
-        this.userStopped = false;
-        this.finished = false;
-        this.userRequested = true;
-        this.index = 0;
-        this.target = this.cursorTarget = null;
-        delete this.stage.dataset.tourStep;
-        delete this.stage.dataset.tourError;
-        this.resetCamera();
-        this.play();
+    this.stage.addEventListener("pointerenter", () => {
+      this.pointerInside = true;
+      if (this.userStopped && this.stage.dataset.tourPause === "interaction") {
+        this.scheduleResume(RESUME_AFTER_IDLE_MS);
       }
     });
-    this.closeup.addEventListener("click", () => {
-      this.closeupEnabled = !this.closeupEnabled;
-      this.updateCamera();
-      this.render();
+    this.stage.addEventListener("pointerleave", () => {
+      this.pointerInside = false;
+      if (this.userStopped && this.stage.dataset.tourPause === "interaction") {
+        this.scheduleResume(RESUME_AFTER_LEAVE_MS);
+      }
     });
+    if (this.toggle) {
+      this.toggle.addEventListener("click", () => {
+        if (this.playing || (!this.userStopped && !this.finished && (!this.motion.matches || this.userRequested))) {
+          this.pause("button");
+        } else {
+          this.clearResumeTimer();
+          this.userStopped = false;
+          this.finished = false;
+          this.userRequested = true;
+          this.index = 0;
+          this.target = this.cursorTarget = null;
+          delete this.stage.dataset.tourStep;
+          delete this.stage.dataset.tourError;
+          this.resetCamera();
+          this.play();
+        }
+      });
+    }
+    if (this.closeup) {
+      this.closeup.addEventListener("click", () => {
+        this.closeupEnabled = !this.closeupEnabled;
+        this.updateCamera();
+        this.render();
+      });
+    }
     this.motion.addEventListener("change", () => {
       if (this.motion.matches) this.pause("motion");
       this.updateCamera();
@@ -141,20 +164,32 @@ class DemoTour {
       this.cursor.style.setProperty("--demo-cursor-y", `${this.stage.clientHeight * 0.7}px`);
       const doc = this.frame.contentDocument;
       const pauseInput = (event) => {
-        if (!event.isTrusted || (!this.playing && (this.userStopped || this.finished))) return;
-        // Do not move a clicked target before its click/drag finishes. The
-        // timer stops on pointerdown; the camera returns after pointerup.
-        this.pause("interaction", event.type === "pointerdown");
+        if (!event.isTrusted) return;
+        // Re-arm the idle auto-resume timer even if already paused by interaction.
+        if (this.playing || (!this.userStopped && !this.finished)) {
+          // Do not move a clicked target before its click/drag finishes. The
+          // timer stops on pointerdown; the camera returns after pointerup.
+          this.pause("interaction", event.type === "pointerdown");
+        }
+        if (this.userStopped && this.stage.dataset.tourPause === "interaction") {
+          this.scheduleResume(this.pointerInside ? RESUME_AFTER_IDLE_MS : RESUME_AFTER_LEAVE_MS);
+        }
+      };
+      const bumpIdle = (event) => {
+        if (!event.isTrusted || !this.userStopped || this.stage.dataset.tourPause !== "interaction") return;
+        this.scheduleResume(this.pointerInside ? RESUME_AFTER_IDLE_MS : RESUME_AFTER_LEAVE_MS);
       };
       const releaseCamera = () => window.requestAnimationFrame(() => this.resetCamera());
       // Scrolling the page or the demo no longer counts as taking over: only a
       // deliberate click, key press, or text entry stops the tour.
       const events = ["pointerdown", "keydown", "input"];
       events.forEach((name) => doc.addEventListener(name, pauseInput, { capture: true }));
+      doc.addEventListener("pointermove", bumpIdle, { capture: true, passive: true });
       doc.addEventListener("pointerup", releaseCamera, true);
       doc.addEventListener("pointercancel", releaseCamera, true);
       this.removeInputListeners = () => {
         events.forEach((name) => doc.removeEventListener(name, pauseInput, true));
+        doc.removeEventListener("pointermove", bumpIdle, true);
         doc.removeEventListener("pointerup", releaseCamera, true);
         doc.removeEventListener("pointercancel", releaseCamera, true);
       };
@@ -181,11 +216,52 @@ class DemoTour {
     }
   }
 
+  clearResumeTimer() {
+    window.clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
+  }
+
+  scheduleResume(delayMs) {
+    this.clearResumeTimer();
+    if (this.motion.matches) return;
+    this.resumeTimer = window.setTimeout(() => this.tryAutoResume(), delayMs);
+  }
+
+  tryAutoResume() {
+    this.resumeTimer = null;
+    if (!this.ready || !this.userStopped || this.stage.dataset.tourPause !== "interaction" || this.motion.matches) return;
+    if (!this.visible) {
+      this.userStopped = false;
+      this.index = 0;
+      this.stage.dataset.tourState = "waiting";
+      delete this.stage.dataset.tourPause;
+      return;
+    }
+    const doc = this.frame.contentDocument;
+    if (doc) {
+      // Never yank control away while a visitor has a dialog/source open or is actively typing.
+      const active = doc.activeElement;
+      const isEditing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
+      const hasDialog = Boolean(doc.querySelector('[role="dialog"]:not(.agent-workspace), [role="alertdialog"]'));
+      if (isEditing || hasDialog) {
+        this.scheduleResume(RESUME_DEFER_MS);
+        return;
+      }
+    }
+    this.userStopped = false;
+    this.finished = false;
+    this.index = 0;
+    this.target = this.cursorTarget = null;
+    delete this.stage.dataset.tourPause;
+    this.play(200);
+  }
+
   stop() {
     window.clearTimeout(this.timer);
     window.clearTimeout(this.cameraTimer);
     window.clearTimeout(this.clickTimer);
     window.clearTimeout(this.focusRetry);
+    this.clearResumeTimer();
     this.focusAttempts = 0;
     this.run += 1;
     this.playing = false;
@@ -199,6 +275,9 @@ class DemoTour {
     this.stage.dataset.tourState = "paused";
     this.stage.dataset.tourPause = reason;
     if (!keepCamera) this.resetCamera();
+    if (reason === "interaction") {
+      this.scheduleResume(this.pointerInside ? RESUME_AFTER_IDLE_MS : RESUME_AFTER_LEAVE_MS);
+    }
     this.render();
   }
 
@@ -351,7 +430,7 @@ class DemoTour {
         const searchInput = doc.querySelector(ANCHORS.mailSearch);
         if (!searchInput) { this.fail(step.id, "mailSearch"); return; }
         this.pointCursor(searchInput);
-        await simulateTyping(doc, "lin@example.com", run, this);
+        await simulateTyping(doc, "zhou@example.com", run, this);
         target = await this.find(ANCHORS.mailRow, run);
       } else {
         target = doc.querySelector(ANCHORS.readerTitle);
@@ -401,11 +480,24 @@ class DemoTour {
 
   finish() {
     this.stop();
-    this.finished = true;
-    this.frame.contentDocument.querySelector(ANCHORS.sourceClose)?.click();
-    this.stage.dataset.tourState = "complete";
+    this.frame.contentDocument?.querySelector(ANCHORS.sourceClose)?.click();
     this.resetCamera();
+    if (this.motion.matches || this.userStopped) {
+      this.finished = true;
+      this.stage.dataset.tourState = "complete";
+      this.render();
+      return;
+    }
+    // Loop continuously: pause briefly on the final clean frame before restarting.
+    this.finished = false;
+    this.index = 0;
+    this.stage.dataset.tourState = "waiting";
     this.render();
+    const run = this.run;
+    this.timer = window.setTimeout(() => {
+      if (this.run !== run || !this.visible || this.userStopped || this.motion.matches) return;
+      this.play(0);
+    }, LOOP_PAUSE_MS);
   }
 
   resetCamera() {
@@ -458,8 +550,21 @@ class DemoTour {
 
   updateCamera() {
     const width = this.stage.clientWidth;
-    if (!this.playing || !this.closeupEnabled || this.motion.matches || width < 760) {
-      this.resetCamera();
+    const stepId = this.steps[this.index]?.id;
+    // Keep initial overview / answer steps unzoomed so the full client frame
+    // stays crisp and unclipped before zooming into active actions.
+    if (!this.playing || !this.closeupEnabled || this.motion.matches || width < 760 || stepId === "overview" || stepId === "answer") {
+      this.stage.style.setProperty("--demo-tour-scale", "1");
+      this.stage.style.setProperty("--demo-tour-x", "0px");
+      this.stage.style.setProperty("--demo-tour-y", "0px");
+      if (this.playing && (stepId === "overview" || stepId === "answer")) {
+        if (!this.target?.isConnected) this.target = this.resolveTarget();
+        this.setFocus(this.focusEnabled && this.target?.isConnected ? this.target : null);
+        this.updateCursor();
+      } else {
+        this.setFocus(null);
+        this.updateCursor();
+      }
       return;
     }
     // A disconnected or unmeasured target keeps the current framing instead of
@@ -498,6 +603,7 @@ class DemoTour {
   }
 
   render() {
+    if (!this.toggle || !this.closeup) return;
     const en = document.documentElement.dataset.lang === "en";
     const pending = !this.userStopped && !this.finished && (!this.motion.matches || this.userRequested);
     const playing = this.playing || pending;

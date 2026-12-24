@@ -171,10 +171,10 @@
         var bLum = Math.min(255, lum + 6);
         bucketStyles[i] = "rgba(" + lum + "," + Math.min(255, lum + 3) + "," + bLum + "," + alpha.toFixed(3) + ")";
       } else {
-        // Light mode: subtle slate-gray undertow up to crisp deep ink crest
-        var alphaL = 0.10 + Math.pow(t, 1.05) * 0.68;
-        var lumL = Math.round(140 - t * 125); // 140 -> 15
-        bucketStyles[i] = "rgba(" + lumL + "," + (lumL + 2) + "," + (lumL + 6) + "," + alphaL.toFixed(3) + ")";
+        // Light mode: airy slate-gray undertow so typography stays crisp in front of the wave
+        var alphaL = 0.07 + Math.pow(t, 1.1) * 0.38;
+        var lumL = Math.round(168 - t * 108); // 168 -> 60
+        bucketStyles[i] = "rgba(" + lumL + "," + (lumL + 3) + "," + (lumL + 8) + "," + alphaL.toFixed(3) + ")";
       }
     }
   }
