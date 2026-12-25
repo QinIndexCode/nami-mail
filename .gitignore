@@ -2,6 +2,8 @@ node_modules/
 .mimosa/
 # 开发辅助文档：仅供本机跨会话续接开发，不入库、不发布
 /ARCHITECTURE-ROADMAP.zh-CN.md
+# 开发过程规格/任务清单属于本机开发辅助文档，不入库
+/specs/
 apps/server/.native/
 dist/
 dist-check*/
