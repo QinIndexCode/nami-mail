@@ -16,7 +16,7 @@
   "dependencies": {
     "@floating-ui/dom": "^1.8.0",
     "@nami/agent-contracts": "file:../../packages/agent-contracts",
-    "@tanstack/react-virtual": "^3.14.26",
+    "@tanstack/react-virtual": "^3.15.4",
     "dompurify": "^3.5.1",
     "jszip": "^3.10.2",
     "lucide-react": "^1.88.0",
