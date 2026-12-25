@@ -46,7 +46,7 @@ test.describe("Nami Mail demo smoke", () => {
 
     // The header search is an icon toggle: expand it before typing.
     await page.locator(".search-toggle").click();
-    await page.locator("#mail-search").fill("林澈");
+    await page.locator("#mail-search").fill("周明");
     await expect(page.locator(".message-item")).toHaveCount(1);
 
     await page.locator(".search-clear").click();

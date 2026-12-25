@@ -2,7 +2,7 @@
  *
  * Tokens are copied from the desktop app's design system
  * (docs/DESIGN-SYSTEM.zh-CN.md) rather than imported: the app stylesheet is
- * ~17k lines of application layout, none of which applies to a site. Keeping the
+ * ~19k lines of application layout, none of which applies to a site. Keeping the
  * same names and values makes the site and the product read as one design
  * without sharing a build.
  *

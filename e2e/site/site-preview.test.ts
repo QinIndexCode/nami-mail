@@ -13,19 +13,16 @@ async function activateDemo(page: Page, view: "mail" | "agent"): Promise<FrameLo
   await stage.scrollIntoViewIfNeeded();
   await expect(stage).toHaveAttribute("data-state", "ready");
   await expect(stage.locator("iframe")).toHaveCSS("opacity", "1");
-  // The toolbar is a sibling of the stage. Pause the camera before clicking
-  // inside its iframe. Reduced motion already starts the tour paused.
-  const tourToggle = page.locator(`[data-demo-tour-toggle="${view}"]`);
-  await expect(tourToggle).toBeVisible();
+  const frame = frameFor(page, view);
+  // Click inside the demo to interrupt the looping tour directly.
   if (await stage.getAttribute("data-tour-state") !== "paused") {
-    await expect(tourToggle).toHaveText(/^(暂停演示|Pause tour)$/);
-    await tourToggle.click();
+    await frame.locator("body").click({ position: { x: 12, y: 12 } });
   }
   await expect(stage).toHaveAttribute("data-tour-state", "paused");
   // A fragment's initial smooth scroll may overlap the first scroll request.
   // Bring the whole parent viewport into view before exercising child controls.
   await stage.scrollIntoViewIfNeeded();
-  return frameFor(page, view);
+  return frame;
 }
 
 async function loadBothDemos(page: Page): Promise<{ mail: FrameLocator; agent: FrameLocator }> {
@@ -52,7 +49,7 @@ test("both demos load through their viewport gate without a first-run prompt", a
   expect(await brandImage.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
 });
 
-test("mail preview searches, clears, stars a sample message, and reset restores it", async ({ page }) => {
+test("mail preview searches, clears, and stars a sample message", async ({ page }) => {
   await loadSite(page);
   const mail = await activateDemo(page, "mail");
   await expect(mail.locator(".message-item").first()).toBeVisible();
@@ -60,7 +57,7 @@ test("mail preview searches, clears, stars a sample message, and reset restores 
 
   await mail.locator(".search-toggle").click();
   await expect(mail.locator(".search-toggle")).toHaveAttribute("aria-expanded", "true");
-  await mail.getByRole("textbox", { name: "搜索邮件", exact: true }).fill("林澈");
+  await mail.getByRole("textbox", { name: "搜索邮件", exact: true }).fill("周明");
   await expect(mail.locator(".message-item")).toHaveCount(1);
   await mail.locator(".search-clear").click();
   await expect(mail.locator(".message-item")).toHaveCount(initialCount);
@@ -73,9 +70,7 @@ test("mail preview searches, clears, stars a sample message, and reset restores 
   await star.press("Enter");
   await expect(row.locator(".row-quick-action.active-star")).toBeVisible();
 
-  await page.locator('[data-demo-reset="mail"]').click();
-  await expect(mail.locator("#mail-search")).toHaveValue("");
-  await row.hover();
+  await star.press("Enter");
   await expect(row.locator(".row-quick-actions .row-quick-action").first()).toHaveAttribute("aria-label", "添加星标");
 });
 

@@ -64,15 +64,18 @@ async function walkStepAnchors(page: Page, view: "mail" | "agent") {
     if ("interactive" in step && step.interactive) await expect(anchor).toBeEnabled();
     await expect(stage.locator(".demo-tour-focus")).toHaveAttribute("data-visible", "true");
     const next = STEP_ANCHORS[view][STEP_ANCHORS[view].indexOf(step) + 1];
-    await advanceUntil(async () => (await stage.getAttribute("data-tour-state")) === "error"
-      || (next ? (await stage.getAttribute("data-tour-step")) === next.step : (await stage.getAttribute("data-tour-state")) === "complete"));
+    await advanceUntil(async () => {
+      const state = await stage.getAttribute("data-tour-state");
+      if (state === "error") return true;
+      return next ? (await stage.getAttribute("data-tour-step")) === next.step : state === "waiting" || state === "complete";
+    });
     await expect(stage).not.toHaveAttribute("data-tour-error", /.+/);
   }
-  await expect(stage).toHaveAttribute("data-tour-state", "complete");
+  await expect(stage).toHaveAttribute("data-tour-state", /^(waiting|complete)$/);
   expect(errors).toEqual([]);
 }
 
-test("mail tour searches and reads the real sample message, uses close-up, finishes once, and makes no API requests", async ({ page }) => {
+test("mail tour searches and reads the real sample message, loops continuously without toolbar chrome, and makes no API requests", async ({ page }) => {
   await page.clock.install();
   const apiRequests: string[] = [];
   const mailScripts: string[] = [];
@@ -90,14 +93,18 @@ test("mail tour searches and reads the real sample message, uses close-up, finis
   const { stage, frame, toolbar } = await readyTour(page, "mail");
   expect(mailScripts.length).toBeGreaterThan(0);
   expect(mailScripts.join("\n")).not.toMatch(/SettingsModal|AccountsDialog|AttachmentPreviewModal/i);
+  await expect(toolbar.locator(".demo-toolbar")).toHaveCount(0);
+  expect(await toolbar.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
 
   await page.clock.runFor(1100);
   await expect(stage).toHaveAttribute("data-tour-state", "playing");
   await expect(stage).toHaveAttribute("data-tour-step", "overview");
+  // Overview stays unzoomed so the full inbox frame is unclipped.
+  expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
   await page.clock.runFor(1800);
   await page.clock.runFor(650);
   await expect(stage).toHaveAttribute("data-tour-step", "search");
-  await expect(frame.locator("#mail-search")).toHaveValue("lin@example.com");
+  await expect(frame.locator("#mail-search")).toHaveValue("zhou@example.com");
   await page.clock.runFor(800);
   expect(Number(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale")))).toBeGreaterThanOrEqual(1.18);
   const pointer = stage.locator(".demo-tour-pointer");
@@ -107,35 +114,27 @@ test("mail tour searches and reads the real sample message, uses close-up, finis
   await expect(stage.locator(".demo-tour-focus")).toHaveAttribute("data-dim", "true");
   expect(await pointer.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("none");
   await expect.poll(() => stage.evaluate((element) => {
-    const frame = getComputedStyle(element.querySelector(".demo-frame")!).transform;
-    const pointer = getComputedStyle(element.querySelector(".demo-tour-pointer")!).transform;
-    const a = new DOMMatrixReadOnly(frame).toFloat64Array();
-    const b = new DOMMatrixReadOnly(pointer).toFloat64Array();
+    const frameEl = getComputedStyle(element.querySelector(".demo-frame")!).transform;
+    const pointerEl = getComputedStyle(element.querySelector(".demo-tour-pointer")!).transform;
+    const a = new DOMMatrixReadOnly(frameEl).toFloat64Array();
+    const b = new DOMMatrixReadOnly(pointerEl).toFloat64Array();
     return Math.max(...a.map((value, index) => Math.abs(value - b[index])));
   })).toBeLessThan(0.01);
-  const closeup = toolbar.locator("[data-demo-closeup]");
-  await closeup.click();
-  await expect(closeup).toHaveAttribute("aria-pressed", "false");
-  expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
-  await closeup.click();
-  await expect(closeup).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(() => stage.evaluate((element) => Number(getComputedStyle(element).getPropertyValue("--demo-tour-scale")))).toBeGreaterThanOrEqual(1.18);
 
   await page.clock.runFor(1600);
   await page.clock.runFor(650);
   await expect(stage).toHaveAttribute("data-tour-step", "read");
   await expect(frame.locator(".mail-title h2")).toContainText("周末，在安静的地方见");
   await page.clock.runFor(3400);
-  await expect(stage).toHaveAttribute("data-tour-state", "complete");
-  await expect(toolbar.locator("[data-demo-tour-toggle]")).toHaveText("重播演示");
-  await expect(frame.locator(".mail-title h2")).toContainText("周末，在安静的地方见");
-  await page.clock.runFor(15_000);
-  await expect(stage).toHaveAttribute("data-tour-state", "complete");
-  await expect(frame.locator(".mail-title h2")).toContainText("周末，在安静的地方见");
+  // Final step wraps into a brief pause then loops back to overview automatically.
+  await expect(stage).toHaveAttribute("data-tour-state", "waiting");
+  await page.clock.runFor(2000);
+  await expect(stage).toHaveAttribute("data-tour-state", "playing");
+  await expect(stage).toHaveAttribute("data-tour-step", "overview");
   expect(apiRequests).toEqual([]);
 });
 
-test("typing in mail pauses the tour, preserves the visitor query, and resets close-up", async ({ page }) => {
+test("typing in mail pauses the tour, waits while editing, then auto-resumes after leaving idle", async ({ page }) => {
   await page.clock.install();
   await loadSite(page);
   const { stage, frame } = await readyTour(page, "mail");
@@ -151,12 +150,19 @@ test("typing in mail pauses the tour, preserves the visitor query, and resets cl
   await expect(stage).toHaveAttribute("data-tour-pause", "interaction");
   expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
   await expect(stage.locator(".demo-tour-pointer")).toHaveAttribute("data-visible", "false");
-  await page.clock.runFor(15_000);
+  // Stays paused while the search input remains focused.
+  await page.clock.runFor(4000);
   await expect(stage).toHaveAttribute("data-tour-state", "paused");
   await expect(search).toHaveValue("my own search");
+  // After blurring and staying idle past the leave timer, the loop resumes.
+  await search.blur();
+  await page.mouse.move(10, 10);
+  await page.clock.runFor(2600);
+  await expect(stage).toHaveAttribute("data-tour-state", "playing");
+  await expect(stage).toHaveAttribute("data-tour-step", "overview");
 });
 
-test("agent tour opens citations and the original source while staying in the assistant", async ({ page }) => {
+test("agent tour opens citations and the original source, then loops back to answer", async ({ page }) => {
   await page.clock.install();
   await loadSite(page);
   const { stage, frame } = await readyTour(page, "agent");
@@ -173,8 +179,11 @@ test("agent tour opens citations and the original source while staying in the as
   await expect(frame.locator(".agent-workspace")).toBeVisible();
   await expect(frame.locator(".mail-shell")).toHaveClass(/has-agent-open/);
   await page.clock.runFor(3600);
-  await expect(stage).toHaveAttribute("data-tour-state", "complete");
+  await expect(stage).toHaveAttribute("data-tour-state", "waiting");
   await expect(frame.locator(".demo-source-card")).toHaveCount(0);
+  await page.clock.runFor(2000);
+  await expect(stage).toHaveAttribute("data-tour-state", "playing");
+  await expect(stage).toHaveAttribute("data-tour-step", "answer");
 });
 
 test("every mail step resolves its data-tour-target anchor", async ({ page }) => {
@@ -203,52 +212,34 @@ test("leaving the visible stage pauses the tour and returning resumes it", async
   await expect(stage).toHaveAttribute("data-tour-step", "overview");
 });
 
-test("reduced motion disables automatic playback and close-up while allowing manual playback", async ({ page }) => {
+test("reduced motion disables automatic playback while keeping the borderless stage interactive", async ({ page }) => {
   await page.clock.install();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await loadSite(page);
   const { stage, toolbar } = await readyTour(page, "mail");
-  const toggle = toolbar.locator("[data-demo-tour-toggle]");
-  const closeup = toolbar.locator("[data-demo-closeup]");
+  await expect(toolbar.locator(".demo-toolbar")).toHaveCount(0);
   await expect(stage).toHaveAttribute("data-tour-state", "paused");
-  await expect(toggle).toHaveText("播放演示");
-  await expect(closeup).toBeDisabled();
-  await toggle.click();
-  await page.clock.runFor(1100);
-  await expect(stage).toHaveAttribute("data-tour-state", "playing");
-  await expect(stage).toHaveAttribute("data-tour-step", "overview");
-  expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
-  await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+  await page.clock.runFor(8000);
   await expect(stage).toHaveAttribute("data-tour-state", "paused");
-  await expect(stage).toHaveAttribute("data-tour-pause", "visibility");
-  await stage.scrollIntoViewIfNeeded();
-  await expect(stage).toHaveAttribute("data-tour-state", "playing");
-  await expect(stage).toHaveAttribute("data-tour-step", "overview");
   expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
   await expect(stage.locator(".demo-tour-pointer")).toHaveAttribute("data-visible", "false");
 });
 
-test("a narrow viewport disables close-up and keeps tour controls within the page", async ({ page }) => {
+test("a narrow viewport disables close-up and keeps the demo within the page", async ({ page }) => {
   await page.clock.install();
   await page.setViewportSize({ width: 390, height: 844 });
   await loadSite(page);
   const { stage, toolbar } = await readyTour(page, "mail");
-  const closeup = toolbar.locator("[data-demo-closeup]");
-  await expect(closeup).toBeDisabled();
+  await expect(toolbar.locator(".demo-toolbar")).toHaveCount(0);
   const dimensions = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
   expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.client + 1);
-  const controlBounds = await toolbar.evaluate((figure) => {
-    const rect = figure.querySelector("[data-demo-tour-toggle]")!.getBoundingClientRect();
-    return { left: rect.left, right: rect.right, width: innerWidth };
-  });
-  expect(controlBounds.left).toBeGreaterThanOrEqual(0);
-  expect(controlBounds.right).toBeLessThanOrEqual(controlBounds.width + 1);
   await page.clock.runFor(1100);
   await expect(stage).toHaveAttribute("data-tour-step", "overview");
   await expect(stage.locator(".demo-tour-pointer")).toHaveAttribute("data-visible", "false");
+  expect(await stage.evaluate((element) => getComputedStyle(element).getPropertyValue("--demo-tour-scale").trim())).toBe("1");
 });
 
-test("entering the demo keeps toolbar, stage, and figcaption in one desktop viewport", async ({ page }) => {
+test("entering the demo keeps the borderless stage and figcaption in one desktop viewport", async ({ page }) => {
   await page.clock.install();
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
     await page.setViewportSize(viewport);
@@ -259,26 +250,23 @@ test("entering the demo keeps toolbar, stage, and figcaption in one desktop view
     await expect(stage).toHaveAttribute("data-tour-state", "playing");
     // The overview frames the whole list without dimming it.
     await expect(stage.locator(".demo-tour-focus")).toHaveAttribute("data-dim", "false");
-    // The narration caption is gone; the stage starts right under the toolbar.
+    // No toolbar chrome above the borderless stage.
+    await expect(page.locator(".demo-toolbar")).toHaveCount(0);
     await expect(page.locator(".demo-tour-caption")).toHaveCount(0);
     const box = await stage.evaluate((element) => {
       const figure = element.closest("figure")!;
       const rect = (selector: string) => figure.querySelector(selector)!.getBoundingClientRect();
-      const bar = rect(".demo-toolbar");
       const stageRect = rect(".demo-stage");
       const figcaption = rect("figcaption");
       return {
         innerHeight,
-        barTop: bar.top,
-        barBottom: bar.bottom,
         stageTop: stageRect.top,
         stageHeight: stageRect.height,
         stageBottom: stageRect.bottom,
         figcaptionBottom: figcaption.bottom,
       };
     });
-    expect(box.barTop).toBeGreaterThanOrEqual(0);
-    expect(box.stageTop).toBeGreaterThanOrEqual(box.barBottom - 1);
+    expect(box.stageTop).toBeGreaterThanOrEqual(0);
     expect(box.stageHeight).toBeGreaterThan(300);
     expect(box.stageBottom).toBeLessThanOrEqual(box.innerHeight);
     expect(box.figcaptionBottom).toBeLessThanOrEqual(box.innerHeight - 8);
