@@ -2,7 +2,7 @@
 
 [Chinese](runtime.zh-CN.md) | [English](runtime.en.md)
 
-> **Current-build status: available.** The 0.7.0 installer ships the `namimail` command, PATH shim, CLI, MCP stdio child, Broker, service mode, and pairing UI. The Broker uses a paired current-user SID-DACL Windows named pipe, and the installer smoke verifies the packaged MCP stdio path (protocol `2025-03-26`, serverInfo `NamiMail`, exactly sixteen tools: nine read-only and seven write). Standalone headless service mode still fails closed with `BROKER_SECURITY_UNAVAILABLE` before opening GUI, SQLite, a master key, or a translation runtime. Message translation remains separate, explicit, and opt-in.
+> **Current-build status: available.** The 0.7.0 installer ships the `namimail` command, PATH shim, CLI, MCP stdio child, Broker, service mode, and pairing UI. The Broker uses a paired current-user SID-DACL Windows named pipe, and the installer smoke verifies the packaged MCP stdio path (protocol `2025-03-26`, serverInfo `NamiMail`, exactly sixteen tools: nine read-only and seven write). Standalone headless service mode requires an available SID-DACL named-pipe Broker and fails closed with `BROKER_SECURITY_UNAVAILABLE` if the Broker cannot start, without falling back to HTTP or direct database access. Message translation remains separate, explicit, and opt-in.
 
 Do not conflate the external Agent runtime with the normal desktop/server runtime. The current normal runtime creates and starts an embedded `AgentService`; the local Fastify GUI API, RAG worker, and React workspace use that path. It is not external IPC. Release-grade validation of the packaged CLI/MCP path is covered by the installer smoke; real account/provider paths, deletion and rebuild lifecycle, and the security confirmation flow still need live-environment validation.
 
@@ -12,7 +12,7 @@ Runtime composes providers, tools, permissions, citations, and audit into one co
 
 The external `AgentHost` is the sole owner of external entry points. The local Fastify service used by the desktop GUI runs the embedded Agent, but it is not external Agent IPC and does not authorize CLI/MCP to use its token or database.
 
-## Startup order (executed in 0.3.0)
+## Startup order (since 0.3.0)
 
 1. Electron enforces the single-instance rule and obtains the current-user SID.
 2. It creates an exclusive SID-DACL named-pipe lease; an unverifiable adapter fails closed.
@@ -20,7 +20,7 @@ The external `AgentHost` is the sole owner of external entry points. The local F
 4. The same host creates sync, source-event, RAG, provider, audit, and confirmation dependencies.
 5. It starts the GUI adapter and paired Broker before accepting requests.
 
-Any failure must stop started parts, zero in-memory key copies, and expose no half-started Broker. In 0.3.0 the GUI host runs this flow, and the installer smoke exercises the packaged CLI/MCP path against it. Ordinary CLI commands never start a Runtime; only explicit `service start` asks the desktop host for standalone service mode, which still fails closed with `BROKER_SECURITY_UNAVAILABLE` before opening the database or master key.
+Any failure must stop started parts, zero in-memory key copies, and expose no half-started Broker. Since 0.3.0 the GUI host runs this flow, and the installer smoke exercises the packaged CLI/MCP path against it. Ordinary CLI commands never start a Runtime; only explicit `service start` asks the desktop host for standalone service mode, which requires an available SID-DACL named-pipe Broker; if the Broker fails to start, the host does not become ready and requests fail closed with `BROKER_SECURITY_UNAVAILABLE`, without falling back to HTTP or direct database access.
 
 ## Requests and streams
 

@@ -169,6 +169,7 @@ test.describe("real chain (no demo fixtures)", () => {
       res.end("data: [DONE]\n\n");
     });
     const created: string[] = [];
+    let originalAccessLevel: string | undefined;
     const create = async (resource: string, data: object) => {
       const url = `${API}/api/agent/${resource}`;
       const response = await request.post(url, { data });
@@ -178,6 +179,13 @@ test.describe("real chain (no demo fixtures)", () => {
       return id;
     };
     try {
+      // Third-party MCP tools always require confirmation even when they
+      // declare readOnlyHint=true, and this browser-only harness has no
+      // Electron confirmation bridge. Grant full-access for this test only
+      // and restore the prior setting in finally.
+      originalAccessLevel = (await api<{ agentAccessLevel: string }>("/api/settings")).agentAccessLevel;
+      const elevate = await request.patch(`${API}/api/settings`, { data: { agentAccessLevel: "full-access" } });
+      expect(elevate.ok()).toBe(true);
       model.listen(0, "127.0.0.1");
       await once(model, "listening");
       const address = model.address();
@@ -221,6 +229,9 @@ test.describe("real chain (no demo fixtures)", () => {
       model.close();
       model.closeAllConnections();
       for (const url of created.reverse()) await request.delete(url);
+      if (originalAccessLevel !== undefined) {
+        await request.patch(`${API}/api/settings`, { data: { agentAccessLevel: originalAccessLevel } });
+      }
     }
   });
 

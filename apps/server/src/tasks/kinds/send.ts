@@ -2,7 +2,7 @@ import { accountById } from "../../account-store.js";
 import type { AgentMailEventSink } from "../../agent/mail-state-events.js";
 import type { DatabaseHandle } from "../../db.js";
 import { discardDraft } from "../../drafts.js";
-import { safeMailError, sendMail, type AccountAccessTokenProvider } from "../../mail.js";
+import { mailFailureDiagnostic, safeMailError, sendMail, type AccountAccessTokenProvider } from "../../mail.js";
 import { messagePayloadById } from "../../message-storage.js";
 import {
   discardDraftOutboundAttachments,
@@ -581,6 +581,16 @@ export function createSendRunner(deps: SendTaskDeps): TaskRunner<undefined> {
       countFailed();
       throw new TaskAbortError("failed", `Task "${task.kind}" carries no submission id.`, "no_submission");
     }
+    // Arming the IMAP-only verifier on the uncertain-delivery branches (F) is
+    // best effort: the unknown_delivery verdict is already committed, and the
+    // periodic Sent sweep plus the manual verify endpoint remain backstops.
+    const scheduleUnknownVerification = (): void => {
+      try {
+        deps.scheduleSentVerification(submissionId);
+      } catch {
+        // Never let observability scheduling replace the terminal verdict.
+      }
+    };
     // The ledger read is wrapped, because `submissionForId` is not a row read: it
     // opens the sealed request and details to build the shape a renderer renders,
     // so a row whose ciphertext will not open throws from inside it. That throw
@@ -781,7 +791,19 @@ export function createSendRunner(deps: SendTaskDeps): TaskRunner<undefined> {
         // wrapper does not cancel it. That is exactly why the verdict is
         // "unknown" and not "failed": the send may complete after we stop
         // listening, and a retry could deliver it twice.
-        markSubmissionUnknownDelivery(deps.db, deps.masterKey, submissionId, SMTP_ATTEMPT_TIMEOUT_CODE, SMTP_ATTEMPT_TIMEOUT_MESSAGE);
+        markSubmissionUnknownDelivery(
+          deps.db,
+          deps.masterKey,
+          submissionId,
+          SMTP_ATTEMPT_TIMEOUT_CODE,
+          SMTP_ATTEMPT_TIMEOUT_MESSAGE,
+          // The timeout race carries no SMTP command/stage; record only the
+          // safe code rather than guessing a stage.
+          { code: SMTP_ATTEMPT_TIMEOUT_CODE },
+        );
+        // F: the timeout is an uncertain verdict, so arm the same IMAP-only
+        // verification pass as the success path before aborting the task.
+        scheduleUnknownVerification();
         countFailed();
         throw new TaskAbortError("unknown_delivery", SMTP_ATTEMPT_TIMEOUT_MESSAGE, SMTP_ATTEMPT_TIMEOUT_CODE);
       }
@@ -794,12 +816,14 @@ export function createSendRunner(deps: SendTaskDeps): TaskRunner<undefined> {
       // forwarded because dropping it silently downgrades the advice for the
       // credential codes to the generic sentence.
       const failure = safeMailError(error, detectProvider(account.email).credentialHint);
+      // A: structured, secret-free failure-stage diagnostic for the ledger.
+      const diagnostic = mailFailureDiagnostic(error);
       if (deliveryFailureStatus(error) === "failed") {
         // A refusal before acceptance is safe for the same task to retry. Keep
         // its ledger queued until it exhausts that retry budget, so recovering
         // a separate draft cannot compete with the original delivery.
         if (task.attempt_count < task.max_attempts) requeueSubmission(deps.db, deps.masterKey, submissionId);
-        else markSubmissionFailed(deps.db, deps.masterKey, submissionId, failure.code, failure.message);
+        else markSubmissionFailed(deps.db, deps.masterKey, submissionId, failure.code, failure.message, diagnostic);
         // Not `throw error`: the scheduler reads the thrown object's message into
         // `tasks.error_message`, which is renderable too (`taskProgress`, the
         // batch snapshot), and its `code` into `tasks.error_code`, which would be
@@ -810,7 +834,17 @@ export function createSendRunner(deps: SendTaskDeps): TaskRunner<undefined> {
       }
       // Ambiguous: SMTP may have accepted the message just before the connection
       // disappeared. Terminal, with the ledger carrying the user-facing advice.
-      markSubmissionUnknownDelivery(deps.db, deps.masterKey, submissionId, failure.code, failure.message);
+      markSubmissionUnknownDelivery(
+        deps.db,
+        deps.masterKey,
+        submissionId,
+        failure.code,
+        failure.message,
+        diagnostic,
+      );
+      // F: arm the IMAP-only Sent verification on the first uncertain verdict
+      // too; previously only the success path and duplicate POST did so.
+      scheduleUnknownVerification();
       countFailed();
       throw new TaskAbortError("unknown_delivery", failure.message, failure.code);
     }

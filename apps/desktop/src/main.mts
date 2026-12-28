@@ -40,7 +40,7 @@ import {
 import { installDesktopRuntimeDiagnostics } from "./desktop-runtime-diagnostics.mjs";
 import { openInBrowser as openExternalUrl } from "./desktop-external-open.mjs";
 import { installNavigationGuards, installRendererPermissionPolicy } from "./window-hardening.mjs";
-import { isCustomNotificationSound, playCustomNotificationSound, warmUpNotificationSoundPlayer } from "./desktop-notification-sound.mjs";
+import { cleanupNotificationSoundCache, isCustomNotificationSound, playCustomNotificationSound, warmUpNotificationSoundPlayer } from "./desktop-notification-sound.mjs";
 import {
   getClosePromptSmokeSession,
   getDesktopSmokeDiagnostics,
@@ -704,7 +704,7 @@ function shutdownLocalServerAndQuit(): void {
 }
 
 async function prepareLocalServerForUpdateInstall(): Promise<boolean> {
-  if (isQuitting || !localServer) return false;
+  if (isQuitting || !localServer || desktopAgentBrokerRecoveryGate !== "accepting") return false;
   desktopAgentBrokerRecoveryGate = "draining";
   if (!await agentUpdateDrain.prepareForUpdateInstall()) {
     desktopAgentBrokerRecoveryGate = "accepting";
@@ -1957,11 +1957,13 @@ if (desktopCliArguments !== undefined) {
   });
   ipcMain.handle("nami:show-item-in-folder", (event, filePath: unknown) => {
     if (!isCurrentRenderer(event)) return;
-    if (typeof filePath !== "string" || !filePath.trim()) return;
-    // Reveal only an existing absolute local path. The renderer strings must
-    // not point Explorer at arbitrary locations or network shares.
+    if (typeof filePath !== "string" || !filePath.trim() || filePath.includes("\0")) return;
+    // Reveal only an existing absolute local path. Check isAbsolute before
+    // resolve() so relative strings cannot resolve against process.cwd(), and
+    // block UNC/device paths so Explorer never hits network shares.
+    if (!path.isAbsolute(filePath)) return;
     const resolved = path.resolve(filePath);
-    if (!path.isAbsolute(resolved) || resolved.startsWith("\\\\") || !existsSync(resolved)) return;
+    if (resolved.startsWith("\\\\") || !existsSync(resolved)) return;
     try {
       shell.showItemInFolder(resolved);
     } catch (error) {
@@ -2075,6 +2077,7 @@ if (desktopCliArguments !== undefined) {
     desktopAgentBrokerRecoveryGate = "closed";
     desktopDiagnostics.recordStartupTiming("quit-complete");
     desktopDiagnostics.dispose();
+    cleanupNotificationSoundCache();
     globalShortcut.unregisterAll();
     powerMonitor.removeListener("resume", checkForUpdatesAfterExternalTrigger);
     desktopUpdater?.dispose();

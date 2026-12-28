@@ -49,7 +49,7 @@ GitHub Actions provides `GITHUB_TOKEN` temporarily to the release job. Do not cr
 
 ## Local Preflight
 
-Update the [changelog](../CHANGELOG.zh-CN.md) first and verify that user-visible copy, licensing, and the version number are correct.
+Update the [changelog](../CHANGELOG.en.md) first and verify that user-visible copy, licensing, and the version number are correct.
 
 `package.json` is the single source of truth for the version; every other copy is either derived from it or checked against it. Make those copies agree before running the checks below:
 
@@ -146,4 +146,4 @@ Automatic updates count as verified only with a real public Release, an installe
 4. Choose update and complete the download. Confirm the cached ZIP size and SHA-512 are verified. Choose restart and update, then confirm the installer finishes, the old process exits, the new version starts, and accounts and local settings remain.
 5. After a normal update, confirm the ZIP and temporary extraction directory under `updates/<version>/` are cleaned. If Windows file locks leave residue, confirm the next successful check sweeps unreferenced version directories while keeping the current version, the offered version, and the versions named by install-failure and pending-install records, and shows user-visible state instead of deleting arbitrary paths. Retain reviewable evidence separately for a network interruption, TLS failure, 404/missing asset, tampered manifest or ZIP, signing failure, sync that did not stop safely, and duplicate launch.
 
-Development mode, an ordinary local installer, and an installed build with no GitHub update configuration or trust root must show updates as unavailable. They must not be recorded as a verified update channel. After release, record verified versions and known limitations in the [README](../README.en.md), [changelog](../CHANGELOG.zh-CN.md), and Release Notes.
+Development mode, an ordinary local installer, and an installed build with no GitHub update configuration or trust root must show updates as unavailable. They must not be recorded as a verified update channel. After release, record verified versions and known limitations in the [README](../README.en.md), [changelog](../CHANGELOG.en.md), and Release Notes.

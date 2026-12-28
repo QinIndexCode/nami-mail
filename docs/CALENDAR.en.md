@@ -27,7 +27,7 @@ The UI follows calendar cursors to load all events. Reminders query a separate r
 
 ## Event Reminders
 
-While the app is running, a reminder toast fires 15 minutes before a timed event starts; for all-day events, the reminder fires at 09:00 on the day of the event. Clicking it opens the calendar. The same event is never reminded twice, and reminders more than 30 minutes stale are ignored. Reminders respect the notification toggle — turning off notifications silences calendar reminders too. The deduplication record (up to 200 entries) is kept in local browser storage.
+While the app is running, a reminder toast fires 15 minutes before a timed event starts; for all-day events, the reminder fires at 09:00 on the day of the event. A meeting reminder's action button opens the meeting link directly; an ordinary event reminder's action button opens the calendar view (without jumping to the event). The same event is never reminded twice, and reminders more than 30 minutes stale are ignored. Reminders respect the notification toggle — turning off notifications silences calendar reminders too. The deduplication record (up to 200 entries) is kept in local browser storage.
 
 ## Agent Calendar Tools
 

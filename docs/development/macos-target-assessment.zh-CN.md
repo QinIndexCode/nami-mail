@@ -20,13 +20,13 @@ macOS 是一个独立的工程工作流，不能通过简单切换 electron-buil
 | Broker 安全通道 | `secure-pipe-relay.mts` 使用当前 Windows 用户 SID-DACL 命名管道；`nami-agent-pipe.ps1` 为 PowerShell 管道助手 | 仅 Windows |
 | CLI 接入 | `namimail.cmd`、`namimail-path.ps1`（PATH shim）；打包目标为 NSIS `installerLanguages: zh_CN` | 仅 Windows |
 | 安装包 | electron-builder `win.target: nsis`，`signExecutable: false`（签名需要外部证书与 `CSC_*` 环境变量） | 仅 Windows |
-| 原生依赖 | `better-sqlite3`（需为 darwin 重建）；`sharp` 目前固定 `@img/sharp-win32-x64` | Windows 专属包 |
+| 原生依赖 | `better-sqlite3-multiple-ciphers`（需为 darwin 重建）；`sharp` 目前固定 `@img/sharp-win32-x64` | Windows 专属包 |
 | 通知声音 | `playCustomNotificationSound` 已含 `darwin` 分支（`afplay`）与 Linux 回退（`aplay/paplay`） | 已有 macOS 分支 |
 | 本地化 | 界面 i18n 走本机 locale catalog（zh-CN/en-US）；NSIS 安装器语言仅 zh_CN | 界面跨平台 |
 
 ## 新增 macOS 支持所需工作
 
-1. **原生依赖**：为 macOS arm64 与 x64 重建 `better-sqlite3`；为 `sharp` 引入 `@img/sharp-darwin-arm64` / `@img/sharp-darwin-x64`；更新 `asarUnpack` 与 `npmRebuild` 配置。
+1. **原生依赖**：为 macOS arm64 与 x64 重建 `better-sqlite3-multiple-ciphers`；为 `sharp` 引入 `@img/sharp-darwin-arm64` / `@img/sharp-darwin-x64`；更新 `asarUnpack` 与 `npmRebuild` 配置（当前 `package.json` 为 `npmRebuild: true`，Windows 打包脚本 `scripts/package-win.mjs` 通过 `--config.npmRebuild=false` 覆盖）。
 2. **Broker 安全通道**：命名管道 + SID-DACL 是 Windows 专属。macOS 需以 Unix Domain Socket + 文件/套接字权限或 peer-credential 校验实现同等级别“仅当前用户可访问”，并保持现有“不能建立安全通道则拒绝启动，不回退到 TCP/HTTP”的不变量。
 3. **CLI 与更新**：`namimail` shim 需要 macOS 等价物（如 `bin` 符号链接或 shell 包装）；更新器移除 `platform !== "win32"` 门槛，并为 `.zip`/`.app` 替换（而非 NSIS 静默升级）实现安装路径；`zip-update-installer` 的 Windows 文件锁定清理逻辑需按 macOS 语义重做。
 4. **签名与公证**：需 Apple Developer ID Application 证书，electron-builder 配置 `mac.notarize`、hardened runtime 与 entitlements；Gatekeeper 要求公证后才能被用户顺利打开，这与 Windows SmartScreen 是两套独立信任体系。

@@ -16,7 +16,7 @@ Nami Mail currently ships a Windows x64 desktop app. This page organizes the pub
 - [Mail body translation API](TRANSLATION-API.en.md): the protected translation protocol between the desktop reader and the local service (status, configuration, and streaming translation); not a public network API.
 - [External Mail interface](EXTERNAL-MAIL-INTERFACE.en.md): pairing, revocation, nine read-only plus seven write tools, security boundary, and recovery.
 - [NamiMail Agent usage](agent/usage.en.md): conversations, mail scope, source citations, and confirmations.
-- [NamiMail Agent model providers](agent/providers.en.md): OpenAI-compatible/Ollama/Claude/Gemini models, API keys, and cloud mail-content consent.
+- [NamiMail Agent model providers](agent/providers.en.md): model roles, Jev screening, the ChatGPT plan, OpenAI-compatible endpoints, API keys, and cloud mail-content consent.
 - [NamiMail Agent external MCP servers](agent/mcp-servers.en.md): connecting external MCP servers to extend the assistant's tools.
 - [NamiMail Agent architecture](agent/architecture.en.md): the local-first Agent design, embedded workspace, and external Broker boundary.
 - [Mail RAG](rag/architecture.en.md): ingestion, cleaning, retrieval, deletion synchronization, and consistency.

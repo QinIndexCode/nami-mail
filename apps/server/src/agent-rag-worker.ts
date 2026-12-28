@@ -991,7 +991,7 @@ export class AgentRagWorker {
   }
 
   private async drain(limit: number): Promise<void> {
-    this.queueInitialBackfill(limit);
+    await this.queueInitialBackfill(limit);
     const claims = this.options.sourceEvents.claimPending({ limit, owner: this.workerId });
     let processed = 0;
     for (const claim of claims) {
@@ -1025,7 +1025,7 @@ export class AgentRagWorker {
    * indexing path. A source event is written at most once per active account
    * generation; after a restart the cursor can safely rescan metadata.
    */
-  private queueInitialBackfill(limit: number): void {
+  private async queueInitialBackfill(limit: number): Promise<void> {
     const target = Math.max(1, Math.min(limit, maximumInitialBackfillScan));
     let remaining = target;
     const accounts = this.options.db.prepare("SELECT id FROM accounts ORDER BY created_at, id").all() as Array<{ id: string }>;
@@ -1060,12 +1060,14 @@ export class AgentRagWorker {
         // One existence probe per batch instead of per row: the unique index
         // on (account_id, account_generation, source_locator_opaque, ...)
         // serves the whole IN list, turning an N+1 scan into two queries.
-        const existingLocators = this.hasSourceEventLocators(lease, rows.map((row) => this.sourceEventLocator(lease, row.id)));
-        for (const row of rows) {
+        const locators = rows.map((row) => this.sourceEventLocator(lease, row.id));
+        const existingLocators = this.hasSourceEventLocators(lease, locators);
+        for (let index = 0; index < rows.length; index += 1) {
+          if (index > 0 && index % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+          const row = rows[index]!;
           cursor.lastRowId = row.row_id;
           task.assertCurrent();
-          if (existingLocators.has(this.sourceEventLocator(lease, row.id))) continue;
-          const occurredAt = this.now();
+          if (existingLocators.has(locators[index]!)) continue;
           this.options.sourceEvents.enqueue({
             lease,
             event: {
@@ -1075,14 +1077,9 @@ export class AgentRagWorker {
               accountGeneration: lease.generation,
               revision: this.backfillRevision(row),
               source: { kind: "message", messageId: row.id },
-              occurredAt,
+              occurredAt: this.now(),
             },
-            payloadForDigest: {
-              source: "initial-backfill",
-              messageId: row.id,
-              accountId: lease.accountId,
-              accountGeneration: lease.generation,
-            },
+            payloadForDigest: { source: "initial-backfill", messageId: row.id, accountId: lease.accountId, accountGeneration: lease.generation },
           });
           remaining -= 1;
           if (remaining <= 0) break;
@@ -1319,8 +1316,8 @@ export class AgentRagWorker {
       if (!activeByPageId.has(pageId)) this.removeIndex(lease.accountId, lease.generation, pageId);
     }
     this.ragIndex.reconcileStats(lease.accountId, lease.generation);
-    this.purgeAccountGeneration(lease);
     await this.repairRemoteIdLookup(lease);
+    if (this.remoteIdRepairedGenerations.has(`${lease.accountId}:${lease.generation}`)) this.purgeAccountGeneration(lease);
   }
 
   /**
@@ -1402,11 +1399,14 @@ export class AgentRagWorker {
       const repairYieldBatch = 32;
       let visited = 0;
       for (const page of pages) {
-        visited += 1;
         if (page.pageId <= cursor) continue;
+        visited += 1;
         // Advance the cursor on every inspected page so a later warm-up resumes
         // right after it, whether or not this page needed a repair.
         this.remoteIdRepairCursor.set(generationKey, page.pageId);
+        if (visited % repairYieldBatch === 0) {
+          await new Promise<void>((resolve) => setImmediate(() => resolve()));
+        }
         // pageId is `message:<messageId>:chunk:<n>`, so trimming the chunk index
         // rebuilds the candidate prefix in O(1) instead of scanning every
         // candidate; message ids are sha256 hex, so the match is unambiguous.
@@ -1427,9 +1427,6 @@ export class AgentRagWorker {
         });
         this.upsertIndex({ ...revised, payload: nextPayload });
         repaired += 1;
-        if (visited % repairYieldBatch === 0) {
-          await new Promise<void>((resolve) => setImmediate(() => resolve()));
-        }
         if (repaired >= REMOTE_ID_REPAIR_BATCH) {
           scannedToEnd = false;
           break;
@@ -1457,7 +1454,7 @@ export class AgentRagWorker {
     if (this.purgedGenerations.has(generationKey)) return;
     this.purgedGenerations.add(generationKey);
     try {
-      this.pageStore.purgeTombstoned(lease);
+      this.pageStore.purgeTombstoned(lease, 2);
     } catch {
       // Purge is best-effort maintenance; a failure must not block retrieval.
       // The generation is retried on the next warm-up.

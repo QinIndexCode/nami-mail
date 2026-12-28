@@ -176,7 +176,9 @@ export function generateIcs(events: readonly CalendarEventExportSource[], calend
     // calendar re-imports as updates instead of duplicates (appending a
     // suffix here would change the UID on every export/import cycle).
     // event.id is the fallback for manual events, matching historical behavior.
-    lines.push(`UID:${event.uid || event.id || `nami-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`}`);
+    const rawUid = event.uid || event.id || `nami-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const safeUid = rawUid.replace(/[\r\n\0]+/g, "");
+    lines.push(`UID:${safeUid}`);
     lines.push(`DTSTAMP:${nowUtc}`);
 
     if (event.allDay) {

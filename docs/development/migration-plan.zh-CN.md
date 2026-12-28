@@ -13,7 +13,7 @@
 3. 迁移需要同一 SQLite 事务、足够磁盘空间和可关闭的同步/索引工作。
 4. 迁移前生成可恢复的数据库备份或由安装器保留已验证备份；备份访问权限不得比原数据宽。
 
-当前 schema 使用明确版本行，当前版本为 `7`（`AGENT_STORE_SCHEMA_VERSION = 7`，`AGENT_STORE_MINIMUM_READER_VERSION = 7`），支持从历史版本逐级升级（完整 V1 → V2 → ... → V7 迁移链）。未知表形状、缺失版本行、最小 reader 版本较新或运行时版本落后必须失败关闭，而不是猜测 ALTER 语句。
+当前 schema 使用明确版本行，当前版本为 `10`（`AGENT_STORE_SCHEMA_VERSION = 10`，`AGENT_STORE_MINIMUM_READER_VERSION = 8`），支持从历史版本逐级升级（完整 V1 → V2 → ... → V10 迁移链；升至 V10 时会删除冗余索引 `idx_agent_rag_index_page`）。未知表形状、缺失版本行、最小 reader 版本较新或运行时版本落后必须失败关闭，而不是猜测 ALTER 语句。
 
 ## 执行步骤
 

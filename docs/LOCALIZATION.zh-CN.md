@@ -57,7 +57,7 @@
 
 ## 文档语言
 
-中文的现有无后缀路径是稳定入口，例如 `README.md` 和 `docs/INSTALLING.zh-CN.md`。英文翻译使用相邻的 `.en.md` 文件，例如 `README.en.md` 和 `docs/INSTALLING.en.md`，避免移动已被引用的中文链接。
+正文文件统一带语言后缀，例如 `README.zh-CN.md` / `README.en.md`、`docs/INSTALLING.zh-CN.md` / `docs/INSTALLING.en.md`；不带后缀的路径仅作为入口页（其中 `README.md` 为英文短览页，链接至 `README.en.md` 与 `README.zh-CN.md`，其他根目录入口页仅含标题与语言链接）。
 
 新增文档语言时：
 

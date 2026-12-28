@@ -167,7 +167,7 @@ function requireSize(image: SniffedImage): { width: number; height: number } {
 export function sanitizeSvg(source: string): string {
   return DOMPurify.sanitize(source, {
     USE_PROFILES: { svg: true, svgFilters: true },
-    FORBID_TAGS: ["script", "foreignObject"],
+    FORBID_TAGS: ["script", "foreignObject", "animateColor", "animateMotion", "animateTransform"],
   });
 }
 

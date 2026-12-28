@@ -34,12 +34,19 @@ import {
   submissionsQuerySchema,
 } from "../schemas.js";
 import { detectProvider, loginUsername, resolveProvider, type DetectedProvider } from "../providers.js";
-import { testAccountConnection } from "../mail.js";
+import { mailErrorCode, testAccountConnection } from "../mail.js";
 import {
   discardOutboundAttachmentsForAccount,
   outboundAttachmentDirectory,
 } from "../outbound-attachments.js";
-import { submissionForId, submissionsForAccount } from "../outbox.js";
+import {
+  markSubmissionConfirmed,
+  recordSubmissionVerification,
+  submissionForId,
+  submissionVerificationForId,
+  submissionsForAccount,
+} from "../outbox.js";
+import { verifySubmissionInSentMailbox } from "../sync-sent-verify.js";
 import { emitAccountSynced, emitSyncProgress } from "../events.js";
 import { getSyncMessageLimit } from "../settings.js";
 import { syncAccount } from "../sync.js";
@@ -503,6 +510,135 @@ export function registerAccountRoutes(
           .code(404)
           .send({ ok: false, code: ROUTE_ERROR_CODES.not_found, message: "发送记录不存在。" });
       return { ok: true, submission };
+    },
+  );
+
+  // Single-message Sent-folder verification (E). This is IMAP-only: it never
+  // calls SMTP, so the manual check cannot create a duplicate message. The
+  // three business outcomes are returned with HTTP 200 — including
+  // `unavailable` — so the renderer shows the neutral "status unchanged" note
+  // instead of treating a mailbox/network failure as a request error.
+  const inFlightVerifySent = new Set<string>();
+  const lastVerifySentAt = new Map<string, number>();
+  const VERIFY_SENT_COOLDOWN_MS = 5_000;
+  app.post<{ Params: { id: string } }>(
+    "/api/submissions/:id/verify-sent",
+    async (request, reply) => {
+      const id = z.uuid().safeParse(request.params.id);
+      if (!id.success)
+        return reply
+          .code(400)
+          .send({ ok: false, code: ROUTE_ERROR_CODES.invalid_argument, message: "发送记录标识无效。" });
+      const submission = submissionForId(context.db, context.masterKey, id.data);
+      if (!submission)
+        return reply
+          .code(404)
+          .send({ ok: false, code: ROUTE_ERROR_CODES.not_found, message: "发送记录不存在。" });
+
+      if (submission.deliveryStatus === "confirmed") {
+        const persisted = submissionVerificationForId(context.db, context.masterKey, submission.id);
+        return {
+          ok: true,
+          confirmed: true,
+          verification: { state: "found" as const, checkedAt: persisted?.checkedAt ?? null },
+          submission,
+        };
+      }
+      // Only rows with an SMTP outcome behind them are verifiable. Pending and
+      // in-flight (`submitting`) rows are owned by the send runner, which arms
+      // verification itself at the terminal/uncertain branches.
+      if (
+        submission.deliveryStatus !== "unknown_delivery"
+        && submission.deliveryStatus !== "failed"
+        && submission.deliveryStatus !== "submitted"
+      ) {
+        return reply.code(409).send({
+          ok: false,
+          code: ROUTE_ERROR_CODES.conflict,
+          message: "该发送记录当前状态无需核查，请在发送结束后再试。",
+        });
+      }
+
+      const now = Date.now();
+      const lastStarted = lastVerifySentAt.get(submission.id);
+      if (inFlightVerifySent.has(submission.id) || (lastStarted !== undefined && now - lastStarted < VERIFY_SENT_COOLDOWN_MS)) {
+        return reply.code(429).send({
+          ok: false,
+          code: ROUTE_ERROR_CODES.conflict,
+          message: "正在核查或操作过于频繁，请稍后再试。",
+        });
+      }
+      inFlightVerifySent.add(submission.id);
+      lastVerifySentAt.set(submission.id, now);
+      const previousVerification = submissionVerificationForId(context.db, context.masterKey, submission.id);
+      const nextAttempts = Math.min(100, (previousVerification?.attempts ?? 0) + 1);
+      const checkedAt = new Date(now).toISOString();
+      try {
+        const foundInSent = await verifySubmissionInSentMailbox(
+          context.db,
+          context.masterKey,
+          submission.accountId,
+          submission.messageId,
+          context.oauthService,
+        );
+        if (foundInSent) {
+          const confirmed = markSubmissionConfirmed(context.db, context.masterKey, submission.id);
+          recordSubmissionVerification(context.db, context.masterKey, submission.id, {
+            state: "found",
+            checkedAt,
+            attempts: nextAttempts,
+            lastErrorCode: null,
+          });
+          const latest = submissionForId(context.db, context.masterKey, submission.id) ?? confirmed;
+          return {
+            ok: true,
+            confirmed: latest.deliveryStatus === "confirmed",
+            verification: { state: "found" as const, checkedAt },
+            submission: latest,
+          };
+        }
+        recordSubmissionVerification(context.db, context.masterKey, submission.id, {
+          state: "absent",
+          checkedAt,
+          attempts: nextAttempts,
+          lastErrorCode: null,
+        });
+        return {
+          ok: true,
+          confirmed: false,
+          verification: { state: "absent" as const, checkedAt },
+          submission: submissionForId(context.db, context.masterKey, submission.id) ?? submission,
+        };
+      } catch (error) {
+        // A mailbox/transport failure is the third business state, not a
+        // request failure: answer 200 with `state: "unavailable"` and the safe
+        // normalized code. Never echo the raw error message.
+        const code = mailErrorCode(error);
+        try {
+          recordSubmissionVerification(context.db, context.masterKey, submission.id, {
+            state: "unavailable",
+            checkedAt,
+            attempts: nextAttempts,
+            lastErrorCode: code,
+          });
+        } catch {
+          // The live conclusion still reaches the caller; durability is best effort.
+        }
+        return reply.code(200).send({
+          ok: true,
+          confirmed: false,
+          verification: { state: "unavailable" as const, checkedAt, code },
+          submission: submissionForId(context.db, context.masterKey, submission.id) ?? submission,
+        });
+      } finally {
+        inFlightVerifySent.delete(submission.id);
+        lastVerifySentAt.set(submission.id, Date.now());
+        if (lastVerifySentAt.size > 200) {
+          for (const [key, ts] of lastVerifySentAt) {
+            if (!inFlightVerifySent.has(key) && Date.now() - ts >= VERIFY_SENT_COOLDOWN_MS) lastVerifySentAt.delete(key);
+          }
+        }
+      }
     },
   );
 

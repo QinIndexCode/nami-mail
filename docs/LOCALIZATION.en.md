@@ -57,7 +57,7 @@ The generator deliberately does not export the full web copy catalog or read use
 
 ## Documentation Languages
 
-Existing Chinese paths without a suffix remain stable entry points, such as `README.md` and `docs/INSTALLING.zh-CN.md`. English translations use an adjacent `.en.md` file, such as `README.en.md` and `docs/INSTALLING.en.md`, so existing Chinese links do not need to move.
+Prose documents carry a language suffix, such as `README.zh-CN.md` / `README.en.md` and `docs/INSTALLING.zh-CN.md` / `docs/INSTALLING.en.md`. Unsuffixed paths serve only as entry pages (`README.md` is a 147-line English short tour linking to `README.en.md` and `README.zh-CN.md`; the other root entry pages carry only a title and language links).
 
 When adding another documentation language:
 

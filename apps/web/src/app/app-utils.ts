@@ -243,6 +243,10 @@ export function sanitizeMailHtml(html: string, darkMode: boolean): string {
   template.innerHTML = clean;
   const elements = [...template.content.querySelectorAll("*")];
   for (const element of elements) {
+    if (element.tagName.toLowerCase() === "a" && element.hasAttribute("target")) {
+      element.setAttribute("target", "_blank");
+      element.setAttribute("rel", "noopener noreferrer");
+    }
     const styled = element as HTMLElement;
     styled.style?.removeProperty("user-select");
     styled.style?.removeProperty("-webkit-user-select");
@@ -512,11 +516,13 @@ export function rewriteRemoteImagesToProxy(html: string, options: ImageRewriteOp
       return proxied ? `url("${proxied}")` : match;
     });
     // image-set() carries its URLs as bare strings rather than url() tokens.
-    rewritten = rewritten.replace(CSS_IMAGE_SET_FUNCTION, (match, _webkit: string, args: string) =>
-      args.replace(CSS_QUOTED_STRING, (quoted, dq: string | undefined, sq: string | undefined) => {
+    rewritten = rewritten.replace(CSS_IMAGE_SET_FUNCTION, (_match, webkit: string | undefined, args: string) => {
+      const rewrittenArgs = args.replace(CSS_QUOTED_STRING, (quoted, dq: string | undefined, sq: string | undefined) => {
         const proxied = proxiedImageSource(dq ?? sq ?? "", options);
         return proxied ? `"${proxied}"` : quoted;
-      }));
+      });
+      return `${webkit ?? ""}image-set(${rewrittenArgs})`;
+    });
     if (rewritten !== style) element.setAttribute("style", rewritten);
   }
 

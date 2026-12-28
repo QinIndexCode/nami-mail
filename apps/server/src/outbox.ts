@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { domainToASCII } from "node:url";
 import { toUtcIsoTimestamp } from "./utc-time.js";
 import {
@@ -16,6 +16,29 @@ import type { DatabaseHandle } from "./db.js";
 export { deliveryFailureStatus } from "./delivery-failure.js";
 import { messagePayloadForRow, type MessageStorageRow } from "./message-storage.js";
 import { pruneExpiredOutboundSubmissions } from "./outbox-retention.js";
+import {
+  SUBMISSION_VERIFICATION_STATES,
+  canonicalRequest,
+  legacyRequestFingerprint,
+  normalizeDiagnostic,
+  normalizeStoredRequest,
+  normalizeVerification,
+  nullableString,
+  type OutboundSubmissionRequest,
+  type SubmissionDetails,
+  type SubmissionFailureDiagnostic,
+  type SubmissionFailurePhase,
+  type SubmissionVerificationDetails,
+  type SubmissionVerificationState,
+} from "./outbox-details.js";
+export {
+  SUBMISSION_VERIFICATION_STATES,
+  type OutboundSubmissionRequest,
+  type SubmissionFailureDiagnostic,
+  type SubmissionFailurePhase,
+  type SubmissionVerificationDetails,
+  type SubmissionVerificationState,
+};
 
 export const OUTBOUND_SUBMISSION_CRYPTO_VERSION = 1;
 
@@ -30,19 +53,6 @@ const messageIdKeyPurpose = "outbound-submission-message-id-v1";
 // describes); these re-exports keep the historical local names.
 export { OUTBOUND_SUBMISSION_STATUSES };
 export type { OutboundSubmission, OutboundSubmissionStatus };
-
-export type OutboundSubmissionRequest = {
-  to: string[];
-  cc?: string[];
-  bcc?: string[];
-  inReplyTo?: string;
-  references?: string[];
-  subject: string;
-  text: string;
-  html?: string;
-  discardDraftId?: string;
-  attachmentTokens: string[];
-};
 
 type StoredSubmission = {
   id: string;
@@ -65,40 +75,11 @@ type StoredSubmission = {
   send_at?: string | null;
 };
 
-type SubmissionDetails = {
-  rfcMessageId: string;
-  errorMessage: string | null;
-  providerMessageId: string | null;
-  postSubmitWarning: string | null;
-  recipientDelivery?: OutboundSubmission["recipientDelivery"];
-};
-
 export class SubmissionConflictError extends Error {
   constructor() {
     super("This send request is already associated with different message content.");
     this.name = "SubmissionConflictError";
   }
-}
-
-function canonicalRequest(request: OutboundSubmissionRequest): string {
-  // Keep a stable, explicit field order. It is a fingerprint only; the full
-  // request is retained separately so interrupted submissions remain auditable.
-  return JSON.stringify({
-    to: request.to,
-    cc: request.cc ?? [],
-    ...(request.bcc?.length ? { bcc: request.bcc } : {}),
-    inReplyTo: request.inReplyTo ?? null,
-    references: request.references ?? [],
-    subject: request.subject,
-    text: request.text,
-    html: request.html ?? null,
-    discardDraftId: request.discardDraftId ?? null,
-    attachmentTokens: request.attachmentTokens,
-  });
-}
-
-function legacyRequestFingerprint(request: OutboundSubmissionRequest): string {
-  return createHash("sha256").update(canonicalRequest(request), "utf8").digest("hex");
 }
 
 // Every derived key here depends only on (masterKey, purpose): crypto.ts's
@@ -143,41 +124,6 @@ function messageIdLookup(masterKey: Buffer, accountId: string, messageId: string
     `h1.${createHmac("sha256", key).update(accountId, "utf8").update("\0").update(messageId, "utf8").digest("base64url")}`);
 }
 
-function stringArray(value: unknown, field: string): string[] {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw new Error(`Stored outbound submission ${field} is invalid.`);
-  }
-  return value;
-}
-
-function nullableString(value: unknown, field: string): string | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value !== "string") throw new Error(`Stored outbound submission ${field} is invalid.`);
-  return value;
-}
-
-function normalizeStoredRequest(value: unknown): OutboundSubmissionRequest {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Stored outbound submission request is invalid.");
-  }
-  const item = value as Record<string, unknown>;
-  if (typeof item.subject !== "string" || typeof item.text !== "string") {
-    throw new Error("Stored outbound submission request is invalid.");
-  }
-  return {
-    to: stringArray(item.to, "recipients"),
-    cc: stringArray(item.cc ?? [], "Cc recipients"),
-    ...(item.bcc === undefined ? {} : { bcc: stringArray(item.bcc, "Bcc recipients") }),
-    ...(nullableString(item.inReplyTo, "In-Reply-To") !== undefined ? { inReplyTo: item.inReplyTo as string } : {}),
-    references: stringArray(item.references ?? [], "References"),
-    subject: item.subject,
-    text: item.text,
-    ...(nullableString(item.html, "HTML") !== undefined ? { html: item.html as string } : {}),
-    ...(nullableString(item.discardDraftId, "draft ID") !== undefined ? { discardDraftId: item.discardDraftId as string } : {}),
-    attachmentTokens: stringArray(item.attachmentTokens, "attachment tokens"),
-  };
-}
-
 function normalizeStoredDetails(value: unknown): SubmissionDetails {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Stored outbound submission details are invalid.");
@@ -189,8 +135,13 @@ function normalizeStoredDetails(value: unknown): SubmissionDetails {
   const errorMessage = nullableString(item.errorMessage, "error message") ?? null;
   const providerMessageId = nullableString(item.providerMessageId, "provider message ID") ?? null;
   const postSubmitWarning = nullableString(item.postSubmitWarning, "post-submit warning") ?? null;
+  const verification = normalizeVerification(item.verification);
+  const diagnostic = normalizeDiagnostic(item.diagnostic);
   return { rfcMessageId: item.rfcMessageId, errorMessage, providerMessageId, postSubmitWarning,
-    ...(item.recipientDelivery === undefined ? {} : { recipientDelivery: outboundRecipientDeliverySchema.parse(item.recipientDelivery) }) };
+    ...(item.recipientDelivery === undefined ? {} : { recipientDelivery: outboundRecipientDeliverySchema.parse(item.recipientDelivery) }),
+    ...(verification ? { verification } : {}),
+    ...(diagnostic ? { diagnostic } : {}),
+  };
 }
 
 /** Everything requestForRow/detailsForRow read — no more.
@@ -629,18 +580,27 @@ function updateSubmission(
     confirmedAt?: string | null;
     postSubmitWarning?: string | null;
     recipientDelivery?: OutboundSubmission["recipientDelivery"];
+    verification?: SubmissionVerificationDetails;
+    diagnostic?: SubmissionFailureDiagnostic;
   },
 ): OutboundSubmission {
   const current = submissionById(db, id);
   if (!current) throw new Error("Outbound submission not found.");
   const currentDetails = detailsForRow(current, masterKey);
   const has = (field: keyof typeof fields): boolean => Object.prototype.hasOwnProperty.call(fields, field);
+  // Auxiliary details must be carried forward on every status rewrite unless
+  // the caller explicitly replaces them; otherwise a confirmation/error update
+  // would silently erase the verification/diagnostic history.
+  const verification = has("verification") ? fields.verification : currentDetails.verification;
+  const diagnostic = has("diagnostic") ? fields.diagnostic : currentDetails.diagnostic;
   const details: SubmissionDetails = {
     rfcMessageId: currentDetails.rfcMessageId,
     errorMessage: has("errorMessage") ? fields.errorMessage ?? null : currentDetails.errorMessage,
     providerMessageId: has("providerMessageId") ? fields.providerMessageId ?? null : currentDetails.providerMessageId,
     postSubmitWarning: has("postSubmitWarning") ? fields.postSubmitWarning ?? null : currentDetails.postSubmitWarning,
     ...(fields.recipientDelivery ?? currentDetails.recipientDelivery ? { recipientDelivery: fields.recipientDelivery ?? currentDetails.recipientDelivery } : {}),
+    ...(verification ? { verification } : {}),
+    ...(diagnostic ? { diagnostic } : {}),
   };
   const now = new Date().toISOString();
   db.prepare(`
@@ -713,14 +673,8 @@ export function markSubmissionConfirmed(
   });
 }
 
-export function markSubmissionFailed(
-  db: DatabaseHandle,
-  masterKey: Buffer,
-  id: string,
-  errorCode: string,
-  errorMessage: string,
-): OutboundSubmission {
-  return updateSubmission(db, masterKey, id, { status: "failed", errorCode, errorMessage });
+export function markSubmissionFailed(db: DatabaseHandle, masterKey: Buffer, id: string, errorCode: string, errorMessage: string, diagnostic?: SubmissionFailureDiagnostic): OutboundSubmission {
+  return updateSubmission(db, masterKey, id, { status: "failed", errorCode, errorMessage, ...(diagnostic ? { diagnostic } : {}) });
 }
 
 /** Releases a submission after a known pre-acceptance failure with retries left. */
@@ -734,11 +688,17 @@ export function markSubmissionUnknownDelivery(
   id: string,
   errorCode: string,
   errorMessage: string,
+  diagnostic?: SubmissionFailureDiagnostic,
 ): OutboundSubmission {
   const current = submissionById(db, id);
   // A later write knows less: `submitted` may have committed while its read-back threw.
   if (current?.status === "submitted" || current?.status === "confirmed") return publicSubmission(current, masterKey);
-  return updateSubmission(db, masterKey, id, { status: "unknown_delivery", errorCode, errorMessage });
+  return updateSubmission(db, masterKey, id, {
+    status: "unknown_delivery",
+    errorCode,
+    errorMessage,
+    ...(diagnostic ? { diagnostic } : {}),
+  });
 }
 
 export function setSubmissionPostSubmitWarning(
@@ -750,6 +710,45 @@ export function setSubmissionPostSubmitWarning(
   const current = submissionById(db, id);
   if (!current) throw new Error("Outbound submission not found.");
   return updateSubmission(db, masterKey, id, { status: current.status, postSubmitWarning: warning });
+}
+
+/**
+ * Persists the latest Sent-folder verification conclusion inside encrypted
+ * details. This is an auxiliary observation, deliberately separate from the
+ * deliveryStatus state machine: `found` also advances status through
+ * markSubmissionConfirmed, while absent/unavailable never downgrade or upgrade
+ * it. A missing row is a no-op so a delayed background job cannot resurrect a
+ * deleted submission.
+ */
+export function recordSubmissionVerification(
+  db: DatabaseHandle,
+  masterKey: Buffer,
+  id: string,
+  verification: SubmissionVerificationDetails,
+): OutboundSubmission | undefined {
+  const current = submissionById(db, id);
+  if (!current) return undefined;
+  return updateSubmission(db, masterKey, id, { status: current.status, verification });
+}
+
+/** Reads the persisted verification block (tests/background jobs); undefined when never checked. */
+export function submissionVerificationForId(
+  db: DatabaseHandle,
+  masterKey: Buffer,
+  id: string,
+): SubmissionVerificationDetails | undefined {
+  const row = submissionById(db, id);
+  return row ? detailsForRow(row, masterKey).verification : undefined;
+}
+
+/** Reads the persisted failure-stage diagnostic; undefined for older/clean rows. */
+export function submissionFailureDiagnosticForId(
+  db: DatabaseHandle,
+  masterKey: Buffer,
+  id: string,
+): SubmissionFailureDiagnostic | undefined {
+  const row = submissionById(db, id);
+  return row ? detailsForRow(row, masterKey).diagnostic : undefined;
 }
 
 /** Converts an interrupted process-local SMTP attempt into a safe no-retry state. */

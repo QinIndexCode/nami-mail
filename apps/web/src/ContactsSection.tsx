@@ -224,15 +224,17 @@ export default function ContactsSection({ demoMode = false, initialContacts, onO
     setNotice(null);
     let removed = 0;
     let failed = 0;
+    const removedIds = new Set<string>();
     for (const contactId of ids) {
       try {
         if (!demoMode) await api.deleteContact(contactId);
+        removedIds.add(contactId);
         removed += 1;
       } catch {
         failed += 1;
       }
     }
-    setContacts((current) => current.filter((contact) => !ids.includes(contact.id)));
+    setContacts((current) => current.filter((contact) => !removedIds.has(contact.id)));
     contactsCache.refresh();
     setPendingBulkDelete(false);
     setSelectedIds(new Set());
@@ -442,13 +444,18 @@ export default function ContactsSection({ demoMode = false, initialContacts, onO
             )}
 
             {filteredContacts.length === 0 ? (
-              <div className="settings-empty-card">
+              <div
+                className="settings-empty-card"
+                // Match the paged list footprint (pinned height + its top margin)
+                // so narrowing a search to zero matches does not collapse the
+                // dialog and make it re-center/jump.
+                style={showToolbar ? { ...listScroll.style, marginTop: 13, marginBottom: 0 } : undefined}
+              >
                 <BookUser className="empty-icon" size={32} strokeWidth={1.5} />
                 <p>{showToolbar ? t("settings.contacts.noSearchResults") : (contacts.length === 0 ? t("settings.contacts.empty") : t("settings.contacts.noMatches"))}</p>
               </div>
             ) : (
-              <>
-                <div ref={listScroll.ref} className="contacts-list" style={listScroll.style}>
+              <div ref={listScroll.ref} className="contacts-list" style={listScroll.style}>
                   {pageContacts.map((contact, index) => {
                     const deleting = busyContactId === contact.id;
                     const selected = selectedIds.has(contact.id);
@@ -526,19 +533,25 @@ export default function ContactsSection({ demoMode = false, initialContacts, onO
                       </Fragment>
                     );
                   })}
-                </div>
-                {showToolbar && pageCount > 1 && (
-                  <div className="contacts-pager">
-                    <button className="secondary-button" type="button" disabled={controlsBusy || clampedPage <= 1} onClick={() => setPage(clampedPage - 1)} aria-label={t("settings.contacts.pagerPrevious")}>
-                      <ChevronLeft size={15} />{t("settings.contacts.pagerPrevious")}
-                    </button>
-                    <span className="contacts-pager-status" role="status">{t("settings.contacts.pagerLabel", { page: clampedPage, total: pageCount })}</span>
-                    <button className="secondary-button" type="button" disabled={controlsBusy || clampedPage >= pageCount} onClick={() => setPage(clampedPage + 1)} aria-label={t("settings.contacts.pagerNext")}>
-                      {t("settings.contacts.pagerNext")}<ChevronRight size={15} />
-                    </button>
-                  </div>
-                )}
-              </>
+              </div>
+            )}
+            {showToolbar && (
+              // Keep the pager slot mounted on a single page (e.g. a filtered
+              // result set), only hidden, so its reserved height prevents the
+              // dialog from shrinking while the search query changes.
+              <div
+                className="contacts-pager"
+                aria-hidden={pageCount <= 1 || undefined}
+                style={pageCount > 1 ? undefined : { visibility: "hidden" }}
+              >
+                <button className="secondary-button" type="button" disabled={controlsBusy || clampedPage <= 1} onClick={() => setPage(clampedPage - 1)} aria-label={t("settings.contacts.pagerPrevious")}>
+                  <ChevronLeft size={15} />{t("settings.contacts.pagerPrevious")}
+                </button>
+                <span className="contacts-pager-status" role="status">{t("settings.contacts.pagerLabel", { page: clampedPage, total: pageCount })}</span>
+                <button className="secondary-button" type="button" disabled={controlsBusy || clampedPage >= pageCount} onClick={() => setPage(clampedPage + 1)} aria-label={t("settings.contacts.pagerNext")}>
+                  {t("settings.contacts.pagerNext")}<ChevronRight size={15} />
+                </button>
+              </div>
             )}
 
             <div className="settings-inline-actions">

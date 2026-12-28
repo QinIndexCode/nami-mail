@@ -14,7 +14,7 @@ The installed build meets all of the following requirements:
 
 1. The installer provides a managed `namimail` command and PATH shim.
 2. A user may open normal NamiMail or use only the `service start` command to explicitly request AgentHost; queries and MCP itself never start Runtime implicitly.
-3. Every MCP client obtains an independent Ed25519 pairing and read-only account scope in visible NamiMail UI.
+3. Every MCP client obtains an independent Ed25519 pairing with an approved account-ID snapshot in visible NamiMail UI; access level defaults to `read-only` and is governed dynamically by desktop settings without re-pairing.
 4. The MCP child process uses stdio only and can connect only to a paired, current-user-SID-restricted named-pipe Broker.
 5. There is no HTTP, TCP, database-file, file-URI, environment-token, or other fallback channel.
 

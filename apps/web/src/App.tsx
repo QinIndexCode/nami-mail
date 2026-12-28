@@ -359,6 +359,11 @@ export default function App() {
   const [fatalError, setFatalError] = useState<MailErrorPresentation | null>(null);
   const [updatePromptOpen, setUpdatePromptOpen] = useState(false);
   const [preloadedAgentBootstrap, setPreloadedAgentBootstrap] = useState<AgentBootstrap | null>(null);
+  const agentBootstrapVersionRef = useRef(0);
+  const handleAgentConversationsMutated = useCallback(() => {
+    agentBootstrapVersionRef.current += 1;
+    setPreloadedAgentBootstrap((current) => current ? { ...current, conversations: [] } : current);
+  }, []);
   // The provider slice of the bootstrap, kept apart so the settings panel can publish
   // it when the splash preload never landed: patching the bootstrap in place was
   // dropped while it was null, pinning the AI-translation switch to startup state.
@@ -891,7 +896,9 @@ export default function App() {
       dismissSplash();
       return;
     }
+    const bootstrapVersion = agentBootstrapVersionRef.current;
     void api.agentBootstrap().then((value) => {
+      if (bootstrapVersion !== agentBootstrapVersionRef.current) return;
       // Cap stored conversations to the 50 most recent to bound memory.
       const capped: AgentBootstrap = { ...value, conversations: value.conversations.slice(0, 50) };
       setPreloadedAgentBootstrap(capped); setAgentProviderSnapshot(capped);
@@ -2754,10 +2761,11 @@ export default function App() {
           openAttachmentPreview={openAttachmentPreview}
         />
         </div>
-        {agentOpen && <Suspense fallback={<div className="agent-workspace-loading" role="status"><LoaderCircle className="spin" size={20} /><span>{t("agent.loading")}</span></div>}><AgentWorkspace accounts={accounts} messages={messages} currentMessage={selected ?? undefined} initialPrompt={agentLaunchIntent?.prompt} initialAutoSend={agentLaunchIntent?.autoSend} initialNewConversation={Boolean(agentLaunchIntent)} restoreFocusRef={agentLaunchButtonRef} demoMode={isDemo} overlayOpen={state.settingsOpen || Boolean(demoSource)} providerListVersion={agentProviderListVersion} onOpenModelSettings={() => actions.openSettingsTo("models")} preloadedBootstrap={preloadedAgentBootstrap ?? undefined} agentAccessLevel={settings.agentAccessLevel} onAgentAccessLevelChange={(level) => { void updateSettings({ agentAccessLevel: level }); }} onMailStateChanged={() => { requestRefresh(); }} onClose={() => {
+        {agentOpen && <Suspense fallback={<div className="agent-workspace-loading" role="status"><LoaderCircle className="spin" size={20} /><span>{t("agent.loading")}</span></div>}><AgentWorkspace accounts={accounts} messages={messages} currentMessage={selected ?? undefined} initialPrompt={agentLaunchIntent?.prompt} initialAutoSend={agentLaunchIntent?.autoSend} initialNewConversation={Boolean(agentLaunchIntent)} restoreFocusRef={agentLaunchButtonRef} demoMode={isDemo} overlayOpen={state.settingsOpen || Boolean(demoSource)} providerListVersion={agentProviderListVersion} onOpenModelSettings={() => actions.openSettingsTo("models")} preloadedBootstrap={preloadedAgentBootstrap ?? undefined} agentAccessLevel={settings.agentAccessLevel} onAgentAccessLevelChange={(level) => { void updateSettings({ agentAccessLevel: level }); }} onMailStateChanged={() => { requestRefresh(); }} onConversationsMutated={handleAgentConversationsMutated} onClose={() => {
           closeAgentWorkspace();
           // Refresh so the translation panel picks up provider changes made in the workspace.
-          if (!isDemo) void api.agentBootstrap().then((value) => { const capped: AgentBootstrap = { ...value, conversations: value.conversations.slice(0, 50) }; setPreloadedAgentBootstrap(capped); setAgentProviderSnapshot(capped); }).catch(() => undefined);
+          const bootstrapVersion = agentBootstrapVersionRef.current;
+          if (!isDemo) void api.agentBootstrap().then((value) => { if (bootstrapVersion !== agentBootstrapVersionRef.current) return; const capped: AgentBootstrap = { ...value, conversations: value.conversations.slice(0, 50) }; setPreloadedAgentBootstrap(capped); setAgentProviderSnapshot(capped); }).catch(() => undefined);
         }} onOpenMessage={handleAgentOpenMessage} /></Suspense>}
         {demoSource && <Suspense fallback={null}><DemoSourceDialog message={demoSource} onClose={closeDemoSource} /></Suspense>}
         <aside className="icon-rail" aria-label={t("navigation.management")}>

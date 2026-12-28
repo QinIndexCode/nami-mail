@@ -141,7 +141,22 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: SettingsRoute
     // hosts without an Agent service keep the runtime-time checks only.
     if (parsed.data.autoReply && activeAgentService) {
       try {
-        activeAgentService.validateAutoReplyProviders({ ...current.autoReply, ...parsed.data.autoReply });
+        // Only validate fields that are being changed by this patch. If a
+        // previously saved provider was later deleted, validating the merged
+        // snapshot would deadlock turning auto-reply off, switching modes, or
+        // repairing the other dropdown one field at a time.
+        const nextDecision = parsed.data.autoReply.decisionProviderId;
+        const nextDraft = parsed.data.autoReply.draftProviderId;
+        activeAgentService.validateAutoReplyProviders({
+          decisionProviderId:
+            nextDecision !== undefined && nextDecision !== current.autoReply.decisionProviderId
+              ? nextDecision
+              : undefined,
+          draftProviderId:
+            nextDraft !== undefined && nextDraft !== current.autoReply.draftProviderId
+              ? nextDraft
+              : undefined,
+        });
       } catch (error) {
         const message = error instanceof Error ? error.message : "自动回复模型配置无效。";
         return reply.code(400).send({ ok: false, code: ROUTE_ERROR_CODES.invalid_argument, message });

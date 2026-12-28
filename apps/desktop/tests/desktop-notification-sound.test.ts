@@ -72,33 +72,37 @@ test("caches the generated file and reuses it across calls", () => {
   assert.notEqual(getNotificationSoundFile("soft"), first);
 });
 
-function stubExec(outcome: "success" | "failure", seen: { command?: string; timeout?: number }): PlayerRunner {
-  return (command, options, callback) => {
-    seen.command = command;
-    seen.timeout = (options as { timeout?: number }).timeout;
+function stubExec(outcome: "success" | "failure", seen: { file?: string; args?: readonly string[]; env?: NodeJS.ProcessEnv; timeout?: number }): PlayerRunner {
+  return (file, args, options, callback) => {
+    seen.file = file;
+    seen.args = args;
+    seen.env = options.env;
+    seen.timeout = options.timeout;
     queueMicrotask(() => callback(outcome === "success" ? null : new Error("player failed")));
   };
 }
 
 test("playCustomNotificationSound resolves true after a successful playback", async () => {
-  const seen: { command?: string; timeout?: number } = {};
+  const seen: { file?: string; args?: readonly string[]; env?: NodeJS.ProcessEnv; timeout?: number } = {};
   const result = await playCustomNotificationSound("soft", stubExec("success", seen));
   assert.equal(result, true);
-  // Windows guards: the command targets the generated WAV and is hard-capped
-  // so a wedged player can never delay the notification indefinitely.
-  assert.ok(seen.command?.includes("nami-notification-soft.wav"));
+  // Windows guards: the sound path is passed via NAMI_SOUND_PATH (no shell
+  // interpolation) and the call is hard-capped so a wedged player can never
+  // delay the notification indefinitely.
+  assert.ok(seen.env?.NAMI_SOUND_PATH?.includes("nami-notification-soft.wav"));
+  assert.ok(seen.file && seen.file.length > 0);
   assert.equal(seen.timeout, 4000);
 });
 
 test("playCustomNotificationSound resolves false when the player fails", async () => {
-  const seen: { command?: string; timeout?: number } = {};
+  const seen: { file?: string; args?: readonly string[]; env?: NodeJS.ProcessEnv; timeout?: number } = {};
   const result = await playCustomNotificationSound("bright", stubExec("failure", seen));
   assert.equal(result, false);
 });
 
 test("warmUpNotificationSoundPlayer pre-starts the OS player without waiting", async () => {
   let completed = false;
-  warmUpNotificationSoundPlayer((_command, _options, callback) => {
+  warmUpNotificationSoundPlayer((_file, _args, _options, callback) => {
     completed = true;
     callback(null);
   });

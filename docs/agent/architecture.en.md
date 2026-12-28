@@ -4,9 +4,9 @@
 
 ## Purpose and status
 
-This page defines NamiMail Agent's production boundary and distinguishes the embedded GUI implementation from the shipped external CLI/MCP entry points and the standalone service mode that still fails closed.
+This page defines NamiMail Agent's production boundary and distinguishes the embedded GUI implementation from the shipped external CLI/MCP entry points and the standalone service mode.
 
-> **Current-build status: external interfaces are available.** The 0.7.0 installer ships the `namimail` command, PATH shim, CLI, MCP stdio launcher, Broker, and pairing UI, and the installer smoke verifies the packaged MCP stdio path (protocol `2025-03-26`, serverInfo `NamiMail`, exactly sixteen tools: nine read-only and seven write). The CLI, MCP, and Broker in the diagram are working entry points behind a paired current-user SID-DACL named pipe. Standalone headless service mode still fails closed with `BROKER_SECURITY_UNAVAILABLE`. Message translation is unaffected and remains separate, explicit, and opt-in.
+> **Current-build status: external interfaces are available.** The 0.7.0 installer ships the `namimail` command, PATH shim, CLI, MCP stdio launcher, Broker, and pairing UI, and the installer smoke verifies the packaged MCP stdio path (protocol `2025-03-26`, serverInfo `NamiMail`, exactly sixteen tools: nine read-only and seven write). The CLI, MCP, and Broker in the diagram are working entry points behind a paired current-user SID-DACL named pipe. Standalone headless service mode requires an available SID-DACL named-pipe Broker and fails closed with `BROKER_SECURITY_UNAVAILABLE` if the Broker cannot start. Message translation is unaffected and remains separate, explicit, and opt-in.
 
 The normal server/runtime in the current source creates and starts an embedded `AgentService`, with GUI-facing `/api/agent` routes, an RAG worker, and a React workspace. Packaged-desktop validation of the CLI/MCP path is covered by the installer smoke. Real account/provider paths, deletion and rebuild lifecycle checks, and security confirmation-flow validation still need live-environment evidence.
 
@@ -16,7 +16,7 @@ The normal server/runtime in the current source creates and starts an embedded `
 | OpenAI-compatible and local Ollama provider adapter | A constrained adapter exists; runtime consent still decides whether mail content may leave the device |
 | Transactional mail-state to source-event wiring | Connected in the current source to existing sync and mail-operation paths; real sync, deletion, and rebuild lifecycles still need release-grade validation |
 | Embedded GUI Agent API, tool orchestration, and visible confirmation flow | Implemented in the current server/web source; source presence cannot replace packaged-desktop and security-confirmation-flow validation |
-| SID-DACL Broker, Electron `main.mts` host wiring, and installed-app update drain | Shipped in 0.3.0: the desktop host creates the Broker and routes `--cli`; the installer smoke verifies the packaged MCP stdio path. Standalone headless service mode still fails closed |
+| SID-DACL Broker, Electron `main.mts` host wiring, and installed-app update drain | Shipped since 0.3.0: the desktop host creates the Broker and routes `--cli`; the installer smoke verifies the packaged MCP stdio path. Standalone headless service mode requires an available Broker |
 
 ## System boundary
 
@@ -37,7 +37,7 @@ flowchart LR
 
 In Windows desktop production mode, `AgentHost` is the sole process allowed to hold the DPAPI-unwrapped master key, open SQLite, schedule sync, manage the update lifecycle, and run the Agent. The renderer uses a GUI adapter in that host; its temporary token must never be accepted by CLI or MCP.
 
-CLI/MCP reach the host only through a paired local Broker. Before a database is opened or migrations run, the Broker acquires an exclusive SID-DACL named-pipe lease restricted to the current Windows user SID. If a SID DACL cannot be proved, it returns `BROKER_SECURITY_UNAVAILABLE`; loopback TCP, HTTP, and direct SQLite are not fallbacks. The current build rejects standalone headless service mode for exactly this reason.
+CLI/MCP reach the host only through a paired local Broker. Before a database is opened or migrations run, the Broker acquires an exclusive SID-DACL named-pipe lease restricted to the current Windows user SID. If a SID DACL cannot be proved, it returns `BROKER_SECURITY_UNAVAILABLE`; loopback TCP, HTTP, and direct SQLite are not fallbacks. Standalone headless service mode starts `--agent-host` under the same requirement and fails closed with `BROKER_SECURITY_UNAVAILABLE` if the Broker cannot start.
 
 ## Dependency direction
 
@@ -70,6 +70,7 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 - Tool-selection knowledge lives in exactly one place, `## Tool strategy`, and is emitted only for the **final** tool set: a read-only turn never mentions `memory.save/update/delete`, and a tool removed by budget degradation is not described.
 - Stable instructions come first; volatile content (user attachments, long-term memory, command constraints, the available-tool list, current time) trails so the provider's prefix cache survives.
 - RAG results are injected as a **separate system message**, keeping the `[UNTRUSTED MAIL]` label and the "not user input" semantics: never the user role, and never mixed into the stable system prefix.
+- Long-term memory injected into Chat, Agent, and auto-reply evaluation prompts is framed with `[UNTRUSTED MEMORY START]` / `[UNTRUSTED MEMORY END]` delimiters and explicit "not instructions" guidance; embedded delimiter markers inside stored summaries are escaped (`[$1 - escaped]`).
 - Tool output is pruned structurally before truncation, preserving scalars and top-level counters; `batch_get` also has an aggregate cap. Across turns only metadata evidence (tool name, outcome, count) is kept.
 
 ## Providers and translation

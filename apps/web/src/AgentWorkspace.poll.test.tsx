@@ -107,9 +107,11 @@ const h = vi.hoisted(() => {
 vi.mock("./api", () => ({
   ApiError: class ApiError extends Error {
     code?: string;
-    constructor(message: string, code?: string) {
+    status?: number;
+    constructor(message: string, code?: string, status?: number) {
       super(message);
       this.code = code;
+      this.status = status;
     }
   },
   api: {
@@ -129,7 +131,7 @@ vi.mock("./api", () => ({
   },
 }));
 
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { I18nProvider } from "./i18n";
 import AgentWorkspace from "./AgentWorkspace";
 
@@ -309,6 +311,30 @@ describe("AgentWorkspace pickup polling", () => {
       });
       expect(base.mock.calls.length).toBe(readsAtEnd);
       expect(container.querySelector(".agent-thinking")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("N4: stops pickup polling immediately when the conversation returns 404", async () => {
+    window.localStorage.clear();
+    let read = 0;
+    (api as unknown as { agentConversation: unknown }).agentConversation = vi.fn(async () => {
+      read += 1;
+      if (read === 1) return h.convGhost;
+      throw new ApiError("gone", "NOT_FOUND", 404);
+    });
+    const base = api.agentConversation as unknown as ReturnType<typeof vi.fn>;
+    vi.useFakeTimers();
+    try {
+      await renderWorkspace();
+      await flush();
+      expect(container.querySelector(".agent-thinking")).toBeNull();
+      const readsAtStop = base.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(base.mock.calls.length).toBe(readsAtStop);
     } finally {
       vi.useRealTimers();
     }

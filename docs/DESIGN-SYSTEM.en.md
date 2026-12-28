@@ -1,13 +1,13 @@
 # Design System
 
 This document defines the **visual baselines** the UI must follow. Until now the visual rules were scattered across style modules,
-never collected into one place; `apps/web/src/styles.css` itself is only a 30-line `@import` index and the actual rules live in the 30 modules under `apps/web/src/styles/`, which is how the same layer ended up with
+never collected into one place; `apps/web/src/styles.css` itself is only a 32-line `@import` index and the actual rules live in the 32 modules under `apps/web/src/styles/`, which is how the same layer ended up with
 several different shadows and the same kind of text with several different sizes: each local pass
 converged while the whole drifted. Read this before changing styles.
 
-- Source of truth for styles: the modules under `apps/web/src/styles/`; `apps/web/src/styles.css` is only the 30-line `@import` index, and aggregate size is held by the ratchet in `styles-size.test.ts`
+- Source of truth for styles: the modules under `apps/web/src/styles/`; `apps/web/src/styles.css` is only the 32-line `@import` index, and aggregate size is held by the ratchet in `styles-size.test.ts`
 - Themes: `:root` (light) and `:root[data-theme=dark]`, with semantic tokens defined in pairs
-- How to verify a visual change: `npm run test:e2e` (four specs, including geometry), `npm run smoke:desktop`, and the tests that assert against the stylesheet
+- How to verify a visual change: `npm run test:e2e` (five specs, including geometry), `npm run smoke:desktop`, and the tests that assert against the stylesheet
 
 The current visual direction uses neutral panels, thin borders, and restrained selection states.
 Interface headings and controls use the system sans-serif stack in `--font-ui`; mail bodies keep
@@ -168,7 +168,7 @@ explain why in a comment.
 
 ### Semantic colours: deliberately desaturated "ink" tones
 `--danger` `--success` `--warning` `--info` are muted on purpose
-(light `#b43838` / `#347a4a` / `#b67816` / `#4f7294`). The dark theme is **not a plain inversion** —
+(current light values `#b03737` / `#2f6d42` / `#81550d` / `#456381`; see the 2026-10-06 tint-contrast adjustment below). The dark theme is **not a plain inversion** —
 it brightens and re-tunes saturation (`#e47070` / `#75b98a` / `#d49233` / `#7ba1c4`). Keep it.
 
 ### Accent colours: must live in the same saturation band

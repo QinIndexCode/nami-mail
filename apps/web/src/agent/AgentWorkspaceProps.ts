@@ -31,4 +31,7 @@ export type AgentWorkspaceProps = {
   /** Notified when an agent tool mutates primary mail state (flags, moves) so
    *  the mail list can refresh instead of lagging behind the conversation. */
   onMailStateChanged?: () => void;
+  /** Notified when conversations are created, renamed, or deleted so App can
+   *  invalidate its preloaded bootstrap snapshot cache. */
+  onConversationsMutated?: () => void;
 };

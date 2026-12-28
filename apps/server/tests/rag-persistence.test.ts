@@ -358,6 +358,44 @@ describe("Persisted RAG lexical index", () => {
     await second.stop();
   });
 
+  it("yields to the event loop in repairRemoteIdLookup even when every page is already repaired", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    applyAgentStoreSchema(db);
+    const context = setup(db, masterKey);
+    const pageCount = 40;
+    for (let index = 1; index <= pageCount; index += 1) {
+      const id = `message-${String(index).padStart(3, "0")}`;
+      insertMessage(db, id, index, `Project review ${index}`, `Approved project review body ${index}.`);
+      db.prepare("UPDATE messages SET remote_id_lookup = ? WHERE id = ?").run(`h1.stable-${index}`, id);
+      context.outbox.enqueue({
+        lease: context.lease,
+        event: upsertEvent(context.lease, id, `revision-${index}`, `source-upsert-${index}`),
+      });
+    }
+    const first = new AgentRagWorker({ db, masterKey, lifecycle: context.lifecycle, sourceEvents: context.outbox });
+    await first.drainOnce(pageCount);
+    await first.stop();
+
+    const second = new AgentRagWorker({ db, masterKey, lifecycle: context.lifecycle, sourceEvents: context.outbox });
+    const getSpy = vi.spyOn(
+      (second as unknown as { pageStore: EncryptedRagPageStore }).pageStore,
+      "get",
+    );
+    const setImmediateSpy = vi.spyOn(globalThis, "setImmediate");
+    try {
+      const lease = context.lifecycle.acquireLease("account-1");
+      await (second as unknown as { repairRemoteIdLookup: (targetLease: typeof lease) => Promise<void> }).repairRemoteIdLookup(lease);
+      expect(getSpy).toHaveBeenCalledTimes(pageCount);
+      expect(setImmediateSpy).toHaveBeenCalled();
+    } finally {
+      setImmediateSpy.mockRestore();
+      getSpy.mockRestore();
+      await second.stop();
+    }
+  });
+
   it("caches decrypted pages so a repeated read on the same store skips re-decryption", async () => {
     db = openDatabase(":memory:");
     masterKey = randomBytes(32);

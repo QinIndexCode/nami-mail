@@ -24,24 +24,24 @@ These sixteen tools (nine read-only plus seven write) are the complete External 
 | `folders.list` | `folders list --account <accountId>` | `namimail_folders_list` | `{ "accountId": "..." }` | `read:folders` |
 | `messages.list` | `messages list` | `namimail_messages_list` | Optional `mailbox`, `unread`, `flagged`, `sender`, `after`, `before`, `limit`, `cursor` | `read:messages` |
 | `messages.search` | `messages search` | `namimail_messages_search` | `query` (required), optional `accountId`, `mailbox`, `subject`, `hasAttachments`, `after`, `before`, `limit`, `cursor` | `read:messages` |
-| `mail.summarize` | `mail summarize` | `namimail_mail_summarize` | Optional `mailbox`, `unread`, `sender`, `after`, `before`, `limit` | `read:messages` |
+| `mail.summarize` | `mail summarize` | `namimail_mail_summarize` | Optional `mailbox`, `unread`, `sender`, `after`, `before`, `cursor`, `limit` | `read:messages` |
 | `messages.get` | `messages get --message <messageId>` | `namimail_message_get` | `{ "messageId": "..." }` | `read:messages` |
 | `messages.batch_get` | `messages batch-get --message <id1,id2,...>` | `namimail_messages_batch_get` | `{ "messageIds": ["...", ...] }` (1..10) | `read:messages` |
 | `threads.get` | `threads get --thread <threadId>` | `namimail_threads_get` | `{ "threadId": "..." }` | `read:messages` |
 | `attachments.list` | `attachments list --message <messageId>` | `namimail_attachments_list` | `{ "messageId": "..." }` | `read:attachments` |
-| `mail.draft.create` | `draft create` | `namimail_draft_create` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
-| `mail.draft.update` | `draft update` | `namimail_draft_update` | `{ "draftId": "...", "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
+| `mail.draft.create` | `draft create` | `namimail_draft_create` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
+| `mail.draft.update` | `draft update` | `namimail_draft_update` | `{ "draftId": "...", "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
 | `mail.draft.delete` | `draft delete` | `namimail_draft_delete` | `{ "accountId": "...", "draftId": "..." }` | `write:drafts` |
 | `messages.move` | `messages move` | `namimail_messages_move` | `{ "messageId": "...", "target": "archive" \| "trash" }` or `{ "messageId": "...", "folder": "<folder path>" }` (exactly one) | `write:mail` |
 | `messages.set-flag` | `messages set-flag` | `namimail_messages_set_flag` | `{ "messageId": "...", "flag": "seen" \| "flagged", "value": true \| false }` | `write:mail` |
-| `messages.send` | `messages send` | `namimail_messages_send` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:mail` |
-| `mail.reply` | `mail reply` | `namimail_mail_reply` | `{ "accountId": "...", "messageId": "...", "to"?, "cc"?, "subject"?, "text": "...", "attachmentTokens"? }` | `write:mail` + `read:messages` |
+| `messages.send` | `messages send` | `namimail_messages_send` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:mail` |
+| `mail.reply` | `mail reply` | `namimail_mail_reply` | `{ "accountId": "...", "messageId": "...", "to"?, "cc"?, "bcc"?, "subject"?, "text": "...", "attachmentTokens"? }` | `write:mail` + `read:messages` |
 
-`after` and `before` must be ISO 8601 timestamps with offsets, and `before` must not precede `after`; `limit` is validated per operation: `messages.list` accepts `1..50` (default 20), `messages.search` accepts `1..20` (default 10), and `mail.summarize` accepts `1..10` (default 5). The host bounds message and thread bodies. The attachment operation returns metadata only and never exports a file.
+`after` and `before` accept ISO 8601 timestamps with offsets (bare dates are normalized to UTC midnight and offset-less timestamps to UTC), and `before` must not precede `after`; `limit` is validated per operation: `messages.list` accepts `1..50` (default 20), `messages.search` accepts `1..20` (default 10), and `mail.summarize` accepts `1..10` (default 5). `bcc` is supported by the shared contract and MCP tools, while the CLI does not currently accept `--bcc`. The host bounds message and thread bodies. The attachment operation returns metadata only and never exports a file.
 
 ## Write Operations and Permission Levels
 
-The external CLI and external MCP each configure their access level independently in the "Permissions" group of the desktop settings (`agentCliAccessLevel` and `agentMcpAccessLevel`, both `read-only` by default), using the same levels as the built-in Agent: `read-only` / `send-confirmed` / `full-access`.
+The external CLI and external MCP each configure their access level independently in Settings → External Connections, on the CLI and MCP tabs ("CLI Access Level" and "MCP Access Level"; `agentCliAccessLevel` and `agentMcpAccessLevel`, both `read-only` by default), using the same levels as the built-in Agent: `read-only` / `send-confirmed` / `full-access`.
 
 - `read-only`: all seven write tools are unavailable and return `PERMISSION_DENIED`; the nine read-only tools are available at every level and never require confirmation.
 - `send-confirmed`: every write (draft create/update/delete, move, set-flag, send, reply) pops a visible, one-time, immutable confirmation in the Nami Mail desktop app before it runs.
@@ -51,15 +51,15 @@ Permission decisions live in the host: the host constructs the external caller's
 
 ## Versioned Success Data
 
-Every successful response `data` is strictly validated by the shared v1 schema and cannot contain unknown fields. CLI JSON and MCP `structureContent.data` use the same shapes:
+Every successful response `data` is strictly validated by the shared v1 schema and cannot contain unknown fields. CLI JSON and MCP `structuredContent.data` use the same shapes:
 
 | Tool | `data` shape | Principal fields |
 | --- | --- | --- |
-| `accounts.list` | `{ "accounts": [...] }` | Each entry has `id`, `email`, `provider`, `displayName`, `status`, and `lastSyncedAt`. |
-| `folders.list` | `{ "folders": [...] }` | Each entry has `accountId`, `path`, `name`, `specialUse`, `total`, and `unseen`. |
+| `accounts.list` | `{ "accounts": [...], "truncated": boolean }` | Each entry has `id`, `email`, `provider`, `displayName`, `status`, and `lastSyncedAt`. |
+| `folders.list` | `{ "folders": [...], "truncated": boolean }` | Each entry has `accountId`, `path`, `name`, `specialUse`, `total`, and `unseen`. |
 | `messages.list` | `{ "messages": [...], "nextCursor"?, "truncated": boolean }` | Metadata has `id`, `accountId`, `mailbox`, `threadId`, `subject`, `from`, `sentAt`, `snippet`, `flags`, and `hasAttachments`. |
 | `messages.search` | `{ "query": string, "messages": [...], "total": number, "nextCursor"?, "searchedFrom": string \| null, "newestLocalAt": string \| null, "truncated": boolean }` | Items share the `messages.list` shape, but `snippet` is a bounded excerpt centred on the keyword; `searchedFrom` reports the window actually applied and `newestLocalAt` how current the local copy is. |
-| `mail.summarize` | `{ "messages": [...], "truncated": boolean }` | Each entry has `messageId`, `threadId`, `mailbox`, `subject`, `from`, `sentAt`, and a bounded `excerpt`. |
+| `mail.summarize` | `{ "messages": [...], "truncated": boolean, "nextCursor"? }` | Each entry has `messageId`, `threadId`, `mailbox`, `subject`, `from`, `sentAt`, and a bounded `excerpt`. |
 | `messages.get` | `{ "message": { ... } }` | Message detail adds `to`, `cc`, plain-text `text`, and `bodyTruncated` to metadata. |
 | `messages.batch_get` | `{ "messages": [...], "notFound": [...], "truncated"?, "omittedBodyCount"?, "omittedMessageCount"? }` | `messages` contains the bounded message detail above (1..10); `notFound` lists requested ids that could not be located. Each call has an aggregate cap of about 1,500 tokens: entries whose body does not fit still return the full metadata shape with an empty `text` and `bodyTruncated: true` (counted in `omittedBodyCount`); entries whose metadata does not fit are omitted entirely and counted in `omittedMessageCount`, with `truncated: true`. |
 | `threads.get` | `{ "threadId": "...", "messages": [...], "truncated": boolean }` | `messages` contains the bounded message detail above. |
@@ -89,7 +89,7 @@ A successful response has `success: true` and `error: null`; a failure has `succ
 | `PAIRING_REQUIRED` / `PAIRING_REVOKED` | Complete or repeat pairing in the visible Nami Mail window. |
 | `BROKER_AUTHENTICATION_FAILED` / `BROKER_REPLAY_DETECTED` | Stop calling, inspect local client secure storage, and revoke/re-pair when necessary; never downgrade to HTTP. |
 | `SCOPE_DENIED` / `PERMISSION_DENIED` | The target account is outside scope, or the caller's level/scopes are insufficient or exceed the configured level; adjust the permission settings, or perform the action in the desktop app. |
-| `TOOL_INPUT_INVALID` / `NOT_SUPPORTED` | Follow this page and the MCP `tools/list` schema; `NOT_SUPPORTED` means the tool is not available to external callers. Remove unsupported fields or operations. |
+| `TOOL_INPUT_INVALID` / `NOT_SUPPORTED` | Follow this page and the MCP `tools/list` schema; `NOT_SUPPORTED` means the tool is not available to external callers, or the host cannot currently show a desktop confirmation (retryable). Remove unsupported fields or operations. |
 
 Errors, audit data, and support reports must not contain mail bodies, attachments, OAuth tokens, passwords, private keys, database paths, or the local API token.
 

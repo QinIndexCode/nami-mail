@@ -38,11 +38,11 @@ When a newer stable version is found, the app offers three choices:
 - **Skip this version**: stop offering that version and clear any downloaded update cache for it.
 - **Remind me later**: choose a reminder in one hour, one day, one week, or 30 days.
 
-Before installation, updates check the version, asset name, size, SHA-512, and release trust chain. The app also closes its local service and outbound queue safely. On success it attempts to remove the update ZIP and temporary extraction directory. Windows file locks can defer cleanup until the next launch; this does not affect installed mail data. A failed update should leave the app usable and show an actionable error. Do not download a replacement ZIP from an unknown link.
+Before installation, updates check the version, asset name, size, SHA-512, and release trust chain. The app also closes its local service and outbound queue safely. On success it attempts to remove the update ZIP and temporary extraction directory. Windows file locks can defer cleanup until a later update check resolves an offered version (not on startup), which sweeps unreferenced version cache directories on a best-effort basis and only logs failures; this does not affect installed mail data. A failed update should leave the app usable and show an actionable error. Do not download a replacement ZIP from an unknown link.
 
 ## Local Data, Closing, and Uninstalling
 
-Desktop data is stored under `%APPDATA%\Nami Mail` for the current Windows user, not in the installation directory. Sensitive mail data, credentials, OAuth refresh tokens, the outbound queue, and outbound attachments use application-layer encryption. The Windows master key is protected with the current user's DPAPI. Read [privacy and local data](PRIVACY.en.md) for encryption scope, plaintext metadata, and threat boundaries.
+Desktop data is stored under `%APPDATA%\Nami Mail` for the current Windows user, not in the installation directory. Since 0.6.0 the database file itself is encrypted with SQLite3MultipleCiphers (ChaCha20-Poly1305 by default), and sensitive mail data, credentials, OAuth refresh tokens, the outbound queue, and outbound attachments also use application-layer encryption. The Windows master key is protected with the current user's DPAPI. Read [privacy and local data](PRIVACY.en.md) for encryption scope, plaintext metadata, and threat boundaries.
 
 When you close the window, the app setting determines whether it exits or minimizes to the tray. Minimizing to the tray keeps synchronization running; exiting or updating shuts down the local service cleanly first.
 

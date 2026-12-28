@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CalendarClock, Check, ChevronLeft, ChevronRight, CircleAlert, Eye, LoaderCircle, Mail, PenLine, RefreshCw, Send, X } from "lucide-react";
-import { recoverSubmissionDraft } from "./dataRecoveryApi";
+import { recoverSubmissionDraft, verifySubmissionSent, type SentVerificationState } from "./dataRecoveryApi";
 import type { ComposeDraft } from "./mailUi";
 import { mailErrorMessage, mailErrorToastMessage } from "./errorPresentation";
 import { translate, type Translate, useI18n } from "./i18n";
@@ -82,6 +82,18 @@ function statusIcon(deliveryStatus: OutboundSubmission["deliveryStatus"]): React
   return <Send size={13} />;
 }
 
+function verificationNoteText(tone: SentVerificationState, t: Translate): string {
+  if (tone === "found") return t("sending.modal.verifyFound");
+  if (tone === "absent") return t("sending.modal.verifyAbsent");
+  return t("sending.modal.verifyUnavailable");
+}
+
+function verificationNoteIcon(tone: SentVerificationState): ReactNode {
+  if (tone === "found") return <Check size={12} />;
+  if (tone === "absent") return <CircleAlert size={12} />;
+  return <RefreshCw size={12} />;
+}
+
 const FILTER_OPTIONS = ["all", "active", "attention", "confirmed"] as const;
 type SubmissionFilter = (typeof FILTER_OPTIONS)[number];
 
@@ -104,6 +116,10 @@ export default function SendingStatusModal({
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [actionErrors, setActionErrors] = useState<Readonly<Record<string, string>>>({});
+  // Per-row conclusion of the single-message Sent check (E). This is local
+  // feedback for the current modal session; the durable copy lives in the
+  // server's encrypted ledger details.
+  const [verificationNotes, setVerificationNotes] = useState<Readonly<Record<string, SentVerificationState>>>({});
   const [confirmReplacement, setConfirmReplacement] = useState<OutboundSubmission | null>(null);
   const [detailsSubmission, setDetailsSubmission] = useState<OutboundSubmission | null>(null);
   const [filter, setFilter] = useState<SubmissionFilter>("all");
@@ -200,7 +216,26 @@ export default function SendingStatusModal({
 
   const syncSent = async (submission: OutboundSubmission) => {
     await runRecordAction(submission, async () => {
-      await onSyncAccount(submission.accountId);
+      setVerificationNotes((current) => {
+        if (!current[submission.id]) return current;
+        const next = { ...current };
+        delete next[submission.id];
+        return next;
+      });
+      const demo = new URLSearchParams(window.location.search).get("demo") === "1";
+      if (demo) {
+        // Demo mode has no local API: preserve the simulated full-sync path.
+        await onSyncAccount(submission.accountId);
+        await onRefresh();
+        return;
+      }
+      // E: verify this exact Message-ID over IMAP first. The endpoint returns
+      // the three business states with HTTP 200 (including unavailable), so a
+      // failed mailbox check lands as a neutral note, not a red action error.
+      const result = await verifySubmissionSent(submission.id);
+      setVerificationNotes((current) => ({ ...current, [submission.id]: result.verification.state }));
+      // Re-read the ledger after every conclusive check: `found` has just
+      // transitioned the row to confirmed; absent/unavailable keep the status.
       await onRefresh();
     });
   };
@@ -283,13 +318,14 @@ export default function SendingStatusModal({
               const presentation = submissionStatusPresentation(submission.deliveryStatus, t);
               const recipients = recipientSummary(submission.recipients, 3, t);
               const title = submission.subject || t("sending.modal.untitled");
-              const canSync = submission.deliveryStatus === "unknown_delivery" || submission.deliveryStatus === "submitted";
+              const canSync = submission.deliveryStatus === "unknown_delivery" || submission.deliveryStatus === "submitted" || submission.deliveryStatus === "failed";
               const canCreate = submission.deliveryStatus === "unknown_delivery" || submission.deliveryStatus === "failed" || hasRejectedRecipients(submission);
               const isPendingScheduled = submission.deliveryStatus === "pending" && Boolean(submission.sendAt);
               const isOverdueScheduled = isPendingScheduled && submission.sendAt !== null && new Date(submission.sendAt).getTime() < Date.now();
               const statusMessage = submissionNoticeMessage(submission, t, accountById.get(submission.accountId)?.provider);
               const recordBusy = busyIds.has(submission.id);
               const actionError = actionErrors[submission.id];
+              const verificationNote = verificationNotes[submission.id];
               return (
                 <div className={`sending-status-row tone-${presentation.tone}`} key={submission.id} role="listitem">
                   <div className="sending-status-row-main">
@@ -306,6 +342,11 @@ export default function SendingStatusModal({
                       )}
                       {statusMessage && <small className="sending-status-row-message">{statusMessage}</small>}
                       {actionError && <small className="sending-status-row-action-error" role="alert"><CircleAlert size={12} />{actionError}</small>}
+                      {verificationNote && (
+                        <small className={`sending-status-row-verification tone-${verificationNote}`} role="status">
+                          {verificationNoteIcon(verificationNote)}{verificationNoteText(verificationNote, t)}
+                        </small>
+                      )}
                     </div>
                     <time dateTime={submission.updatedAt} className="sending-status-row-time">{formatSubmissionTime(submission.updatedAt, formatDate, t)}</time>
                     <div className="sending-status-row-actions">
@@ -387,10 +428,16 @@ export default function SendingStatusModal({
               {actionErrors[detailsSubmission.id] && (
                 <div className="sending-status-details-action-error" role="alert"><CircleAlert size={14} />{actionErrors[detailsSubmission.id]}</div>
               )}
+              {verificationNotes[detailsSubmission.id] && (
+                <div className={`sending-status-details-verification tone-${verificationNotes[detailsSubmission.id]}`} role="status">
+                  {verificationNoteIcon(verificationNotes[detailsSubmission.id])}
+                  {verificationNoteText(verificationNotes[detailsSubmission.id], t)}
+                </div>
+              )}
               <div className="sending-status-details-actions">
                 <button className="secondary-button" type="button" onClick={closeDetails}>{t("sending.modal.closeDetails")}</button>
                 {(() => {
-                  const detailsCanSync = detailsSubmission.deliveryStatus === "unknown_delivery" || detailsSubmission.deliveryStatus === "submitted";
+                  const detailsCanSync = detailsSubmission.deliveryStatus === "unknown_delivery" || detailsSubmission.deliveryStatus === "submitted" || detailsSubmission.deliveryStatus === "failed";
                   const detailsCanCreate = detailsSubmission.deliveryStatus === "unknown_delivery" || detailsSubmission.deliveryStatus === "failed" || hasRejectedRecipients(detailsSubmission);
                   const detailsPendingScheduled = detailsSubmission.deliveryStatus === "pending" && Boolean(detailsSubmission.sendAt);
                   const detailsBusy = busyIds.has(detailsSubmission.id);

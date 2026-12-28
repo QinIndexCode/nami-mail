@@ -24,24 +24,24 @@ Nami Mail 外部 Mail v1 是 Windows 桌面版提供的本机、已配对接口�
 | `folders.list` | `folders list --account <accountId>` | `namimail_folders_list` | `{ "accountId": "..." }` | `read:folders` |
 | `messages.list` | `messages list` | `namimail_messages_list` | 可选 `mailbox`、`unread`、`flagged`、`sender`、`after`、`before`、`limit`、`cursor` | `read:messages` |
 | `messages.search` | `messages search` | `namimail_messages_search` | `query`（必填）、可选 `accountId`、`mailbox`、`subject`、`hasAttachments`、`after`、`before`、`limit`、`cursor` | `read:messages` |
-| `mail.summarize` | `mail summarize` | `namimail_mail_summarize` | 可选 `mailbox`、`unread`、`sender`、`after`、`before`、`limit` | `read:messages` |
+| `mail.summarize` | `mail summarize` | `namimail_mail_summarize` | 可选 `mailbox`、`unread`、`sender`、`after`、`before`、`cursor`、`limit` | `read:messages` |
 | `messages.get` | `messages get --message <messageId>` | `namimail_message_get` | `{ "messageId": "..." }` | `read:messages` |
 | `messages.batch_get` | `messages batch-get --message <id1,id2,...>` | `namimail_messages_batch_get` | `{ "messageIds": ["...", ...] }`（1..10） | `read:messages` |
 | `threads.get` | `threads get --thread <threadId>` | `namimail_threads_get` | `{ "threadId": "..." }` | `read:messages` |
 | `attachments.list` | `attachments list --message <messageId>` | `namimail_attachments_list` | `{ "messageId": "..." }` | `read:attachments` |
-| `mail.draft.create` | `draft create` | `namimail_draft_create` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
-| `mail.draft.update` | `draft update` | `namimail_draft_update` | `{ "draftId": "...", "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
+| `mail.draft.create` | `draft create` | `namimail_draft_create` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
+| `mail.draft.update` | `draft update` | `namimail_draft_update` | `{ "draftId": "...", "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:drafts` |
 | `mail.draft.delete` | `draft delete` | `namimail_draft_delete` | `{ "accountId": "...", "draftId": "..." }` | `write:drafts` |
 | `messages.move` | `messages move` | `namimail_messages_move` | `{ "messageId": "...", "target": "archive" \| "trash" }` 或 `{ "messageId": "...", "folder": "<文件夹路径>" }`（二选一） | `write:mail` |
 | `messages.set-flag` | `messages set-flag` | `namimail_messages_set_flag` | `{ "messageId": "...", "flag": "seen" \| "flagged", "value": true \| false }` | `write:mail` |
-| `messages.send` | `messages send` | `namimail_messages_send` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:mail` |
-| `mail.reply` | `mail reply` | `namimail_mail_reply` | `{ "accountId": "...", "messageId": "...", "to"?, "cc"?, "subject"?, "text": "...", "attachmentTokens"? }` | `write:mail` + `read:messages` |
+| `messages.send` | `messages send` | `namimail_messages_send` | `{ "accountId": "...", "to": [{ "address": "...", "name"? }], "cc"?, "bcc"?, "subject": "...", "text": "...", "attachmentTokens"? }` | `write:mail` |
+| `mail.reply` | `mail reply` | `namimail_mail_reply` | `{ "accountId": "...", "messageId": "...", "to"?, "cc"?, "bcc"?, "subject"?, "text": "...", "attachmentTokens"? }` | `write:mail` + `read:messages` |
 
-`after` 和 `before` 必须是带时区的 ISO 8601 时间，且 `before` 不得早于 `after`；`limit` 按操作分档校验：`messages.list` 支持 `1..50`（默认 20），`messages.search` 支持 `1..20`（默认 10），`mail.summarize` 支持 `1..10`（默认 5）。正文和线程正文由宿主限制长度，附件操作只返回元数据，不导出文件。
+`after` 和 `before` 接受带时区的 ISO 8601 时间（纯日期按 UTC 零点、无时区时间按 UTC 归一化），且 `before` 不得早于 `after`；`limit` 按操作分档校验：`messages.list` 支持 `1..50`（默认 20），`messages.search` 支持 `1..20`（默认 10），`mail.summarize` 支持 `1..10`（默认 5）。`bcc` 由共享契约与 MCP 工具支持，当前 CLI 暂不接受 `--bcc`。正文和线程正文由宿主限制长度，附件操作只返回元数据，不导出文件。
 
 ## 写操作与权限档位
 
-外部 CLI 与外部 MCP 在桌面应用设置界面"权限"分组中各自独立配置访问级别（`agentCliAccessLevel` 与 `agentMcpAccessLevel`，默认均 `read-only`），档位与内置 Agent 相同：`read-only` / `send-confirmed` / `full-access`。
+外部 CLI 与外部 MCP 在桌面应用设置界面的「外部连接」分区（CLI 与 MCP 标签页，分别为「CLI 访问权限」与「MCP 访问权限」）中各自独立配置访问级别（`agentCliAccessLevel` 与 `agentMcpAccessLevel`，默认均 `read-only`），档位与内置 Agent 相同：`read-only` / `send-confirmed` / `full-access`。
 
 - `read-only`：7 个写工具均不可用，调用返回 `PERMISSION_DENIED`；9 个只读工具在任何档位都可用且无需确认。
 - `send-confirmed`：每次写操作（草稿创建/更新/删除、移动、标记、发送、回复）都在 Nami Mail 桌面端弹出可见的一次性不可变确认，批准后执行。
@@ -51,15 +51,15 @@ Nami Mail 外部 Mail v1 是 Windows 桌面版提供的本机、已配对接口�
 
 ## 版本化成功数据
 
-每项成功响应的 `data` 都由 v1 共享 schema 严格校验，不能出现未知字段。CLI JSON 与 MCP `structureContent.data` 使用同一形状：
+每项成功响应的 `data` 都由 v1 共享 schema 严格校验，不能出现未知字段。CLI JSON 与 MCP `structuredContent.data` 使用同一形状：
 
 | Tool | `data` 形状 | 主要字段 |
 | --- | --- | --- |
-| `accounts.list` | `{ "accounts": [...] }` | 每项含 `id`、`email`、`provider`、`displayName`、`status`、`lastSyncedAt`。 |
-| `folders.list` | `{ "folders": [...] }` | 每项含 `accountId`、`path`、`name`、`specialUse`、`total`、`unseen`。 |
+| `accounts.list` | `{ "accounts": [...], "truncated": boolean }` | 每项含 `id`、`email`、`provider`、`displayName`、`status`、`lastSyncedAt`。 |
+| `folders.list` | `{ "folders": [...], "truncated": boolean }` | 每项含 `accountId`、`path`、`name`、`specialUse`、`total`、`unseen`。 |
 | `messages.list` | `{ "messages": [...], "nextCursor"?, "truncated": boolean }` | 元数据含 `id`、`accountId`、`mailbox`、`threadId`、`subject`、`from`、`sentAt`、`snippet`、`flags`、`hasAttachments`。 |
 | `messages.search` | `{ "query": string, "messages": [...], "total": number, "nextCursor"?, "searchedFrom": string \| null, "newestLocalAt": string \| null, "truncated": boolean }` | 条目与 `messages.list` 同形，但 `snippet` 是以关键词为中心的有界摘要；`searchedFrom` 报告实际生效的时间窗口，`newestLocalAt` 报告本地同步进度。 |
-| `mail.summarize` | `{ "messages": [...], "truncated": boolean }` | 每项含 `messageId`、`threadId`、`mailbox`、`subject`、`from`、`sentAt` 和受限 `excerpt`。 |
+| `mail.summarize` | `{ "messages": [...], "truncated": boolean, "nextCursor"? }` | 每项含 `messageId`、`threadId`、`mailbox`、`subject`、`from`、`sentAt` 和受限 `excerpt`。 |
 | `messages.get` | `{ "message": { ... } }` | 消息详情在元数据外增加 `to`、`cc`、纯文本 `text` 和 `bodyTruncated`。 |
 | `messages.batch_get` | `{ "messages": [...], "notFound": [...], "truncated"?, "omittedBodyCount"?, "omittedMessageCount"? }` | `messages` 为受限消息详情（1..10 条）；`notFound` 列出无法定位的请求 ID。整次调用有约 1,500 token 的聚合上限：放不下正文的条目仍返回完整元数据形状，`text` 为空且 `bodyTruncated: true`（计入 `omittedBodyCount`）；连元数据都放不下时整条省略并计入 `omittedMessageCount`，`truncated` 为 `true`。 |
 | `threads.get` | `{ "threadId": "...", "messages": [...], "truncated": boolean }` | `messages` 为上述受限消息详情。 |
@@ -89,7 +89,7 @@ Nami Mail 外部 Mail v1 是 Windows 桌面版提供的本机、已配对接口�
 | `PAIRING_REQUIRED` / `PAIRING_REVOKED` | 在 Nami Mail 可见窗口中完成或重新完成配对。 |
 | `BROKER_AUTHENTICATION_FAILED` / `BROKER_REPLAY_DETECTED` | 停止调用，检查本机客户端安全存储，必要时撤销并重新配对；不要降级到 HTTP。 |
 | `SCOPE_DENIED` / `PERMISSION_DENIED` | 目标账户不在范围，或调用方级别/scope 不足、请求超过配置档位；调整权限设置，或在桌面应用中完成该操作。 |
-| `TOOL_INPUT_INVALID` / `NOT_SUPPORTED` | 以本页和 MCP `tools/list` 的 schema 为准；`NOT_SUPPORTED` 表示工具不可供外部调用，移除未支持字段或操作。 |
+| `TOOL_INPUT_INVALID` / `NOT_SUPPORTED` | 以本页和 MCP `tools/list` 的 schema 为准；`NOT_SUPPORTED` 表示工具不可供外部调用，或宿主当前无法显示桌面确认（可重试），移除未支持字段或操作。 |
 
 错误、审计和支持材料不得包含邮件正文、附件、OAuth token、密码、私钥、数据库路径或本机 API token。
 

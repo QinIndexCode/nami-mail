@@ -526,6 +526,100 @@ export function safeMailError(error: unknown, hint?: string): SafeMailError {
   return { code, message: friendlyMailErrorForCode(code, hint) };
 }
 
+// ---------------------------------------------------------------------------
+// Failure-stage diagnostic (A): structured, whitelisted and free of raw text.
+// ---------------------------------------------------------------------------
+
+/**
+ * Narrow SMTP stage an error can be attributed to from structured fields.
+ * `data_post_acceptance` covers the DATA exchange through the server's final
+ * response: a failure there may mean the message was already accepted, which is
+ * exactly why the send runner records `unknown_delivery` instead of resending.
+ */
+export const SMTP_FAILURE_PHASES = [
+  "connection",
+  "greeting",
+  "ehlo",
+  "auth",
+  "mail_from",
+  "rcpt_to",
+  "data_post_acceptance",
+] as const;
+
+export type SmtpFailurePhase = (typeof SMTP_FAILURE_PHASES)[number];
+
+export type MailFailureDiagnostic = {
+  code: MailErrorCode;
+  /** Whitelisted SMTP/LMTP command token, never free-form server text. */
+  smtpCommand?: string;
+  phase?: SmtpFailurePhase;
+};
+
+const SMTP_COMMAND_WHITELIST: ReadonlySet<string> = new Set([
+  "CONN",
+  "GREET",
+  "EHLO",
+  "HELO",
+  "STARTTLS",
+  "AUTH",
+  "MAIL FROM",
+  "RCPT TO",
+  "DATA",
+  "RSET",
+  "QUIT",
+]);
+
+const SMTP_COMMAND_PHASE: Readonly<Record<string, SmtpFailurePhase>> = {
+  CONN: "connection",
+  GREET: "greeting",
+  EHLO: "ehlo",
+  HELO: "ehlo",
+  STARTTLS: "ehlo",
+  AUTH: "auth",
+  "MAIL FROM": "mail_from",
+  "RCPT TO": "rcpt_to",
+  DATA: "data_post_acceptance",
+};
+
+/**
+ * Reads only the structured `command` token along the error/cause chain. The
+ * evidence walk folds small fields into one lowercase blob for code matching;
+ * diagnostics need the original token, but must never copy message/response
+ * text, arguments or library configuration objects.
+ */
+function readSmtpCommand(error: unknown): string | undefined {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  for (let depth = 0; depth <= 3 && current && typeof current === "object"; depth += 1) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    const command = (current as Record<string, unknown>).command;
+    if (typeof command === "string") {
+      const normalized = command.trim().toUpperCase().replace(/\s+/g, " ").slice(0, 24);
+      if (SMTP_COMMAND_WHITELIST.has(normalized)) return normalized;
+    }
+    current = (current as Record<string, unknown>).cause;
+  }
+  return undefined;
+}
+
+/**
+ * Produces a safe, structured failure-stage diagnostic for encrypted ledger
+ * details. Returns only a normalized code plus an optional whitelisted command
+ * and inferred phase; it never carries the raw error message.
+ */
+export function mailFailureDiagnostic(error: unknown): MailFailureDiagnostic {
+  const code = mailErrorCode(error);
+  const smtpCommand = readSmtpCommand(error);
+  const phase = (smtpCommand ? SMTP_COMMAND_PHASE[smtpCommand] : undefined)
+    ?? (code === "smtp_auth_failed" ? "auth" : undefined);
+  return {
+    code,
+    ...(smtpCommand ? { smtpCommand } : {}),
+    ...(phase ? { phase } : {}),
+  };
+}
+
 /** HTTP status only conveys retryability; clients should branch on the safe code. */
 export function mailErrorHttpStatus(code: MailErrorCode): 422 | 503 | 504 {
   switch (code) {

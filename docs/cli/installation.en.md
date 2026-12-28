@@ -19,7 +19,7 @@ The installed build meets all of the following requirements:
 1. The installer provides a managed `namimail` executable and PATH shim.
 2. `namimail version` reports a local version without reading mail data.
 3. Only `namimail service start` may explicitly request a headless AgentHost; ordinary queries never start Runtime implicitly.
-4. CLI/MCP clients pair independently in visible NamiMail UI and receive a read-only account scope.
+4. CLI/MCP clients pair independently in visible NamiMail UI with an approved account-ID snapshot; access level defaults to `read-only` and is governed dynamically by desktop settings without re-pairing.
 5. Clients reach the host only through a current-user-SID-restricted named-pipe Broker; there is no HTTP, TCP, SQLite, filesystem, or renderer-token fallback.
 
 The pairing record binds the client public key, host identity and public key, scopes, account scope, and a durable anti-replay counter. Private keys, public-key PEM, pairing records, pipe paths, and counters must never go into issues, terminal captures, shared repositories, or environment variables. Revocation must also happen in visible NamiMail UI.

@@ -10,6 +10,7 @@ import { deleteMessagesWithBatchFtsCleanup, type DatabaseHandle } from "./db.js"
 import { remoteIdLookup } from "./message-remote-id.js";
 import { friendlyMailError, imapClientForAccount, mailErrorCode, type AccountAccessTokenProvider } from "./mail.js";
 import { safeLogout } from "./imap-logout.js";
+import { sameFlagsSet } from "./sync-flags-set.js";
 import {
   protectedMessageColumns,
   type MessageStorageRow,
@@ -618,7 +619,7 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
         // sufficient to classify an All Mail intent as archived when labels
         // are not observable from this provider.
         ?? (pendingWasIntent ? 1 : null);
-      const remoteFlagsJson = JSON.stringify([...(message.flags ?? [])]);
+      const remoteFlagsJson = JSON.stringify([...(message.flags ?? [])].sort());
       // Confirming the destination position is the reconciler's whole job; it is
       // not evidence that the provider's flags superseded a local write. While a
       // `flags` task still holds this row, `flags_json` is the user's target, so
@@ -857,7 +858,8 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
         for await (const message of window) {
           if (signal?.aborted) throw new SyncAbortedError();
           if (!message.uid) continue;
-          const flagsJson = JSON.stringify([...(message.flags ?? [])]);
+          const sortedFlags = [...(message.flags ?? [])].sort();
+          const flagsJson = JSON.stringify(sortedFlags);
           let existing = findMessage.get(accountId, folder.path, message.uid) as MessageStorageRow | undefined;
           const reconciliation = reconcilePendingRemoteMessage(folder, message);
           if (reconciliation === "waiting") {
@@ -873,29 +875,23 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
             // a fresh account) would burn an HKDF+HMAC per message for nothing.
             const remoteLookup = remoteIdLookup(masterKey, accountId, message.emailId);
             const allMailArchived = allMailArchivedValue(folder, message.labels);
-            db.transaction(() => {
+            const metadataChanged = !sameFlagsSet(existing.flags_json, sortedFlags)
+              || (remoteLookup !== null && remoteLookup !== existing.remote_id_lookup)
+              || (allMailArchived !== null && allMailArchived !== existing.all_mail_archived);
+            if (metadataChanged) db.transaction(() => {
               // pending_flags_push rows keep their local (user) flags until the
               // background STORE lands; the guarded UPDATE below is then a
               // no-op and the agent event must not claim a flags change.
-              const { changes } = updateCachedMessage.run(
-                flagsJson,
-                remoteLookup,
-                allMailArchived,
-                accountId,
-                folder.path,
-                message.uid,
-              );
+              const { changes } = updateCachedMessage.run(flagsJson, remoteLookup, allMailArchived, accountId, folder.path, message.uid);
               if (changes !== 1) return;
-              if (agentEvents && agentLease) {
-                agentEvents.messageUpsertedWithinTransaction(agentLease, existing.id, {
-                  transition: "sync-metadata-refresh",
-                  mailbox: folder.path,
-                  uid: message.uid,
-                  remoteIdLookup: remoteLookup ?? (typeof existing.remote_id_lookup === "string" ? existing.remote_id_lookup : null),
-                  allMailArchived: allMailArchived ?? (typeof existing.all_mail_archived === "number" ? existing.all_mail_archived : null),
-                  flagsJson,
-                });
-              }
+              if (agentEvents && agentLease) agentEvents.messageUpsertedWithinTransaction(agentLease, existing.id, {
+                transition: "sync-metadata-refresh",
+                mailbox: folder.path,
+                uid: message.uid,
+                remoteIdLookup: remoteLookup ?? (typeof existing.remote_id_lookup === "string" ? existing.remote_id_lookup : null),
+                allMailArchived: allMailArchived ?? (typeof existing.all_mail_archived === "number" ? existing.all_mail_archived : null),
+                flagsJson,
+              });
             })();
             // Rows cached before attachment metadata was introduced (and
             // appended drafts, which cannot know MIME part ids yet) are
@@ -978,7 +974,7 @@ let client: Awaited<ReturnType<typeof imapClientForAccount>> | undefined;
           // Empty, not a hard-coded Chinese "（无主题）": the stored row must not
           // carry one UI language's placeholder, so the reader localizes it.
           const subject = parsed?.subject ?? message.envelope?.subject ?? "";
-          const flags = [...(message.flags ?? [])];
+          const flags = [...(message.flags ?? [])].sort();
           const attachments = attachmentMetadataFromParsedMail(parsed?.attachments ?? []);
           const protectedColumns = protectedMessageColumns(masterKey, id, accountId, {
             messageId,

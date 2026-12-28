@@ -14,7 +14,7 @@ MCP 不是 npm 包、网络服务或数据库文件。安装 Nami Mail 后，保
 
 1. 安装器提供受管理的 `namimail` 命令和 PATH shim。
 2. 用户可启动正常 NamiMail 或仅通过 `service start` 命令显式请求 AgentHost；查询与 MCP 本身不得隐式启动 Runtime。
-3. 每个 MCP 客户端必须在可见 NamiMail UI 中取得独立 Ed25519 配对和只读账户范围。
+3. 每个 MCP 客户端必须在可见 NamiMail UI 中取得独立 Ed25519 配对并固化获批账户 ID 快照；访问级别默认 `read-only`，可在桌面设置中动态调整而无需重新配对。
 4. MCP 子进程只使用 stdio，且只能连接到已配对、当前用户 SID 限制的命名管道 Broker。
 5. 不提供 HTTP、TCP、数据库文件、文件 URI、环境变量 token 或其他回退通道。
 

@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ContactsSection, { applySourceFilter, orderContactsBySource } from "./ContactsSection";
 import { I18nProvider, translate } from "./i18n";
 import type { Contact } from "./types";
@@ -173,5 +176,92 @@ describe("contact source helpers", () => {
     expect(orderContactsBySource(list).map((c) => c.id)).toEqual(["m1", "m2", "a1", "a2"]);
     expect(orderContactsBySource([auto("a1"), auto("a2")]).map((c) => c.id)).toEqual(["a1", "a2"]);
     expect(orderContactsBySource([manual("m1")]).map((c) => c.id)).toEqual(["m1"]);
+  });
+});
+
+describe("contacts search dialog layout stability", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    document.body.innerHTML = "";
+  });
+
+  const manyContacts: Contact[] = Array.from({ length: 7 }, (_, index) => ({
+    id: `stable-contact-${index}`,
+    email: `stable${index}@example.com`,
+    name: `Stable ${index}`,
+    notes: "",
+    autoCollected: false,
+    createdAt: "",
+    updatedAt: "",
+  }));
+
+  async function renderMany() {
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ContactsSection initialContacts={manyContacts} />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  async function typeSearch(value: string) {
+    const input = container.querySelector<HTMLInputElement>("#contacts-search-input");
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("keeps the pager slot mounted (hidden) and gives the zero-result card the same pinned height", async () => {
+    await renderMany();
+
+    const pager = () => container.querySelector<HTMLElement>(".contacts-pager");
+    const list = () => container.querySelector<HTMLElement>(".contacts-list");
+
+    // Initial full page: pager visible across 2 pages; list height pinned by
+    // the stable-height hook (jsdom reports 0 layout height, pin becomes 1px).
+    expect(pager()).not.toBeNull();
+    expect(pager()?.style.visibility).toBe("");
+    const pinnedHeight = list()?.style.height ?? "";
+    expect(pinnedHeight).not.toBe("");
+
+    // Narrow to a single result -> one page. The pager stays mounted but hidden
+    // so its reserved 44px slot does not disappear on the first keystrokes.
+    await typeSearch("stable6@example.com");
+    expect(container.querySelectorAll(".contact-row").length).toBe(1);
+    expect(pager()).not.toBeNull();
+    expect(pager()?.getAttribute("aria-hidden")).toBe("true");
+    expect(pager()?.style.visibility).toBe("hidden");
+
+    // Zero matches: the empty card reuses the list's pinned height/margins and
+    // the pager slot remains reserved, so the dialog box cannot collapse.
+    await typeSearch("zz-no-such-contact");
+    const empty = container.querySelector<HTMLElement>(".settings-empty-card");
+    expect(empty).not.toBeNull();
+    expect(empty?.style.height).toBe(pinnedHeight);
+    expect(empty?.style.marginTop).toBe("13px");
+    expect(empty?.style.marginBottom).toBe("0px");
+    expect(pager()?.style.visibility).toBe("hidden");
+
+    // Clearing restores the list and the visible pager.
+    await typeSearch("");
+    expect(list()).not.toBeNull();
+    expect(container.querySelectorAll(".contact-row").length).toBeGreaterThan(0);
+    expect(pager()?.style.visibility).toBe("");
+    expect(pager()?.getAttribute("aria-hidden")).toBeNull();
   });
 });

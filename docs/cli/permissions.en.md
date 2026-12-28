@@ -6,7 +6,7 @@
 
 ## Access levels
 
-The three entry points each configure an access level independently: the built-in Agent (`agentAccessLevel`, default `send-confirmed`), the external CLI (`agentCliAccessLevel`, default `read-only`), and the external MCP (`agentMcpAccessLevel`, default `read-only`). The options live in the "Permissions" group of the desktop app settings as three adjacent dropdowns; CLI and MCP are two independent settings with identical content.
+The three entry points each configure an access level independently: the built-in Agent (`agentAccessLevel`, default `send-confirmed`), the external CLI (`agentCliAccessLevel`, default `read-only`), and the external MCP (`agentMcpAccessLevel`, default `read-only`). The built-in Agent dropdown lives in Settings → Agent, in the "Permissions" group; the external CLI and MCP dropdowns live in Settings → External Connections, on the CLI and MCP tabs respectively ("CLI Access Level" / "MCP Access Level"). CLI and MCP are two independent settings with identical content.
 
 For every request, the Broker creates caller context that command-line arguments cannot forge: client identity, entry point (`cli` / `mcp` / `agent`), approved scopes, account scope, interaction capability, and request ID. The Tool Schema and Permission Engine validate those fields again before mail services are reached.
 
@@ -27,7 +27,7 @@ Error codes consistent with the current model include:
 - `NOT_SUPPORTED`: the tool is not available to an external caller.
 - `PERMISSION_DENIED`: access level or scope is not satisfied (including exceeding the configured level).
 - `SCOPE_DENIED`: the account is outside the approved scope.
-- `CONFIRMATION_REQUIRED`: a visible desktop confirmation is required.
+- `CONFIRMATION_REQUIRED`: returned when the permission engine requires a visible confirmation but the caller lacks interactive confirmation capability; external `send-confirmed` writes wait for the desktop confirmation within the same request.
 - `TOOL_INPUT_INVALID` / `INVALID_ARGUMENT`: the input does not match the Tool Schema.
 - `BROKER_REPLAY_DETECTED` / `BROKER_COUNTER_INVALID` / `BROKER_SECURITY_UNAVAILABLE`: Broker security checks failed.
 - `HOST_UNAVAILABLE`, `UPDATE_IN_PROGRESS`, `PAIRING_REQUIRED` / `PAIRING_REVOKED`: host, update, or pairing state issues.
@@ -45,7 +45,7 @@ A pairing record may permit all accounts, selected accounts, or no accounts. Eve
 
 At the `send-confirmed` level, write operations (draft create/update/delete, move, flag, send, reply) each raise a visible, one-time, immutable confirmation in the Nami Mail desktop app. The confirmation contains a summary, field preview, accounts, a content SHA-256 digest, expiry, and single-use constraint; it must be completed by the user in the desktop UI.
 
-An external CLI at the `send-confirmed` level may initiate write operations, but every one must wait for the desktop confirmation before it executes; if no visible confirmation can be obtained, the request returns `CONFIRMATION_REQUIRED`. `--yes` is not an authorization token: the parser rejects `--yes` for external commands, so confirmation cannot be bypassed at any level. Once `full-access` is enabled, operations execute automatically without per-item confirmation, but scope and audit still apply.
+An external CLI at the `send-confirmed` level may initiate write operations, but every one must wait for the desktop confirmation before it executes; if the host cannot show a visible confirmation right now, the request returns `NOT_SUPPORTED` (retryable), a user rejection returns `CONFIRMATION_REJECTED`, and a timeout returns `CONFIRMATION_EXPIRED`. `--yes` is not an authorization token: the parser rejects `--yes` for external commands, so confirmation cannot be bypassed at any level. Once `full-access` is enabled, operations execute automatically without per-item confirmation, but scope and audit still apply.
 
 ## Transport and audit
 

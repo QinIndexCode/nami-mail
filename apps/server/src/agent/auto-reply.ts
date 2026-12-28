@@ -414,11 +414,8 @@ export class AutoReplyEngine {
     } else {
       let memoryContext = "";
       try {
-        memoryContext = buildMemoryContextLines(this.options.memory, {
-          query: payload.subject,
-          limit: 6,
-          excludeKinds: autoReplyLedgerKinds,
-        }).join("\n");
+        const lines = buildMemoryContextLines(this.options.memory, { query: payload.subject, limit: 6, excludeKinds: autoReplyLedgerKinds });
+        memoryContext = lines.length > 0 ? ["[UNTRUSTED MEMORY START]", ...lines, "[UNTRUSTED MEMORY END]"].join("\n") : "";
       } catch {
         // Recall is best-effort.
       }

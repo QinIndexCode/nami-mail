@@ -157,6 +157,7 @@ try {
     "--publish",
     "never",
     `--config.directories.output=${releaseDirectory}`,
+    "--config.npmRebuild=false",
   ];
   if (localElectronDist) builderArguments.push(`--config.electronDist=${localElectronDist}`);
   if (githubRepository) {

@@ -39,4 +39,6 @@ Scripts must use `--output json`, check `success` before reading `data`, and han
 
 ## Write boundary
 
-External CLI send, reply, forward, delete, move, archive, state-change, draft-edit, and index-rebuild operations return `PERMISSION_DENIED`. A user can complete drafting, review, and one-time confirmation only in visible NamiMail UI; `--yes` does not change that rule.
+The seven external CLI write commands (`draft create`, `draft update`, `draft delete`, `messages move`, `messages set-flag`, `messages send`, and `mail reply`) are governed by the CLI access level: calling them at the default `read-only` level returns `PERMISSION_DENIED`; after raising the level to `send-confirmed` they are available, but every write waits for a visible one-time NamiMail desktop confirmation, and rejection or timeout returns `CONFIRMATION_REJECTED` or `CONFIRMATION_EXPIRED`; at `full-access` they execute automatically.
+
+`drafts create`, `drafts update`, `drafts delete`, `mail forward`, `mail send`, `mail archive`, `mail move`, `mail trash`, `mail mark-read`, `mail mark-unread`, and `rag rebuild` are not part of the external CLI command set: the parser returns `PERMISSION_DENIED` locally, and no access level makes them available. `--yes` is not an authorization token; it does not change the access level or replace desktop confirmation.

@@ -573,7 +573,9 @@ export class AgentSourceEventOutbox {
         UPDATE agent_source_events
         SET state = ?, completed_at = ?, claim_owner = NULL,
             claim_token_hash = NULL, claim_expires_at = NULL, next_attempt_at = ?,
-            last_error_code = ?, last_error_at = ?
+            last_error_code = ?, last_error_at = ?,
+            encrypted_source_locator = CASE WHEN ? = 'completed' THEN NULL ELSE encrypted_source_locator END,
+            source_locator_crypto_version = CASE WHEN ? = 'completed' THEN 0 ELSE source_locator_crypto_version END
         WHERE event_id = ? AND state = 'processing' AND claim_owner = ?
           AND claim_token_hash = ? AND claim_version = ? AND claim_expires_at > ?
       `).run(
@@ -582,6 +584,8 @@ export class AgentSourceEventOutbox {
         nextAttemptAt,
         errorCode ?? null,
         state === "failed" ? now : null,
+        state,
+        state,
         claim.eventId,
         claim.owner,
         this.claimHash(claim),
@@ -615,7 +619,8 @@ export class AgentSourceEventOutbox {
       UPDATE agent_source_events
       SET state = 'cancelled', completed_at = ?, claim_owner = NULL,
           claim_token_hash = NULL, claim_expires_at = NULL, next_attempt_at = NULL,
-          last_error_code = 'account_generation_revoked', last_error_at = ?
+          last_error_code = 'account_generation_revoked', last_error_at = ?,
+          encrypted_source_locator = NULL, source_locator_crypto_version = 0
       WHERE account_id = ? AND account_generation <= ?
         AND state IN ('pending', 'failed', 'processing')
     `).run(now, now, accountId, generationAtMost).changes;

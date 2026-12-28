@@ -596,16 +596,16 @@ export function useAgentSession({
           attempts = 0;
           lastSeenCount = fresh.messages.length;
         }
-      } catch {
-        // Transient failure — keep polling until the attempt budget runs out.
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          setGhostConversationId((current) => (current === targetId ? null : current));
+          abandonedPickupRef.current = { conversationId: targetId, lastMessageId: pendingLastId };
+          return;
+        }
       }
       if (attempts < 240) {
         timer = setTimeout(() => void tick(), 2_000);
       } else {
-        // The budget ran out while the server stayed silent: the pickup is
-        // dead, so drop its affordances instead of leaving a ghost row, and
-        // record the abandonment so re-entering the conversation cannot arm
-        // the poll for the same dead turn again.
         setGhostConversationId((current) => (current === targetId ? null : current));
         abandonedPickupRef.current = { conversationId: targetId, lastMessageId: pendingLastId };
       }

@@ -6,14 +6,14 @@
 
 NamiMail CLI documents the native automation contract for the Windows desktop application. External calls are read-only by default; the desktop settings can raise the CLI permission to "confirm before operations" (`send-confirmed`) or "fully automatic" (`full-access`) — see [Permissions](permissions.en.md).
 
-The CLI never opens SQLite, never holds the DPAPI-unwrapped master key, never reuses a renderer token, and never falls back to loopback HTTP/TCP. Every request other than local `version` reaches a running `AgentHost` through a paired named-pipe Broker restricted to the current Windows user SID.
+The CLI never opens SQLite, never holds the DPAPI-unwrapped master key, never reuses a renderer token, and never falls back to loopback HTTP/TCP. Every request other than local `version` and `help` reaches a running `AgentHost` through a paired named-pipe Broker restricted to the current Windows user SID.
 
 ## Documentation scope
 
 | Topic | Purpose |
 | --- | --- |
 | [Installation](installation.en.md) | Windows installation, explicit host startup, and pairing prerequisites. |
-| [Commands](commands.en.md) | The implemented v1 commands and the write commands rejected by default (only when the CLI permission is read-only). |
+| [Commands](commands.en.md) | The implemented v1 commands, write commands and access levels, and commands not exposed to the external CLI. |
 | [Parameters](parameters.en.md) | Shared options, types, and parsing rules. |
 | [Output](output-schema.en.md) | Stable JSON envelope, JSONL, errors, and exit codes. |
 | [Permissions](permissions.en.md) | Scopes, account boundaries, confirmations, and audit. |
@@ -24,7 +24,7 @@ The CLI never opens SQLite, never holds the DPAPI-unwrapped master key, never re
 ## v1 boundary
 
 - The current release target is Windows. This documentation makes no macOS or Linux CLI promise.
-- `namimail service start` explicitly starts the packaged headless AgentHost, and `namimail mcp start` starts the MCP stdio bridge. Both are implemented in the 0.3.0 build. Neither starts Runtime implicitly.
+- `namimail service start` explicitly starts the packaged headless AgentHost, and `namimail mcp start` starts the MCP stdio bridge. Both have been implemented since 0.3.0. Neither starts Runtime implicitly.
 - The nine external read commands (`accounts list`, `folders list`, `messages list`, `messages search`, `mail summarize`, `messages get`, `messages batch-get`, `threads get`, `attachments list`) are implemented and require a running, paired host with an approved account scope; the CLI defaults to the read-only level.
 - The external CLI is read-only by default. After raising the CLI permission in desktop settings to "confirm before operations" (`send-confirmed`) or "fully automatic" (`full-access`), the seven write commands (`draft create`, `draft update`, `draft delete`, `messages move`, `messages set-flag`, `messages send`, `mail reply`) become available. `--yes` cannot bypass confirmation: the parser rejects `--yes` for external commands at every level.
 - The message translation feature remains separate, explicit, and opt-in. It is not a CLI Agent Provider and enabling the CLI never sends mail content to a cloud service.

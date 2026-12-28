@@ -8,7 +8,7 @@ Nami Mail handles account credentials, OAuth refresh tokens, and local mail cach
 
 | Version | Status |
 | --- | --- |
-| Current `0.1.x` line | Security reports are accepted and fixes are assessed by impact. |
+| Current `0.7.x` line | Security reports are accepted and fixes are assessed by impact. |
 | Older versions or self-modified builds | No fix commitment; upgrade or reproduce on the current line first. |
 
 The project does not promise a fixed remediation timeline. After confirming a report, maintainers will share progress without exposing other users' data.
@@ -40,7 +40,7 @@ Current security-relevant scope includes:
 
 The following are normally outside what this project can fix independently, but can still be discussed privately first: a compromised provider account, an administrator or malicious process under the same Windows user, an operating-system or Electron upstream vulnerability, a user-installed unsigned third-party build, or the provider's own IMAP/SMTP/OAuth availability.
 
-Local encryption is not full database encryption and cannot defend against an unlocked application, an administrator, or a malicious process able to call DPAPI as the same Windows user. See [privacy and local data](docs/PRIVACY.en.md).
+Since 0.6.0 the database file is encrypted at rest with SQLite3MultipleCiphers (ChaCha20-Poly1305 by default), opened with a `PRAGMA key` derived from the DPAPI-unsealed master key, alongside application-layer encryption; this is still not full-disk encryption and cannot defend against an unlocked application, an administrator, or a malicious process able to call DPAPI as the same Windows user. See [privacy and local data](docs/PRIVACY.en.md).
 
 ## Coordinated Disclosure
 

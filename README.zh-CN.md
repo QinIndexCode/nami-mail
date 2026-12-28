@@ -13,7 +13,7 @@
   <a href="https://github.com/QinIndexCode/nami-mail/releases"><img src="https://img.shields.io/github/v/release/QinIndexCode/nami-mail?label=Release&color=2563eb&style=flat" alt="Release" /></a>
   <a href="https://github.com/QinIndexCode/nami-mail/releases"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0284c7?style=flat" alt="Platform" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524.21.0-16a34a?style=flat" alt="Node" /></a>
-  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-43-4f46e5?style=flat" alt="Electron" /></a>
+  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-45-4f46e5?style=flat" alt="Electron" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat" alt="License" /></a>
   <a href="https://qinindexcode.github.io/nami-mail/"><img src="https://img.shields.io/badge/Website-Live-7c3aed?style=flat" alt="Website" /></a>
 </p>
@@ -61,7 +61,7 @@ Nami Mail 是一个本地优先的多账户 Windows 桌面邮件客户端。它�
 
 ## 文档
 
-- [文档导航](docs/README.md)：按使用、贡献和发布任务查找中英文文档。
+- [文档导航](docs/README.zh-CN.md)：按使用、贡献和发布任务查找中英文文档。
 - [Windows 安装与更新指南](docs/INSTALLING.zh-CN.md)：下载、安装、首次启动、卸载、更新提示和 SmartScreen 风险说明。
 - [邮箱接入指南](docs/EMAIL-PROVIDERS.zh-CN.md)：服务商认证准备、OAuth、手动 IMAP/SMTP 和常见连接问题。
 - [日历与邮件邀请](docs/CALENDAR.zh-CN.md)：邮件邀请横幅、ICS 导入导出（按 UID 去重）与事件提醒。
@@ -71,7 +71,7 @@ Nami Mail 是一个本地优先的多账户 Windows 桌面邮件客户端。它�
 - [MCP Server](docs/mcp/README.zh-CN.md)：本机 MCP stdio 接入、工具发现和安全边界。
 - [NamiMail Agent 使用指南](docs/agent/usage.zh-CN.md)：对话管理、邮件范围、来源引用与确认流程。
 - [NamiMail Agent 工具目录](docs/agent/tools.zh-CN.md)：邮件、日历、通讯录、记忆、审计与系统实用工具完整清单。
-- [NamiMail Agent 模型提供商配置](docs/agent/providers.zh-CN.md)：OpenAI 兼容/Ollama/Claude/Gemini 模型、密钥与云端邮件内容授权。
+- [NamiMail Agent 模型提供商配置](docs/agent/providers.zh-CN.md)：模型角色、Jev 筛选来信、ChatGPT 订阅、OpenAI 兼容端点、密钥与云端邮件内容授权。
 - [NamiMail Agent 接入外部 MCP 服务器](docs/agent/mcp-servers.zh-CN.md)：接入外部 MCP 服务器扩展助理工具。
 - [NamiMail Agent 架构](docs/agent/architecture.zh-CN.md)：本地优先的 Agent 设计、嵌入式工作区与外部 Broker 边界。
 - [邮件 RAG](docs/rag/architecture.zh-CN.md)：邮件入库、清洗、检索、删除同步与一致性说明。
@@ -145,7 +145,7 @@ npm.cmd run package:win
 
 下载前后都会检查 Release 版本、资源名称、大小和 ZIP 的 SHA-512。Ed25519 发行版会先验证 JSON 清单签名，再用清单绑定 ZIP；Authenticode 发行版还会复核解出的安装程序与当前安装程序属于同一签名者。更新 ZIP 只能包含一个根目录下的 NSIS 安装程序，安装助手会再次核对 ZIP 后才以静默升级方式运行。
 
-安装成功后，助手会对下载 ZIP 和临时展开目录最多清理 5 次，并在每次递增的 100 毫秒等待后复查是否仍然存在。若仍有残留，新版本下次启动时只会在对应版本的更新缓存中再次尝试清理：清理成功显示非打断式处理结果，仍无法清理则保留错误状态；Windows 上同一用户的其他进程仍可能锁定或改名文件，因此不能承诺绝对删除。安装异常时，助手只记录版本、失败阶段和时间，并在按启动前哈希复核后尽力重新打开旧版；无法自动恢复时，用户下次手动启动会看到恢复状态。若本地邮件服务或发件队列不能安全关闭，更新不会启动，应用仍可继续使用。
+安装成功后，助手会对下载 ZIP 和临时展开目录最多清理 5 次，并在每次递增的 100 毫秒等待后复查是否仍然存在。若仍有残留，新版本会在一次更新检查解析出待更新版本后（而非启动时）通过 `sweepUpdateCache()` 对未被引用的 `updates/<version>/` 目录尽力清扫（保留当前版本、待更新版本以及安装失败/待安装记录涉及的版本），清扫失败只记录日志、不向界面弹出状态；Windows 上同一用户的其他进程仍可能锁定或改名文件，因此不能承诺绝对删除。安装异常时，助手只记录版本、失败阶段和时间，并在按启动前哈希复核后尽力重新打开旧版；无法自动恢复时，用户下次手动启动会看到恢复状态。若本地邮件服务或发件队列不能安全关闭，更新不会启动，应用仍可继续使用。
 
 正式发布至少要提供一种信任根：当前安装程序的有效 Authenticode 签名，或内置到安装包资源中的 Ed25519 公钥。前者会把新安装程序限定为与当前程序相同的签名者；后者会要求 GitHub JSON 清单带有对应私钥生成的 Ed25519 签名。没有有效 GitHub 更新配置或信任根的开发运行、普通本地安装包会明确显示为“未启用”，不会访问未知地址。
 
@@ -243,7 +243,7 @@ OAuth 回调会回到本机的 `/api/oauth/google/callback` 或 `/api/oauth/micr
 - **邮件翻译**：免费翻译（Google/MyMemory）和可选的 AI 翻译，支持流式输出与取消
 - **External Mail v1**：面向已配对本机脚本和 AI 助手的 CLI 和 MCP stdio 接口（9 个只读 + 7 个写，默认只读，可在桌面设置中提升）
 - 系统/浅色/深色主题，完整离线背景预设、自定义背景图片及背景强度
-- 可配置的新邮件 Windows 桌面提醒、前台提醒、系统/柔和/明亮/静音提示音与测试按钮
+- 可配置的新邮件 Windows 桌面提醒、前台提醒、8 种提示音（系统/柔和/明亮/清脆/灵动/沉稳/纯净/静音）与测试按钮
 - 可配置后台同步周期、账户移除、恢复默认设置，桌面三栏和移动端响应式布局
 - 本地 SQLite 存储；凭据、邮件敏感载荷、发件队列和出站附件使用 AES-256-GCM 应用层加密后落盘
 - 首次启动显示覆盖整个应用的使用条款与隐私协议弹窗，明确同意后才存储任何数据

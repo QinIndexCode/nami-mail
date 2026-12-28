@@ -4,9 +4,9 @@
 
 ## 目的与状态
 
-本页定义 NamiMail Agent 的生产边界，并区分当前源码中的嵌入式 GUI 实现、已发布的 CLI/MCP 外部入口，以及仍失败关闭的独立服务模式。
+本页定义 NamiMail Agent 的生产边界，并区分当前源码中的嵌入式 GUI 实现、已发布的 CLI/MCP 外部入口，以及独立服务模式。
 
-> **当前构建状态：外部接口可用。** 0.7.0 安装包随附 `namimail` 命令、PATH shim、CLI、MCP stdio 启动器、Broker 和配对 UI；安装器 smoke 会验证打包后的 MCP stdio 路径（协议 `2025-03-26`、serverInfo `NamiMail`、恰好十六个工具：九个只读 + 七个写）。图中的 CLI、MCP 和 Broker 是已配对的当前用户 SID-DACL 命名管道背后的可用入口。独立的无界面服务模式仍会以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭。邮件正文翻译不受此状态影响，仍保持独立、主动和可选。
+> **当前构建状态：外部接口可用。** 0.7.0 安装包随附 `namimail` 命令、PATH shim、CLI、MCP stdio 启动器、Broker 和配对 UI；安装器 smoke 会验证打包后的 MCP stdio 路径（协议 `2025-03-26`、serverInfo `NamiMail`、恰好十六个工具：九个只读 + 七个写）。图中的 CLI、MCP 和 Broker 是已配对的当前用户 SID-DACL 命名管道背后的可用入口。独立的无界面服务模式需要可用的 SID-DACL 命名管道 Broker，Broker 无法启动时以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭。邮件正文翻译不受此状态影响，仍保持独立、主动和可选。
 
 当前常规 server/runtime 已创建并启动嵌入式 `AgentService`，提供 GUI 使用的 `/api/agent` 路由、RAG 工作者和 React 工作区。打包桌面版 CLI/MCP 路径的验证由安装器 smoke 覆盖；真实账户/Provider 路径、删除与重建生命周期以及安全确认流仍需实环境证据。
 
@@ -16,7 +16,7 @@
 | OpenAI 兼容与本地 Ollama 的 Provider 适配器 | 已有受限适配器；是否允许邮件内容外发仍由运行时同意设置决定 |
 | 邮件状态到来源事件的事务接线 | 当前源码已接入既有同步和邮件操作路径；真实同步、删除和重建生命周期仍需发布级验证 |
 | 嵌入式 GUI Agent API、工具编排和用户可见确认流程 | 当前 server/web 源码已有实现；不能以源码存在替代打包桌面版和安全确认流程的功能验证 |
-| SID-DACL Broker、Electron `main.mts` 宿主接线、安装版更新排空 | 0.3.0 已发布：桌面宿主创建 Broker 并路由 `--cli`；安装器 smoke 验证打包后的 MCP stdio 路径。独立的无界面服务模式仍失败关闭 |
+| SID-DACL Broker、Electron `main.mts` 宿主接线、安装版更新排空 | 自 0.3.0 起已发布：桌面宿主创建 Broker 并路由 `--cli`；安装器 smoke 验证打包后的 MCP stdio 路径。独立的无界面服务模式需要可用的 Broker |
 
 ## 系统边界
 
@@ -37,7 +37,7 @@ flowchart LR
 
 在 Windows 桌面生产环境中，`AgentHost` 是唯一可以持有 DPAPI 解封主密钥、打开 SQLite、调度同步、管理更新生命周期和运行 Agent 的进程。渲染器使用同一宿主内的 GUI Adapter；其临时令牌绝不能被 CLI 或 MCP 接受。
 
-CLI/MCP 只能经已配对的本地 Broker 到达宿主。Broker 必须在打开数据库或运行迁移之前取得只允许当前 Windows 用户 SID 的独占命名管道租约。无法证明 SID DACL 时，必须返回 `BROKER_SECURITY_UNAVAILABLE`，不得回退到 loopback TCP、HTTP 或直接 SQLite；当前构建正因此拒绝独立无界面服务模式。
+CLI/MCP 只能经已配对的本地 Broker 到达宿主。Broker 必须在打开数据库或运行迁移之前取得只允许当前 Windows 用户 SID 的独占命名管道租约。无法证明 SID DACL 时，必须返回 `BROKER_SECURITY_UNAVAILABLE`，不得回退到 loopback TCP、HTTP 或直接 SQLite。独立的无界面服务模式同样通过 `--agent-host` 遵循这一要求；Broker 无法启动时以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭。
 
 ## 依赖方向
 
@@ -70,6 +70,7 @@ agent-contracts <- agent-core <- server/agent <- server runtime
 - 工具选择知识只出现在 `## Tool strategy` 一处，并且只为**最终可用**的工具生成指导：read-only 轮次不会提到 `memory.save/update/delete`，预算降级掉的工具也不会出现在指导里。
 - 稳定指令在前，易变内容（用户附件、长期记忆、命令约束、可用工具清单、当前时间）后置，以减少 Provider 前缀缓存的失效。
 - RAG 检索结果作为**独立 system 消息**注入，保留 `[UNTRUSTED MAIL]` 标注与“非用户输入”语义，不放入 user 角色，也不混入稳定 system 前缀。
+- 注入对话（Chat / Agent）与自动回复评估提示词的长期记忆使用 `[UNTRUSTED MEMORY START]` / `[UNTRUSTED MEMORY END]` 定界并明确标注为非指令数据；记忆摘要内嵌的同名定界符会先被转义（`[$1 - escaped]`）。
 - 工具结果先按 JSON 结构剪枝再截断，标量与顶层计数字段保留；`batch_get` 另有聚合上限。跨轮只保留工具名/状态/次数的元数据证据。
 
 ## Provider 与翻译
