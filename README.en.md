@@ -13,7 +13,7 @@
   <a href="https://github.com/QinIndexCode/nami-mail/releases"><img src="https://img.shields.io/github/v/release/QinIndexCode/nami-mail?label=Release&color=2563eb&style=flat" alt="Release" /></a>
   <a href="https://github.com/QinIndexCode/nami-mail/releases"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0284c7?style=flat" alt="Platform" /></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524.21.0-16a34a?style=flat" alt="Node" /></a>
-  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-43-4f46e5?style=flat" alt="Electron" /></a>
+  <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-45-4f46e5?style=flat" alt="Electron" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat" alt="License" /></a>
   <a href="https://qinindexcode.github.io/nami-mail/"><img src="https://img.shields.io/badge/Website-Live-7c3aed?style=flat" alt="Website" /></a>
 </p>
@@ -71,7 +71,7 @@ See [Windows installation and updates](docs/INSTALLING.en.md) for first installa
 - [MCP Server](docs/mcp/README.en.md): local MCP stdio integration, tool discovery, and security boundaries.
 - [NamiMail Agent usage](docs/agent/usage.en.md): using the mail assistant — conversations, mail scope, source citations, and confirmations.
 - [NamiMail Agent tools catalog](docs/agent/tools.en.md): comprehensive suite of mail, calendar, contacts, memory, audit, and utility tools.
-- [NamiMail Agent model providers](docs/agent/providers.en.md): configuring OpenAI-compatible/Ollama/Claude/Gemini models, API keys, and cloud mail-content consent.
+- [NamiMail Agent model providers](docs/agent/providers.en.md): model roles, Jev screening, the ChatGPT plan, OpenAI-compatible endpoints, API keys, and cloud mail-content consent.
 - [NamiMail Agent external MCP servers](docs/agent/mcp-servers.en.md): connecting external MCP servers to extend the assistant's tools.
 - [NamiMail Agent architecture](docs/agent/architecture.en.md): local-first Agent design, embedded workspace, and external Broker boundary.
 - [Mail RAG](docs/rag/architecture.en.md): ingestion, cleaning, retrieval, deletion synchronization, and consistency.
@@ -145,7 +145,7 @@ When an update is found, an in-app prompt consistent with the current theme lets
 
 The app checks the Release version, asset name, size, and ZIP SHA-512 before and after download. An Ed25519 build first validates the JSON manifest signature and then uses that manifest to bind the ZIP. An Authenticode build also verifies that the extracted installer has the same signer as the current installer. An update ZIP may contain only one NSIS installer at its root; the update helper validates the ZIP again before running a silent upgrade.
 
-After successful installation, the helper attempts cleanup of the downloaded ZIP and temporary extraction directory up to five times, rechecking after an increasing 100-millisecond delay. If files remain, the next version tries again only inside the matching version's update cache: success is reported unobtrusively, while an unresolved cleanup error remains visible. Another process under the same Windows user can still lock or rename files, so deletion cannot be promised absolutely. On installation failure, the helper records only version, failure stage, and time, then tries to reopen the old version after an integrity check. If recovery is not possible, the next manual launch shows recovery status. If the local mail service or outbound queue cannot shut down safely, the update does not start and the app remains usable.
+After successful installation, the helper attempts cleanup of the downloaded ZIP and temporary extraction directory up to five times, rechecking after an increasing 100-millisecond delay. If files remain, the next version runs a best-effort `sweepUpdateCache()` after an update check resolves the offered version (not on the startup path), removing unreferenced `updates/<version>/` directories while keeping the current, offered, install-failure, and pending-install versions; failures are logged and swallowed without surfacing UI status. Another process under the same Windows user can still lock or rename files, so deletion cannot be promised absolutely. On installation failure, the helper records only version, failure stage, and time, then tries to reopen the old version after an integrity check. If recovery is not possible, the next manual launch shows recovery status. If the local mail service or outbound queue cannot shut down safely, the update does not start and the app remains usable.
 
 A production release requires at least one trust root: a valid Authenticode signature on the current installer or an Ed25519 public key built into installer resources. The first restricts a new installer to the same signer as the current app; the second requires the GitHub JSON manifest to carry an Ed25519 signature made with the matching private key. A development run or ordinary local installer without GitHub update configuration or a trust root explicitly shows **not enabled** and never contacts an unknown address.
 
@@ -243,7 +243,7 @@ OAuth callbacks return to local `/api/oauth/google/callback` or `/api/oauth/micr
 - **Mail translation**: free translation (Google/MyMemory) and optional AI-powered translation with streaming output and cancellation.
 - **External Mail v1**: CLI and MCP stdio interface for paired local scripts and AI assistants (nine read-only plus seven write tools; read-only by default, promoted in desktop settings).
 - System, light, and dark themes; complete offline background presets, a custom background image, and background intensity.
-- Configurable Windows desktop notifications, foreground alerts, system/soft/bright/silent notification sounds, and a test button.
+- Configurable Windows desktop notifications, foreground alerts, 8 notification sounds (`system`, `soft`, `bright`, `chime`, `bubble`, `calm`, `ping`, `none`), and a test button.
 - Configurable background-sync period, account removal, restore-default settings, a desktop three-column layout, and responsive mobile layout.
 - Local SQLite storage with AES-256-GCM application-layer encryption for credentials, sensitive mail payloads, the outbound queue, and outbound attachments.
 - First-launch terms-and-privacy dialog covering the entire app, with explicit consent before any data is stored.

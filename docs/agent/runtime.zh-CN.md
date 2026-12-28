@@ -2,7 +2,7 @@
 
 [简体中文](runtime.zh-CN.md) | [English](runtime.en.md)
 
-> **当前构建状态：可用。** 0.7.0 安装包随附 `namimail` 命令、PATH shim、CLI、MCP stdio 子进程、Broker、服务模式和配对 UI。Broker 使用已配对的当前用户 SID-DACL Windows 命名管道；安装器 smoke 会验证打包后的 MCP stdio 路径（协议 `2025-03-26`、serverInfo `NamiMail`、恰好十六个工具：九个只读 + 七个写）。独立的无界面服务模式仍会以 `BROKER_SECURITY_UNAVAILABLE` 在打开 GUI、SQLite、主密钥或翻译运行时之前失败关闭。邮件正文翻译保持独立、主动和可选。
+> **当前构建状态：可用。** 0.7.0 安装包随附 `namimail` 命令、PATH shim、CLI、MCP stdio 子进程、Broker、服务模式和配对 UI。Broker 使用已配对的当前用户 SID-DACL Windows 命名管道；安装器 smoke 会验证打包后的 MCP stdio 路径（协议 `2025-03-26`、serverInfo `NamiMail`、恰好十六个工具：九个只读 + 七个写）。独立的无界面服务模式需要可用的 SID-DACL 命名管道 Broker；Broker 无法启动时以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭，不会降级为 HTTP 或数据库直连。邮件正文翻译保持独立、主动和可选。
 
 不要把外部 Agent 运行时与常规桌面/服务器运行时混为一谈。当前常规运行时会创建并启动嵌入式 `AgentService`；本地 Fastify GUI API、RAG 工作者和 React 工作区都在该路径中使用。它不是外部 IPC。打包桌面版 CLI/MCP 路径的发布级验证由安装器 smoke 覆盖；真实账户/Provider、删除与重建生命周期和安全确认流仍需实环境验证。
 
@@ -12,7 +12,7 @@
 
 外部 `AgentHost` 是外部入口的唯一所有者。当前桌面 GUI 所使用的本地 Fastify 服务会运行嵌入式 Agent，但它不是外部 Agent IPC，也不会授权 CLI/MCP 使用其令牌或数据库。
 
-## 启动顺序（0.3.0 已执行）
+## 启动顺序（自 0.3.0 起生效）
 
 1. Electron 确认单实例并获得当前用户 SID。
 2. 创建带 SID DACL 的独占命名管道租约；无法验证适配器即失败关闭。
@@ -20,7 +20,7 @@
 4. 以同一宿主创建同步、来源事件、RAG、Provider、审计与确认依赖。
 5. 启动 GUI Adapter 和配对 Broker，之后才接收请求。
 
-任一步失败都必须停止已启动部件、清零内存中的密钥副本，并且不暴露半启动的 Broker。0.3.0 的 GUI 宿主执行上述流程，安装器 smoke 会针对它演练打包 CLI/MCP 路径。普通 CLI 命令不会启动 Runtime，只有显式 `service start` 才请求桌面宿主进入独立服务模式；该模式当前仍会以 `BROKER_SECURITY_UNAVAILABLE` 在打开数据库或主密钥之前失败关闭。
+任一步失败都必须停止已启动部件、清零内存中的密钥副本，并且不暴露半启动的 Broker。自 0.3.0 起 GUI 宿主执行上述流程，安装器 smoke 会针对它演练打包 CLI/MCP 路径。普通 CLI 命令不会启动 Runtime，只有显式 `service start` 才请求桌面宿主进入独立服务模式；该模式需要可用的 SID-DACL 命名管道 Broker，Broker 启动失败时宿主不会就绪，请求以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭，不会降级为 HTTP 或数据库直连。
 
 ## 请求与流
 

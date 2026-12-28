@@ -16,7 +16,7 @@ Nami Mail 当前发布 Windows x64 桌面版。本页按任务整理公开文档
 - [邮件正文翻译 API](TRANSLATION-API.zh-CN.md)：桌面阅读界面与本机服务的受保护翻译协议（状态、配置与流式翻译）；不是公开网络 API。
 - [外部 Mail 接口](EXTERNAL-MAIL-INTERFACE.zh-CN.md)：配对、撤销、9 个只读 + 7 个写工具、安全边界和恢复方式。
 - [NamiMail Agent 使用指南](agent/usage.zh-CN.md)：对话管理、邮件范围、来源引用与确认流程。
-- [NamiMail Agent 模型提供商配置](agent/providers.zh-CN.md)：OpenAI 兼容/Ollama/Claude/Gemini 模型、密钥与云端邮件内容授权。
+- [NamiMail Agent 模型提供商配置](agent/providers.zh-CN.md)：模型角色、Jev 筛选来信、ChatGPT 订阅、OpenAI 兼容端点、密钥与云端邮件内容授权。
 - [NamiMail Agent 接入外部 MCP 服务器](agent/mcp-servers.zh-CN.md)：接入外部 MCP 服务器扩展助理工具。
 - [NamiMail Agent 架构](agent/architecture.zh-CN.md)：本地优先的 Agent 设计、嵌入式工作区与外部 Broker 边界。
 - [邮件 RAG](rag/architecture.zh-CN.md)：邮件入库、清洗、检索、删除同步与一致性说明。

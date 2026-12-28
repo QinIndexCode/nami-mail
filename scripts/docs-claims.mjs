@@ -362,7 +362,37 @@ export function findClaimProblems({ repoRoot = defaultRepoRoot } = {}) {
     }
   }
 
+  problems.push(...agentStoreSchemaProblems({ repoRoot }));
   problems.push(...unreleasedProblems({ repoRoot }));
+  return problems;
+}
+
+/** Keeps migration-plan schema constants aligned with `schema-shape.ts`. */
+function agentStoreSchemaProblems({ repoRoot }) {
+  const schemaFile = "apps/server/src/agent/schema-shape.ts";
+  if (!existsSync(join(repoRoot, schemaFile))) return [];
+  const source = readText(repoRoot, schemaFile);
+  const schemaVersion = source.match(/export\s+const\s+AGENT_STORE_SCHEMA_VERSION\s*=\s*(\d+)\s*;/)?.[1];
+  const minReader = source.match(/export\s+const\s+AGENT_STORE_MINIMUM_READER_VERSION\s*=\s*(\d+)\s*;/)?.[1];
+  if (!schemaVersion || !minReader) return [];
+  const checks = [
+    ["AGENT_STORE_SCHEMA_VERSION", schemaVersion],
+    ["AGENT_STORE_MINIMUM_READER_VERSION", minReader],
+  ];
+  const problems = [];
+  for (const doc of ["docs/development/migration-plan.zh-CN.md", "docs/development/migration-plan.en.md"]) {
+    if (!existsSync(join(repoRoot, doc))) continue;
+    const lines = readText(repoRoot, doc).split(/\r?\n/);
+    for (const [constant, expected] of checks) {
+      const pattern = new RegExp(`\\b${constant}\\s*=\\s*(\\d+)\\b`);
+      lines.forEach((line, index) => {
+        const match = line.match(pattern);
+        if (match && match[1] !== expected) {
+          problems.push(`${doc}:${index + 1} states ${constant} = ${match[1]}; ${schemaFile} says ${expected}`);
+        }
+      });
+    }
+  }
   return problems;
 }
 

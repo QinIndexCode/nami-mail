@@ -22,11 +22,11 @@ MCP 客户端私钥 -> stdio 适配器 -> 已配对 Broker -> SID-DACL 命名管
 
 ## 权限模型
 
-三个入口各自独立配置访问级别，设置位于桌面应用设置界面的"权限"分组，三个下拉相邻；CLI 与 MCP 是两项独立设置但内容相同：
+三个入口各自独立配置访问级别：内置 Agent 的下拉位于设置 → Agent 的「权限」分组；外部 CLI 与 MCP 的下拉位于设置 → 外部连接，分别处于 CLI 与 MCP 标签页中；CLI 与 MCP 是两项独立设置但内容相同：
 
 - 内置 Agent：`agentAccessLevel`，默认 `send-confirmed`。
-- 外部 CLI：`agentCliAccessLevel`，默认 `read-only`。
-- 外部 MCP：`agentMcpAccessLevel`（"外部 MCP 权限"下拉），默认 `read-only`。
+- 外部 CLI：`agentCliAccessLevel`（「CLI 访问权限」下拉），默认 `read-only`。
+- 外部 MCP：`agentMcpAccessLevel`（「MCP 访问权限」下拉），默认 `read-only`。
 
 档位为 `read-only` / `send-confirmed` / `full-access`：
 
@@ -39,10 +39,10 @@ Broker 构造而非客户端声明以下字段：入口 `mcp`、客户端身份�
 | 档位 | 可用操作 | 确认策略 |
 | --- | --- | --- |
 | `read-only` | 仅 9 个只读工具（账户、文件夹、邮件搜索、邮件摘要、单条/批量消息读取、线程、附件元数据）。 | 无需确认。 |
-| `send-confirmed` | 只读工具 + 7 个写工具（草稿创建/更新/删除、移动、标记、发送、回复）。 | 每次写操作都需要 Nami Mail 桌面端弹出的一次性不可变确认（工具返回 confirmation 流程，客户端不能自行批准）。 |
+| `send-confirmed` | 只读工具 + 7 个写工具（草稿创建/更新/删除、移动、标记、发送、回复）。 | 每次写操作都需要 Nami Mail 桌面端弹出的一次性不可变确认（宿主在同一次请求内弹出桌面确认并等待，客户端不能自行批准）。 |
 | `full-access` | 只读工具 + 7 个写工具。 | 写工具直接自动执行（发送、删除等全部自动），无需逐项确认。 |
 
-`--yes`、MCP 参数或模型工具调用绝不能充当确认或提权。当前错误码：`PERMISSION_DENIED`（级别/scope 不满足，含超过配置级别）、`SCOPE_DENIED`（账户不在范围）、`CONFIRMATION_REQUIRED`（需要可见桌面确认）、`NOT_SUPPORTED`（工具不可供外部 caller）、`TOOL_INPUT_INVALID` / `INVALID_ARGUMENT`（输入不匹配）、`BROKER_REPLAY_DETECTED` / `BROKER_COUNTER_INVALID` / `BROKER_SECURITY_UNAVAILABLE`、`HOST_UNAVAILABLE`、`UPDATE_IN_PROGRESS`、`PAIRING_REQUIRED` / `PAIRING_REVOKED`。
+`--yes`、MCP 参数或模型工具调用绝不能充当确认或提权。当前错误码：`PERMISSION_DENIED`（级别/scope 不满足，含超过配置级别）、`SCOPE_DENIED`（账户不在范围）、`CONFIRMATION_REQUIRED`（权限引擎要求可见确认但调用方不具备交互确认能力）、`NOT_SUPPORTED`（工具不可供外部 caller，或宿主当前无法显示确认）、`TOOL_INPUT_INVALID` / `INVALID_ARGUMENT`（输入不匹配）、`BROKER_REPLAY_DETECTED` / `BROKER_COUNTER_INVALID` / `BROKER_SECURITY_UNAVAILABLE`、`HOST_UNAVAILABLE`、`UPDATE_IN_PROGRESS`、`PAIRING_REQUIRED` / `PAIRING_REVOKED`。
 
 ## 隐私、提示注入和日志
 

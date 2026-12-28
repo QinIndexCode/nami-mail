@@ -40,7 +40,7 @@
 
 ## 外部调用方
 
-三个入口各自独立配置访问级别：内置 Agent 使用 `agentAccessLevel`（默认 `send-confirmed`），外部 CLI 使用 `agentCliAccessLevel`（默认 `read-only`），外部 MCP 使用 `agentMcpAccessLevel`（默认 `read-only`）。档位均为 `read-only` / `send-confirmed` / `full-access`；设置项位于桌面应用设置界面"权限"分组，三个下拉相邻，CLI 与 MCP 是两项独立设置但内容相同。
+三个入口各自独立配置访问级别：内置 Agent 使用 `agentAccessLevel`（默认 `send-confirmed`），外部 CLI 使用 `agentCliAccessLevel`（默认 `read-only`），外部 MCP 使用 `agentMcpAccessLevel`（默认 `read-only`）。档位均为 `read-only` / `send-confirmed` / `full-access`；内置 Agent 的下拉位于设置 → Agent 的「权限」分组，外部 CLI 与 MCP 的下拉位于设置 → 外部连接，分别处于 CLI 与 MCP 标签页中，CLI 与 MCP 是两项独立设置但内容相同。
 
 CLI/MCP v1 支持三档模型。权限判断位于宿主：宿主为外部 caller 构造访问级别并按配置档位收紧（clamp），已配对客户端不能自行提升级别；请求超过配置级别返回 `PERMISSION_DENIED`。CLI 的 `--yes`、MCP 参数或模型工具调用都不能充当确认或提权。`send-confirmed` 档对要求确认的写操作在桌面端弹出可见的一次性不可变确认；`full-access` 档开启前必须由用户在 UI 中阅读明确警告并确认，开启后在已批准账户范围内自动执行绝大多数操作（含发送与普通删除），但不可逆操作（如删除账户）仍强制要求可见确认，范围与审计仍然生效。内置 Agent 的 `full-access` 同样需要开启前警告。
 

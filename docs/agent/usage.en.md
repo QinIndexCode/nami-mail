@@ -7,7 +7,7 @@ NamiMail Agent is the built-in mail AI workspace: local retrieval, source citati
 ## Conversations
 
 - **New conversation**: create one from the workspace header; a new conversation prefers the default model.
-- **Search / rename / delete**: the conversation list supports search; rename and delete both require a second confirmation.
+- **Search / rename / delete**: the conversation list supports search; rename is an inline edit that saves directly, while delete requires a second confirmation.
 - When no model is configured or the model service is unavailable, the conversation and your input are preserved with a recoverable next step; a provider timeout is never shown as completion.
 
 ## Mail Scope
@@ -16,9 +16,10 @@ Choose a scope before asking. The scope defines which mail the assistant may ret
 
 | Scope | Meaning |
 | --- | --- |
-| All accounts (`all`) | Analyzes mail across all configured accounts; suitable for cross-account summaries |
+| All accounts (`all_accounts`) | Analyzes mail across all configured accounts; suitable for cross-account summaries |
 | Selected account (`selected_account`) | Analyzes only the currently active/selected account; does not require selecting a specific message |
-| Current message (`current_message`) | Analyzes only the currently selected message(s); requires messages to be selected beforehand |
+
+Legacy `current_message` / `current_thread` scopes stored in old conversations fold back to their owner account when reopened; the current picker offers only "All accounts" and "Selected account".
 
 Mail outside the scope is never retrieved or sent; content sent to cloud models is always bounded by the selected scope.
 

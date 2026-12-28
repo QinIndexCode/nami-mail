@@ -61,7 +61,7 @@
 }
 ```
 
-正文超过全局上限 50,000 字符（`MAX_TRANSLATION_TEXT_LENGTH`）时直接拒绝并返回 `413` (`translation_request_too_large`)。
+`/api/messages/:id/translate` 不设整封正文的 50,000 字符前置上限：正文按 5,000 字符切块后逐块翻译。`/api/messages/:id/translate-llm` 超过 50,000 字符（`MAX_TRANSLATION_TEXT_LENGTH`）时返回 `413` (`translation_request_too_large`)。
 
 正文不超过单块上限 5,000 字符时返回单个 JSON 结果：
 
@@ -73,7 +73,7 @@
 }
 ```
 
-外部 LibreTranslate 兼容运行时可以额外返回嵌套对象格式的 `detectedLanguage`。正文在 5,000 到 50,000 字符之间时会被智能拆分为多个分块，响应改为 `text/event-stream` 的 SSE 事件流：结果按块以事件形式推送，调用方必须按事件流消费，不能按 JSON 解析。
+外部 LibreTranslate 兼容运行时可以额外返回嵌套对象格式的 `detectedLanguage`。正文超过单块上限 5,000 字符时会被智能拆分为多个分块，响应改为 `text/event-stream` 的 SSE 事件流：结果按块以事件形式推送，调用方必须按事件流消费，不能按 JSON 解析。
 
 ### `POST /api/messages/translate-segments`
 

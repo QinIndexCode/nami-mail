@@ -76,7 +76,7 @@
 **现状。** 2026-10 的多轮复核把“发现但本轮不改”的项按类别留档，这里只做归类（不逐条复制）：
 
 - **v42 的 C 类 4 项**（发送 / 投递状态机，记录但不改）：360 秒的调度器放弃阈值依赖默认退避阶梯；启动恢复的 0 阈值与 runner 的 360 秒在跨进程时假定单实例；`network_unavailable` 仍在“确定未传输”清单里（`DATA` 之后的同类错误可能被判成 `failed`）；`completed` + `unknown_delivery` 的乐观 Sent 行只能等服务商 Sent 副本认领。
-- **v46 的 E 类 6 项**（需要产品决定，故意不做）：Agent 记忆是否按账户隔离；MCP 信任模型（签名 / 白名单 / 首次确认）；CSP `img-src` 收紧（邮件外链图片的隐私与显示取舍）；Windows 上 `0o600` 等价的 ACL 策略；无 AAD 旧库的回落策略；重复依赖去重。
+- **v46 的 E 类 6 项**（需要产品决定，故意不做）：Agent 记忆是否按账户隔离；MCP 信任模型（签名 / 白名单 / 首次确认；注：第三方 MCP 的 `readOnlyHint` 已收紧为仅作提示，所有第三方 MCP 工具现均强制桌面确认且不对外部 CLI/MCP 暴露）；CSP `img-src` 收紧（邮件外链图片的隐私与显示取舍）；Windows 上 `0o600` 等价的 ACL 策略；无 AAD 旧库的回落策略；重复依赖去重。
 - **v49 的 P2 类 12 项 / P3 类 3 项**（Agent 工具链审计的低优先项）：P2 涵盖 MCP 崩溃后工具注销、分页与并发、响应体上限、搜索工具入参与结果 URL、记忆淘汰与台账可被改写、日历 / 设置工具的行为、发送幂等键、`threads.get` 的线程根、超大工具结果的截断；P3 涵盖网页结果缺少不可信标记、MCP 适配的数组 enum 转换、`time` 工具的时区与本地化语义。
 
 **记录位置。** 明细在 2026-10 重构的内部复核记录（v42 §C、v46 §E、v49 的 P2/P3）与《Agent 工具链审计 v49》中；这两份是内部文档、不随仓库发布，本页只作为分类入口与引用点。发布说明将来只引用本页，不再复制明细。
@@ -127,8 +127,8 @@
 
 | 严重度 | 位置 | 现状与影响 | 为何暂不修 |
 |---|---|---|---|
-| P2 | `apps/web/src/realtimeSync.ts:150-151` | `mailReceived` 在解析帧之前写入 `lastSseEventAt`，因此无法解析的 `mail.received` 帧仍被计为“流是活的”，可能跳过一次兜底轮询 tick；但该 handler 本身无条件调用 `onRefresh()`，这次刷新不会因解析失败而丢失。其余事件（`sync.progress`、`task-progress`、`task-settled`、`mail-changed`）都先校验再刷新。 | 仅服务端与前端版本不匹配时才会产生坏帧，且有手动重连兜底。 |
-| P3 | `apps/server/src/mail.ts:87-104`、`calendar.ts:255`、`message-links.ts:44`、`settings.ts:34` | 零调用导出：`testMailboxConnection`（`testAccountConnection` 的旧子集）、`clearAllCalendarEvents`、`localizeLinks`、`AGENT_ACCESS_LEVELS` 全仓无调用方。 | 删除要确认没有外部脚本依赖，属清理批次。 |
+| P2 | `apps/web/src/realtimeSync.ts:148-158` | `mailReceived` 在解析帧之前写入 `lastMailboxEventAtRef` 并调用 `onRefresh()`，因此无法解析的 `mail.received` 帧仍被计为“流是活的”，可能跳过一次兜底轮询 tick；但该 handler 本身无条件调用 `onRefresh()`，这次刷新不会因解析失败而丢失。其余事件（`sync.progress`、`task-progress`、`task-settled`、`mail-changed`）都先校验再刷新。 | 仅服务端与前端版本不匹配时才会产生坏帧，且有手动重连兜底。 |
+| P3 | `apps/server/src/mail.ts:87-104`、`calendar.ts:258`、`message-links.ts:44`、`settings.ts:34` | 零调用导出：`testMailboxConnection`（`testAccountConnection` 的旧子集）、`clearAllCalendarEvents`、`localizeLinks`、`AGENT_ACCESS_LEVELS` 全仓无调用方。 | 删除要确认没有外部脚本依赖，属清理批次。 |
 | 结构性 | `apps/web/src/app/mailStore.ts` | `total` 不是从 `messages` 派生，而是服务端快照 + 5 处本地 ±1（`nextMessageTotalForSnapshot`、`applyMove`、`restoreMove`、`removeMessages`、`restoreMessages`）；本页第 2 节的描述已按现状写。 | 服务端 `total` 是全量匹配数，前端只有已加载页，无法真派生；要改需要服务端提供可增量校验的计数。 |
 | 边界 | `apps/server/src/message-storage.ts`（`verifyEncryptedPayloads`） | 迁移后的校验扫描仍 fail-closed，错误里点名受影响的行 id（最多 50 个），但没有“跳过并继续启动”的开关；FTS 与附件回填遇到坏行会跳过并记录 `skipped` / `unclassified`，同样没有修复入口。 | 刻意保留的失败关闭策略，放宽需要产品决定。 |
 | 残留 | `apps/server/src/sync.ts`（`subject` 派生处） | 新行不再写中文占位“（无主题）”，但已落库的历史行要等下一次 IMAP 重新同步才会变成空主题；在此之前英文界面仍会显示中文。 | 改写历史行需要一次数据迁移，收益低于风险。 |
@@ -146,7 +146,7 @@
 - **内存账本不是进程内存上限**：`MemoryLease` 只统计本仓库自己的分配；pdf.js 内部结构、浏览器图像与媒体解码器都不在这本账上（`budget.ts` 的注释写明了这一点）。
 - **没有可中断的硬截止**：单个超大 XML 部件的 `DOMParser.parseFromString` 一旦开始就无法中断，Office 路径的元素数预扫在解析之前、字符上限在解析之后，`DECODE_DEADLINE_MS` 只是事后止损。
 - **Markdown 有独立的降级线**：超过 `MAX_MARKDOWN_BYTES`（8 MiB，入口按声明大小先拒）或超过 `MAX_MARKDOWN_BLOCKS`（4,000 个顶层块）时降级为仅下载，而不是截断渲染（`apps/web/src/attachments/decode/markdown.ts:52-77`）。
-- **两处的文件名处理不一致**：抽屉内的标题与下载名已消毒（`sanitizeDisplayName`，`AttachmentPreviewDrawer.tsx:311-313`），阅读区附件卡片仍按原字符串显示（`MailReader.tsx:471-472`）；后者是本轮未处理的展示面。
+- **两处的文件名处理不一致**：抽屉内的标题与下载名已消毒（`sanitizeDisplayName`，`AttachmentPreviewDrawer.tsx:310-311`），阅读区附件卡片仍按原字符串显示（`MailReader.tsx:482`）；后者是本轮未处理的展示面。
 - **有一部分只能靠真机目视验收**：jsdom 没有真实 canvas 与媒体解码，PDF 是否画得出、扫描件是否完整，只能人工打开文件确认；`e2e/attachment-preview.spec.ts` 能证明像素非全白与翻页，但不能替代人眼。
 
 **影响。** 上述边界全部表现为“明确的可下载/可播放/可阅读”，而不是静默空白：打不开的类型给下载卡片，画不出的页给页级错误，超限的输入在入口就被拒绝。代价是某些本可以“显示一部分”的文件（例如含可恢复错误的 PDF）只能下载原文件。

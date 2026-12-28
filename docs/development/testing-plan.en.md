@@ -33,7 +33,7 @@ Run a single workspace as risk requires, for example `npm.cmd --workspace @nami/
 | --- | --- |
 | Contract/core unit | Schemas, error envelopes, tool resolution, default deny, confirmation hash, missing-audit refusal, provider error mapping |
 | RAG unit | HTML/plain-text cleaning, quotes/signatures, CJK token estimate, deterministic chunks, crypto AAD, source-event claim/retry/deduplication |
-| Store integration | V1/V2 migration, account generation, DEK discard, immutable conversation/confirmation/audit, same-transaction mail events |
+| Store integration | V1–V9 to V10 migration, account generation, DEK discard, immutable conversation/confirmation/audit, same-transaction mail events |
 | Mail integration | Sync upsert/delete, move/archive, unknown delivery, Sent-folder reconciliation untouched by Agent |
 | Provider/Runtime | Unconfigured, no egress consent, timeout, TLS/network, auth, rate limit, cancellation, invalid tool call, stream termination |
 | CLI/MCP | Parser, JSON envelope, read-only denial, pairing/replay/scope, stdio schema, GUI-not-running error |

@@ -35,8 +35,8 @@
 
 ## 读写分类与确认
 
-- **只读工具**：仅显式声明只读且非破坏的工具按只读执行，无需确认。
-- **写工具**：其余一律按写工具对待——桌面端执行前会弹出确认对话框；对外部调用者（CLI/MCP 桥）隐藏，不可被外部调用。
+- 第三方 MCP 工具的注解（例如 `readOnlyHint`）**仅供参考**：外部子进程不能自行声明免确认执行。`executionMode` 仅保留该声明供展示参考，**所有**第三方 MCP 工具均强制设置为 `confirmationPolicy: "required"`（`confirmationAction: "external-network"`），执行前需要桌面端确认（仅在显式开启 `full-access` 时跳过非不可逆确认）。
+- 所有第三方 MCP 工具均设置 `availableToExternal: false`，对外部调用者（CLI/MCP 桥）隐藏，不可被外部调用。
 - 工具输入在执行前都会经过 schema 校验，非法输入不会到达服务器。
 
 ## 云端邮件内容授权

@@ -6,7 +6,7 @@
 
 ## 访问级别
 
-三个入口各自独立配置访问级别：内置 Agent（`agentAccessLevel`，默认 `send-confirmed`）、外部 CLI（`agentCliAccessLevel`，默认 `read-only`）和外部 MCP（`agentMcpAccessLevel`，默认 `read-only`）。设置项位于桌面应用设置界面的"权限"分组，三个下拉框相邻；CLI 与 MCP 是两项独立设置，但选项内容相同。
+三个入口各自独立配置访问级别：内置 Agent（`agentAccessLevel`，默认 `send-confirmed`）、外部 CLI（`agentCliAccessLevel`，默认 `read-only`）和外部 MCP（`agentMcpAccessLevel`，默认 `read-only`）。内置 Agent 的下拉位于设置 → Agent 的「权限」分组；外部 CLI 与 MCP 的下拉位于设置 → 外部连接，分别处于 CLI 与 MCP 标签页中（「CLI 访问权限」/「MCP 访问权限」）。CLI 与 MCP 是两项独立设置，但选项内容相同。
 
 对每个请求，Broker 都会建立命令行参数无法伪造的调用方上下文，包括客户端身份、入口（`cli` / `mcp` / `agent`）、批准 scope、账户范围、交互能力和请求 ID。Tool Schema 与 Permission Engine 会在访问邮件服务前再次校验这些字段。
 
@@ -27,7 +27,7 @@
 - `NOT_SUPPORTED`：工具不可供外部 caller 使用。
 - `PERMISSION_DENIED`：访问级别或 scope 不满足（含超过配置级别）。
 - `SCOPE_DENIED`：账户不在已批准范围内。
-- `CONFIRMATION_REQUIRED`：需要可见的桌面确认。
+- `CONFIRMATION_REQUIRED`：权限引擎判定需要可见确认，但调用方不具备交互确认能力时返回；外部 `send-confirmed` 写操作由宿主在同一次请求内等待桌面确认。
 - `TOOL_INPUT_INVALID` / `INVALID_ARGUMENT`：输入与 Tool Schema 不匹配。
 - `BROKER_REPLAY_DETECTED` / `BROKER_COUNTER_INVALID` / `BROKER_SECURITY_UNAVAILABLE`：Broker 安全校验失败。
 - `HOST_UNAVAILABLE`、`UPDATE_IN_PROGRESS`、`PAIRING_REQUIRED` / `PAIRING_REVOKED`：宿主、更新或配对状态异常。
@@ -45,7 +45,7 @@
 
 在 `send-confirmed` 档，写操作（草稿创建/更新/删除、移动、标记、发送、回复）每次都会在 Nami Mail 桌面端弹出可见、一次性、不可变的确认。确认包含摘要、字段预览、账户、内容 SHA-256 摘要、到期时间和单次消费约束；确认必须由用户在桌面界面中完成。
 
-外部 CLI 在 `send-confirmed` 档可以发起写操作，但每次都必须等待桌面端确认后才能执行；若无法取得可见确认，请求返回 `CONFIRMATION_REQUIRED`。`--yes` 不是授权令牌——解析器对外部命令一律拒绝 `--yes`，因此任何档位都无法绕过确认。`full-access` 档开启后自动执行所有操作，不再逐项确认，但范围与审计仍然生效。
+外部 CLI 在 `send-confirmed` 档可以发起写操作，但每次都必须等待桌面端确认后才能执行；若宿主当前无法弹出可见确认，请求返回 `NOT_SUPPORTED`（可重试），用户拒绝返回 `CONFIRMATION_REJECTED`，超时返回 `CONFIRMATION_EXPIRED`。`--yes` 不是授权令牌——解析器对外部命令一律拒绝 `--yes`，因此任何档位都无法绕过确认。`full-access` 档开启后自动执行所有操作，不再逐项确认，但范围与审计仍然生效。
 
 ## 传输与审计
 

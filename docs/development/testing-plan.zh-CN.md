@@ -33,7 +33,7 @@ npm.cmd run smoke:installer
 | --- | --- |
 | 契约/核心单元 | schema、错误信封、工具解析、默认拒绝、确认 hash、审计缺失拒绝、Provider 错误归一化 |
 | RAG 单元 | HTML/纯文本清洗、引用/签名、CJK token 估算、确定性分块、加密 AAD、来源事件 claim/重试/去重 |
-| 存储集成 | V1/V2 迁移、账号 generation、DEK 丢弃、会话/确认/审计不可变、同事务邮件事件 |
+| 存储集成 | V1–V9 到 V10 迁移、账号 generation、DEK 丢弃、会话/确认/审计不可变、同事务邮件事件 |
 | 邮件集成 | 同步 upsert/delete、移动/归档、未知发件状态、Sent-folder 核对不被 Agent 改写 |
 | Provider/Runtime | 未配置、未同意外发、超时、TLS/网络、认证、限流、取消、非法工具调用、流终止 |
 | CLI/MCP | parser、JSON envelope、只读拒绝、配对/重放/范围、stdio schema、GUI 未运行错误 |

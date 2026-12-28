@@ -61,7 +61,7 @@ Request body:
 }
 ```
 
-Bodies exceeding the global ceiling of 50,000 characters (`MAX_TRANSLATION_TEXT_LENGTH`) are rejected with `413` (`translation_request_too_large`).
+`/api/messages/:id/translate` has no 50,000-character pre-check on the whole body: it splits the body into 5,000-character chunks and translates them one by one. `/api/messages/:id/translate-llm` rejects bodies exceeding 50,000 characters (`MAX_TRANSLATION_TEXT_LENGTH`) with `413` (`translation_request_too_large`).
 
 For bodies within the 5,000-character single-chunk limit the response is a single JSON result:
 
@@ -73,7 +73,7 @@ For bodies within the 5,000-character single-chunk limit the response is a singl
 }
 ```
 
-An external LibreTranslate-compatible runtime can additionally return `detectedLanguage` in nested object form. For bodies between 5,000 and 50,000 characters the text is split into multiple chunks and the response becomes a `text/event-stream` SSE event stream: results are pushed as chunk events, and callers must consume the event stream rather than parsing JSON.
+An external LibreTranslate-compatible runtime can additionally return `detectedLanguage` in nested object form. For bodies longer than the 5,000-character single-chunk limit the text is split into multiple chunks and the response becomes a `text/event-stream` SSE event stream: results are pushed as chunk events, and callers must consume the event stream rather than parsing JSON.
 
 ### `POST /api/messages/translate-segments`
 

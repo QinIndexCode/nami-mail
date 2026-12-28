@@ -84,7 +84,7 @@ WCAG 4.5:1 floor (`--text-faint` `#727279`→`#66666c`, `--warning` `#b67816`→
 **executable baseline** landed (`themeContrast.test.ts`, 8 tests, plus `designTokens.test.ts`,
 10 tests, including a debt ratchet that may only go down and rejects new off-scale values).
 
-**Visual consistency** (historical audit of the 16,900-line `apps/web/src/styles.css`, now split into 30 modules under `styles/` and guarded by `styles-size.test.ts` aggregated ratchet):
+**Visual consistency** (historical audit of the 16,900-line `apps/web/src/styles.css`, now split into 32 modules under `styles/` and guarded by `styles-size.test.ts` aggregated ratchet):
 
 - ~~Hardcoded colours bypass the tokens: the six calendar colours are not tokenised and have no dark-theme override~~ **done** (batch Y).
 - ~~Radius fragmentation: at least 15 distinct values against three tokens~~ **values normalised and tokenised** (batches Y/Z: `var(--radius-*)` references 2 → ~179); the off-scale ones are still held by a ratchet budget until they are merged.
@@ -106,8 +106,8 @@ WCAG 4.5:1 floor (`--text-faint` `#727279`→`#66666c`, `--warning` `#b67816`→
 
 ## Other backlog candidates (from the 0.3.0 frontend research, unscheduled)
 
-- Rich-text compose (Markdown toolbar or contentEditable + GFM preview).
-- Fullscreen / maximized compose mode.
+- ~~Rich-text compose (Markdown toolbar or contentEditable + GFM preview).~~ **Shipped (0.7.0)**: GFM formatting, formatting toolbar with shortcuts, and live preview.
+- ~~Fullscreen / maximized compose mode.~~ **Shipped (0.7.0)**: maximized compose opens a live side-by-side split view.
 - Section-jump navigation for settings on narrow windows (currently the left nav is hidden at ≤760px).
 - Touch / keyboard accessibility for inline quick actions in the message list.
 

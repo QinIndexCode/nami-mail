@@ -35,8 +35,8 @@ Environment variables are merged as "system environment + server configuration" 
 
 ## Read/Write Classification and Confirmation
 
-- **Read-only tools**: only tools that explicitly declare read-only and non-destructive annotations run without confirmation.
-- **Write tools**: everything else is treated as a write tool — the desktop UI asks for confirmation before execution, and external callers (CLI/MCP bridge) cannot see or invoke them.
+- Third-party MCP annotations (such as `readOnlyHint`) are **advisory only**: an external server process cannot grant itself silent execution. `executionMode` reflects the declared hint for display, while **every** third-party MCP tool sets `confirmationPolicy: "required"` (`confirmationAction: "external-network"`) and requires desktop confirmation before execution (unless running under an explicit `full-access` override, where non-irreversible prompts are skipped).
+- All third-party MCP tools set `availableToExternal: false`, so external callers (CLI/MCP bridge) cannot see or invoke them.
 - Tool inputs are validated against their schema before execution; invalid inputs never reach the server.
 
 ## Cloud Mail-Content Consent

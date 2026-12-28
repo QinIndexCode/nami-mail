@@ -13,8 +13,9 @@
 
 ## Phase A — 安全边界（P1，建议最先做）
 
-### A-1. full-access 对不可逆操作仍免确认 {#a1}
-- **现状**：`permissions.ts:72-74` — `caller.accessLevel === "full-access"` 时跳过一切确认，包括 `accounts.delete`（永久删除账户）、`messages.send`（高危险）。
+### A-1. full-access 对不可逆操作仍免确认 {#a1} — **已实现（CLOSED）**
+- **历史现状（v0.3.0）**：`permissions.ts:72-74` — `caller.accessLevel === "full-access"` 时跳过一切确认，包括 `accounts.delete`（永久删除账户）、`messages.send`（高危险）。
+- **当前状态**：已落地 `irreversible` 工具标记（`packages/agent-contracts/src/tool.ts:55,74`），`accounts.delete` 已标记 `irreversible: true`（`apps/server/src/agent/mail-tools.ts:285`），`packages/agent-core/src/permissions.ts:35,96-97` 在 `full-access` 下仍强制要求不可逆操作确认（桌面侧强制，`--yes` 不可绕过）。
 - **影响**：用户误开 full-access 后，恶意/误操作可无提示永久删除账户。
 - **建议**：引入"irreversible"（不可逆）工具标记；full-access 只豁免普通写入确认，`accounts.delete` 等不可逆操作**始终**要求确认（桌面侧强制，`--yes` 不可绕过）。
 - **影响面**：`agent-contracts/tool.ts`（descriptor 增加标记）、`agent-core/permissions.ts`、desktop broker 写路径、web 确认卡（无需改 UI，复用现有）。
@@ -57,6 +58,8 @@
 ---
 
 ## Phase C — 架构与可观测性（P2）
+
+> **路径更新**：原 `apps/server/src/agent/agent-service.ts` 已拆分迁移为 `provider-service.ts`、`mail-application-service.ts`、`sqlite-mail-application-service.ts` 等模块；下列引用仅作 v0.3.0 历史基线参考。
 
 ### C-1. 全局并发控制
 - **现状**：`activeRuns` 仅防同一会话重入（agent-service.ts:1654），无全局信号；多会话并发打同一 provider 可能快速触发限流。
@@ -103,7 +106,7 @@
 
 | 阶段 | 内容 | 预计 |
 | --- | --- | --- |
-| **A** | A-1（不可逆强制确认）→ A-2（配对生命周期） | 安全优先 |
+| **A** | ~~A-1（不可逆强制确认）~~（已实现）→ A-2（配对生命周期） | 安全优先 |
 | **B** | ~~B-1.1 词法索引持久化~~（已完成，2026-08-12）→ C-1 全局并发 → ~~B-1.2 向量持久化/重建进度~~（2026-09-13 作废：第二路已改为查询扩展，不再有向量） | 性能 |
 | **C** | C-2 拆服务 + C-3 审计页/API + C-4 导出导入 | 工程 |
 | **D** | D-1/D-2/D-3（可选） | 体验 |

@@ -1,12 +1,12 @@
 # 设计规范（Design System）
 
 本文档定义界面必须遵守的**视觉基线**。在此之前，视觉规则分散在样式模块里，从未被集中写成规则，
-`apps/web/src/styles.css` 只是 30 行 `@import` 索引，实际规则在 `apps/web/src/styles/` 下的 30 个模块里，导致同一层级出现多套阴影、同一语义出现多档字号——
+`apps/web/src/styles.css` 只是 32 行 `@import` 索引，实际规则在 `apps/web/src/styles/` 下的 32 个模块里，导致同一层级出现多套阴影、同一语义出现多档字号——
 每轮局部收敛，全局继续发散。新增或修改样式前先读本文档。
 
 - 样式事实来源：`apps/web/src/styles.css`（仅索引）与 `apps/web/src/styles/` 下的模块文件；聚合行数由 `styles-size.test.ts` 的棘轮管控
 - 主题：`:root`（浅色）与 `:root[data-theme=dark]`（深色），语义 token 两套成对定义
-- 修改视觉的验证方式：`npm run test:e2e`（4 套 spec，含 geometry）、`npm run smoke:desktop`，以及读取样式文件的断言测试
+- 修改视觉的验证方式：`npm run test:e2e`（5 套 spec，含 geometry）、`npm run smoke:desktop`，以及读取样式文件的断言测试
 
 当前视觉方向采用中性灰面板、细边框与克制的选中状态。界面标题和控件使用 `--font-ui`
 系统无衬线字体；邮件正文保留 Georgia 16px，纯文本行高 1.75，HTML 正文行高 1.7，
@@ -148,7 +148,7 @@ Windows/Linux 右上角的窗口按钮不是卡片，而是 Windows 标准的标
 
 ### 语义色：降饱和的"灰调"
 `--danger` `--success` `--warning` `--info` 是刻意降饱和的墨色档
-（浅色 `#b43838` / `#347a4a` / `#b67816` / `#4f7294`），深色主题**不是简单反相**，
+（当前浅色值 `#b03737` / `#2f6d42` / `#81550d` / `#456381`，详见下方 2026-10-06 tint 对比度调整），深色主题**不是简单反相**，
 而是提亮并重新调饱和（`#e47070` / `#75b98a` / `#d49233` / `#7ba1c4`）。这是基线，继续保持。
 
 ### 强调色：必须与语义色同饱和度区间

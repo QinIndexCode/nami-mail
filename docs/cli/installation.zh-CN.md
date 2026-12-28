@@ -19,7 +19,7 @@
 1. 安装器提供受管理的 `namimail` 可执行文件和 PATH shim。
 2. `namimail version` 可在本地报告版本，且不读取邮件数据。
 3. 仅 `namimail service start` 可显式请求无界面 AgentHost；普通查询绝不隐式启动 Runtime。
-4. CLI/MCP 客户端可在可见 NamiMail 界面中独立配对，并被授予只读账户范围。
+4. CLI/MCP 客户端可在可见 NamiMail 界面中独立配对并固化获批账户 ID 快照；访问级别默认 `read-only`，可在桌面设置中动态调整而无需重新配对。
 5. 客户端仅经当前用户 SID 限制的命名管道 Broker 访问宿主；没有 HTTP、TCP、SQLite、文件系统或浏览器 token 降级路径。
 
 配对记录绑定客户端公钥、宿主身份和公钥、scope、账户范围以及持久化防重放计数器。私钥、公钥 PEM、配对记录、管道路径和计数器不得写入 issue、终端截图、共享仓库或环境变量。撤销也必须由可见 NamiMail UI 完成。

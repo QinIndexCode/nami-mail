@@ -30,7 +30,7 @@ namimail <组> <操作> [选项]
 | `threads get` | 读取线程的受限纯文本内容。 | 只读 | `--thread` |
 | `attachments list` | 列出一封邮件的附件元数据。 | 只读 | `--message` |
 | `draft create` | 为已配对调用方范围内的账户创建草稿。 | 按权限档位 | `--account`、`--to`（至少 1 个）、`--cc`、`--subject`、`--body` |
-| `draft update` | 替换某封草稿的收件人、主题或正文。 | 按权限档位 | `--account`、`--draft`、`--to`、`--cc`、`--subject`、`--body` |
+| `draft update` | 替换某封草稿的收件人、主题和正文（三者均需提供）。 | 按权限档位 | `--account`、`--draft`、`--to`、`--cc`、`--subject`、`--body` |
 | `draft delete` | 删除已配对调用方范围内的某封草稿。 | 按权限档位 | `--account`、`--draft` |
 | `messages move` | 将一封邮件移动到归档、废纸篓或同一账户下的指定文件夹。 | 按权限档位 | `--message`，以及 `--target`（`archive`\|`trash`）或 `--folder`（文件夹路径，取自 `folders list`）**二选一** |
 | `messages set-flag` | 设置一封邮件的已读或已标记状态。 | 按权限档位 | `--message`、`--flag`（`seen`\|`flagged`）、`--value`（`true`\|`false`） |
@@ -40,28 +40,27 @@ namimail <组> <操作> [选项]
 | `service start` | 显式启动安装包中的无界面 AgentHost。 | 启动器 | `--output` |
 | `service stop` | 停止正在运行的 AgentHost。 | 启动器 | `--profile`、`--output` |
 | `service restart` | 重启 AgentHost。 | 启动器 | `--profile`、`--output` |
-| `pair` | 配对客户端 profile 并获批只读账户范围。 | 启动器 | `--profile`、`--output` |
+| `pair` | 配对客户端 profile 并固化获批账户 ID 快照（访问级别默认 `read-only`，可在设置中动态调整而无需重新配对）。 | 启动器 | `--profile`、`--output` |
 | `revoke` | 撤销已配对的客户端 profile。 | 启动器 | `--profile`、`--output` |
 
 写命令的收件人参数接受 `地址` 或 `名称 <地址>` 两种形式，多个收件人用逗号分隔。写命令仅在 CLI 权限为 `send-confirmed` 及以上时可用（默认 `read-only`，见[权限](permissions.zh-CN.md)）。
 
 `--account`、`--folder`、`--limit`、`--since`、`--before`、`--unread`、`--flagged`、`--sender` 和 `--cursor` 只会缩小只读查询范围，绝不会扩大已配对客户端的已批准账户范围；带 `--account` 的写命令同样要求账户落在该范围内。
 
-`mcp start` 将 stdout 专用于 MCP stdio，且仍要求已运行、已配对的宿主。`service start` 是唯一允许显式启动无界面 AgentHost 的生命周期命令；两者都不直接读取邮件数据。
+`mcp start` 将 stdout 专用于 MCP stdio，且仍要求已运行、已配对的宿主。`service start` 与 `service restart`（宿主未运行时）会显式启动无界面 AgentHost；两者都不直接读取邮件数据。
 
-## 默认拒绝的写命令（仅当 CLI 权限为只读时）
+## 写命令与权限档位
 
-下列写命令在 CLI 权限为 `read-only`（默认档位）时，由宿主 Broker 权限引擎严格拦截并返回 `PERMISSION_DENIED`（所有写命令均由宿主安全门控统一判定）：
+外部 CLI 的七个写命令（`draft create`、`draft update`、`draft delete`、`messages move`、`messages set-flag`、`messages send`、`mail reply`）受 CLI 权限档位控制：在 `read-only`（默认档位）调用时由宿主权限引擎返回 `PERMISSION_DENIED`；提升为"操作前确认"（`send-confirmed`）后可用，但每次写操作都会在 Nami Mail 桌面端弹出可见确认；确认绑定不可变内容摘要、账户代际和一次性 token，必须由用户在界面中批准。`--yes` 不是授权令牌——解析器对外部命令一律拒绝 `--yes`，因此无法绕过确认。提升为"完全自动"（`full-access`）后自动执行，不再逐项确认，但范围与审计仍然生效。
+
+以下名称不属于外部 CLI 命令集，解析器在本地直接返回 `PERMISSION_DENIED`，不经过 Broker，也不受权限档位影响：
 
 ```text
-draft create | draft update | draft delete
-messages move | messages set-flag | messages send
-mail reply | mail forward | mail send
-mail archive | mail trash | mail mark-read | mail mark-unread
+drafts create | drafts update | drafts delete
+mail forward | mail send
+mail archive | mail move | mail trash | mail mark-read | mail mark-unread
 rag rebuild
 ```
-
-在桌面设置中把 CLI 权限提升为"操作前确认"（`send-confirmed`）后，这些命令可用，但每次写操作都会在 Nami Mail 桌面端弹出可见确认；确认绑定不可变内容摘要、账户代际和一次性 token，必须由用户在界面中批准。`--yes` 不是授权令牌——解析器对外部命令一律拒绝 `--yes`，因此无法绕过确认。提升为"完全自动"（`full-access`）后自动执行，不再逐项确认，但范围与审计仍然生效。
 
 默认 Windows 管道会等待宿主响应 10 秒，其中预留 2 秒返回结果，因此最多约有 8 秒可以确认。收到 `CONFIRMATION_EXPIRED` 表示此次确认已失效，写入未开始。等待期间将 CLI 改为只读或撤销配对也会阻止写入。如果只收到连接超时，请先核对操作结果，避免重复执行。
 

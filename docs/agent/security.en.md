@@ -23,7 +23,7 @@ Encryption does not replace access control: reads still require caller scope, ac
 
 ## Model and egress
 
-The model is untrusted and owns no tool permission. Runtime labels mail as data, limits tool descriptors, argument size, timeout, and call count, and validates every model tool call. Cloud mail-content egress is off by default and needs visible, explicit, revocable consent for the target provider. Message translation is not part of this provider path.
+The model is untrusted and owns no tool permission. Runtime labels mail as data, wraps injected long-term memory in `[UNTRUSTED MEMORY START]` / `[UNTRUSTED MEMORY END]` delimiters while escaping embedded markers inside stored summaries (`[$1 - escaped]`), limits tool descriptors, argument size, timeout, and call count, and validates every model tool call. Cloud mail-content egress is off by default and needs visible, explicit, revocable consent for the target provider. Message translation is not part of this provider path.
 
 ## Human confirmation
 

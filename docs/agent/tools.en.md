@@ -10,7 +10,7 @@ Tools register with lower-case dotted identifiers and versioned descriptors. A d
 
 | Mode | Typical use | External CLI/MCP v1 | Confirmation |
 | --- | --- | --- | --- |
-| `read` | Accounts, folders, messages, threads, attachment metadata, RAG queries | Allowed only inside paired scope | None |
+| `read` | Accounts, folders, messages, threads, attachment metadata | Allowed only inside paired scope | None |
 | `draft` | Create, update, or delete drafts, reply drafts | Allowed at `send-confirmed` and above (one of the seven write tools) | Operations with `required` policy require visible confirmation until `full-access` |
 | `write` | Mark, move, archive, update memory or settings | Allowed at `send-confirmed` and above | Operations with `required` policy require visible confirmation until `full-access` (safe writes like `memory.*` are exempt) |
 | `high-risk` | Send, forward, permanent delete, bulk writes, content egress | Only `messages.send` is external | Confirmation follows the access level; irreversible operations always confirm; durable audit applies |
@@ -28,7 +28,7 @@ Mail tools connect to the existing `MailApplicationService` facade, reusing remo
 | Tool Identifier | Mode | Required Scopes | External CLI/MCP | Confirmation Policy | Description |
 | --- | --- | --- | --- | --- | --- |
 | `accounts.list` | `read` | `read:accounts` | Allowed | None | Lists configured mail accounts and sync states visible to the caller. |
-| `accounts.delete` | `high-risk` | `write:accounts` | Internal only | One-time GUI confirmation (`delete-account`, irreversible, confirmed even under `full-access`) | Removes a mail account and purges its local cache. |
+| `accounts.delete` | `high-risk` | `manage:accounts` | Internal only | One-time GUI confirmation (`delete-account`, irreversible, confirmed even under `full-access`) | Removes a mail account and purges its local cache. |
 | `folders.list` | `read` | `read:folders` | Allowed | None | Lists mail folders for a specified account. |
 | `messages.list` | `read` | `read:messages` | Allowed | None | Paginated listing of message metadata (filters: sender, unread, flagged, etc.). |
 | `messages.get` | `read` | `read:messages` | Allowed | None | Fetches message details and body text (bounded truncation). |
@@ -40,10 +40,10 @@ Mail tools connect to the existing `MailApplicationService` facade, reusing remo
 | `mail.draft.create` | `draft` | `write:drafts` | Allowed | One-time GUI confirmation (`create-draft`) | Creates a new draft without sending. |
 | `mail.draft.update` | `draft` | `write:drafts` | Allowed | One-time GUI confirmation (`update-draft`) | Updates recipients, subject, or body of an existing draft. |
 | `mail.draft.delete` | `draft` | `write:drafts` | Allowed | One-time GUI confirmation (`delete-draft`) | Deletes an authorized draft. |
-| `messages.move` | `write` | `write:messages` | Allowed | One-time GUI confirmation (`move-mail`) | Moves messages to Archive, Trash, or a destination folder. |
-| `messages.set-flag` | `write` | `write:messages` | Allowed | One-time GUI confirmation (`set-flag`) | Updates read (`seen`) or flagged status. |
-| `messages.send` | `high-risk` | `write:messages` | Allowed | One-time GUI confirmation (`send-mail`) | Composes and sends a new message through the account's SMTP provider. |
-| `mail.reply` | `draft` | `write:messages` | Allowed | One-time GUI confirmation (`reply-mail`) | Creates a reply draft to an existing message (does not send). |
+| `messages.move` | `write` | `write:mail` | Allowed | One-time GUI confirmation (`move-mail`) | Moves messages to Archive, Trash, or a destination folder. |
+| `messages.set-flag` | `write` | `write:mail` | Allowed | One-time GUI confirmation (`update-message-state`) | Updates read (`seen`) or flagged status. |
+| `messages.send` | `high-risk` | `write:mail` | Allowed | One-time GUI confirmation (`send-mail`) | Composes and sends a new message through the account's SMTP provider. |
+| `mail.reply` | `draft` | `write:mail` + `read:messages` | Allowed | One-time GUI confirmation (`reply-mail`) | Creates a reply draft to an existing message (does not send). |
 
 ### 2. Calendar Tools (`calendar.*`)
 
@@ -82,15 +82,15 @@ Long-term memory tools allow the Agent to store cross-conversation user facts, p
 
 | Tool Identifier | Mode | Required Scopes | External CLI/MCP | Confirmation Policy | Description |
 | --- | --- | --- | --- | --- | --- |
-| `auto-reply.declined.search` | `read` | `audit:auto-reply` | Internal only | None | Searches audit records of declined auto-replies and reasons (offline rule screening, model evaluation). |
+| `auto-reply.declined.search` | `read` | `manage:memory` | Internal only | None | Searches audit records of declined auto-replies and reasons (offline rule screening, model evaluation). |
 
 ### 6. System & Utility Tools (`time.*` / `web.*` / `settings.*`)
 
 | Tool Identifier | Mode | Required Scopes | External CLI/MCP | Confirmation Policy | Description |
 | --- | --- | --- | --- | --- | --- |
-| `time.now` | `read` | `time:read` | Allowed | None | Returns the exact local wall-clock time, ISO string, and UTC offset. |
+| `time.now` | `read` | `time:read` | Internal only | None | Returns the exact local wall-clock time, ISO string, and UTC offset. |
 | `web.search` | `read` | `web:search` | Internal only | None | Queries public DuckDuckGo search results; never includes private email text. |
-| `settings.update` | `write` | `manage:settings` | Internal only | None | Updates appearance (theme, background preset, density) and notification preferences. |
+| `settings.update` | `write` | `manage:settings` | Internal only | None | Updates safe cosmetic/UX settings (`theme`, `backgroundPreset`, `backgroundIntensity`, `listDensity`, `notificationsEnabled`, `notifyWhenFocused`, `notificationSound`, `closeBehavior`). `avatarGravatarEnabled` is not writable (read-only in summary output). |
 
 ### 7. Dynamic MCP Tool Extensions
 

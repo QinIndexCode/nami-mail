@@ -39,4 +39,6 @@ namimail attachments list --message msg_1 --output json
 
 ## 写操作边界
 
-外部 CLI 的发送、回复、转发、删除、移动、归档、状态变更、草稿改写和索引重建操作返回 `PERMISSION_DENIED`。用户只能在可见 NamiMail UI 中完成草稿、核对和一次性确认；`--yes` 不会改变这一规则。
+外部 CLI 的七个写命令（`draft create`、`draft update`、`draft delete`、`messages move`、`messages set-flag`、`messages send`、`mail reply`）受权限档位控制：在默认的 `read-only` 档调用返回 `PERMISSION_DENIED`；提升为 `send-confirmed` 后可用，但每次写操作都要等待可见的 NamiMail 桌面一次性确认，拒绝或超时分别返回 `CONFIRMATION_REJECTED` 或 `CONFIRMATION_EXPIRED`；提升为 `full-access` 后自动执行。
+
+`drafts create`、`drafts update`、`drafts delete`、`mail forward`、`mail send`、`mail archive`、`mail move`、`mail trash`、`mail mark-read`、`mail mark-unread` 和 `rag rebuild` 不属于外部 CLI 命令集，解析器在本地直接返回 `PERMISSION_DENIED`，任何权限档位都不会开放。`--yes` 不是授权令牌，不会改变权限档位或代替桌面确认。
