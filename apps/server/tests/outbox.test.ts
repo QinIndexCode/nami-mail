@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDatabase, type DatabaseHandle } from "../src/db.js";
+import { deriveEncryptionKey, encryptTextEnvelope } from "../src/crypto.js";
 import {
   SubmissionConflictError,
   confirmSubmissionsInSent,
@@ -13,12 +14,16 @@ import {
   markSubmissionUnknownDelivery,
   migrateOutboundSubmissionStorage,
   prepareSubmission,
+  recordSubmissionVerification,
   recoverInterruptedSubmissions,
   setSubmissionPostSubmitWarning,
   startSubmission,
+  submissionFailureDiagnosticForId,
   submissionForId,
   submissionRequestForId,
+  submissionVerificationForId,
 } from "../src/outbox.js";
+import { mailFailureDiagnostic } from "../src/mail.js";
 
 const request = {
   to: ["recipient@example.com"],
@@ -458,5 +463,123 @@ describe("durable outbound submissions", () => {
     // After repairs, a forced sweep completes and writes the marker again.
     db.prepare("DELETE FROM data_migrations WHERE id = 'outbound-submission-payload-v1'").run();
     expect(migrateOutboundSubmissionStorage(db, masterKey)).toEqual({ migrated: 0, vacuumed: true });
+  });
+});
+
+describe("encrypted verification and failure-diagnostic details", () => {
+  let db: DatabaseHandle;
+  const masterKey = randomBytes(32);
+
+  beforeEach(() => {
+    db = openDatabase(":memory:");
+    insertAccount(db);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it("round-trips diagnostic + verification and preserves them across status rewrites", () => {
+    const secret = "do-not-persist-this-secret";
+    const rawError = Object.assign(new Error(`535 authentication failed password=${secret}`), {
+      code: "EAUTH",
+      command: "AUTH",
+    });
+    const diagnostic = mailFailureDiagnostic(rawError);
+    expect(diagnostic).toEqual({ code: "smtp_auth_failed", smtpCommand: "AUTH", phase: "auth" });
+
+    const { submission } = prepareSubmission(db, masterKey, {
+      accountId: "account-1",
+      accountEmail: "sender@example.com",
+      request,
+    });
+    markSubmissionUnknownDelivery(db, masterKey, submission.id, diagnostic.code, "safe Chinese message", diagnostic);
+
+    // The structured diagnostic survives the encrypted-details round trip.
+    expect(submissionFailureDiagnosticForId(db, masterKey, submission.id)).toEqual(diagnostic);
+    expect(submissionVerificationForId(db, masterKey, submission.id)).toBeUndefined();
+
+    // The scheduler's absent conclusion is an independent auxiliary write.
+    const checkedAt = "2026-06-01T12:00:00.000Z";
+    recordSubmissionVerification(db, masterKey, submission.id, {
+      state: "absent",
+      checkedAt,
+      attempts: 3,
+      lastErrorCode: null,
+    });
+    expect(submissionVerificationForId(db, masterKey, submission.id)).toEqual({
+      state: "absent",
+      checkedAt,
+      attempts: 3,
+      lastErrorCode: null,
+    });
+
+    // A subsequent guarded status transition rebuilds details and must carry
+    // both auxiliary blocks forward instead of erasing them.
+    const confirmed = markSubmissionConfirmed(db, masterKey, submission.id);
+    expect(confirmed.deliveryStatus).toBe("confirmed");
+    expect(submissionVerificationForId(db, masterKey, submission.id)?.state).toBe("absent");
+    expect(submissionFailureDiagnosticForId(db, masterKey, submission.id)?.smtpCommand).toBe("AUTH");
+
+    // Neither the ciphertext column nor the public DTO leaks raw error text or
+    // the auxiliary blocks (the contract gains no fields in this change).
+    const storedRow = db.prepare("SELECT encrypted_details AS details FROM outbound_submissions WHERE id = ?").get(submission.id) as { details: string };
+    expect(storedRow.details).not.toContain(secret);
+    expect(storedRow.details).not.toContain("535 authentication failed password=");
+    const publicDto = submissionForId(db, masterKey, submission.id) as unknown as Record<string, unknown>;
+    expect(publicDto.verification).toBeUndefined();
+    expect(publicDto.diagnostic).toBeUndefined();
+    expect(JSON.stringify(publicDto)).not.toContain(secret);
+  });
+
+  it("accepts the found/unavailable shapes and drops malformed auxiliary blocks on read", () => {
+    const { submission } = prepareSubmission(db, masterKey, {
+      accountId: "account-1",
+      accountEmail: "sender@example.com",
+      request,
+    });
+
+    recordSubmissionVerification(db, masterKey, submission.id, {
+      state: "unavailable",
+      checkedAt: "not-a-date",
+      attempts: 999,
+      lastErrorCode: "not a code!!",
+    });
+    // Conservative normalization: bad date/code fall back to null, out-of-range
+    // attempts clamp to 0 rather than throwing on read.
+    expect(submissionVerificationForId(db, masterKey, submission.id)).toEqual({
+      state: "unavailable",
+      checkedAt: null,
+      attempts: 0,
+      lastErrorCode: null,
+    });
+
+    // Directly seal a legacy/garbage details envelope to prove reads never throw.
+    const legacyDetails = {
+      rfcMessageId: submission.messageId,
+      errorMessage: null,
+      providerMessageId: null,
+      postSubmitWarning: null,
+      verification: { state: "mystery", attempts: -2 },
+      diagnostic: { code: "invalid code!!", phase: "not-a-phase", smtpCommand: "DROP TABLE" },
+    };
+    const encrypted = encryptTextEnvelope(
+      JSON.stringify(legacyDetails),
+      deriveEncryptionKey(masterKey, "outbound-submission-details-v1"),
+      `outbound-submissions\0account-1\0${submission.id}\0details-v1`,
+    );
+    db.prepare("UPDATE outbound_submissions SET encrypted_details = ? WHERE id = ?").run(encrypted, submission.id);
+
+    expect(submissionForId(db, masterKey, submission.id)).toBeTruthy();
+    expect(submissionVerificationForId(db, masterKey, submission.id)).toBeUndefined();
+    expect(submissionFailureDiagnosticForId(db, masterKey, submission.id)).toBeUndefined();
+  });
+
+  it("reads legacy rows that predate verification/diagnostic details", () => {
+    insertBulkLegacySubmission(db, 7);
+    const legacy = submissionForId(db, masterKey, "bulk-007");
+    expect(legacy).toMatchObject({ id: "bulk-007", deliveryStatus: "failed" });
+    expect(submissionVerificationForId(db, masterKey, "bulk-007")).toBeUndefined();
+    expect(submissionFailureDiagnosticForId(db, masterKey, "bulk-007")).toBeUndefined();
   });
 });

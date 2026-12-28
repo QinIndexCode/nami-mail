@@ -202,6 +202,14 @@ describe("Agent store encryption and lifecycle", () => {
       // The latest active revision stays readable; the tombstoned page is gone.
       expect(pages.get(lease, "active-page")?.payload).toEqual({ revision: 8 });
       expect(pages.get(lease, "tombstoned-page")).toBeUndefined();
+
+      // Tightening retention to 2 keeps only the two newest active revisions.
+      const furtherRemoved = pages.purgeTombstoned(lease, 2);
+      expect(furtherRemoved).toBe(3);
+      const remaining = db.prepare(`
+        SELECT page_revision FROM agent_rag_pages WHERE page_id = 'active-page' ORDER BY page_revision
+      `).pluck().all();
+      expect(remaining).toEqual([7, 8]);
     } finally {
       db.close();
     }
@@ -659,6 +667,43 @@ describe("Agent schema migration", () => {
     db.prepare("UPDATE agent_store_schema SET schema_version = ?, minimum_reader_version = ? WHERE id = 1")
       .run(AGENT_STORE_SCHEMA_VERSION - 1, AGENT_STORE_SCHEMA_VERSION - 1);
     expect(() => assertAgentStoreReadable(db)).toThrow(/requires a schema migration/u);
+    db.close();
+  });
+
+  it("migrates v9 to v10 by dropping the redundant idx_agent_rag_index_page index while preserving rows and v8 compatibility", () => {
+    const db = openDatabase(":memory:");
+    applyAgentStoreSchema(db);
+    // Fresh schemas must not create the redundant prefix index.
+    expect(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_rag_index_page'").get(),
+    ).toBeUndefined();
+
+    // Simulate a legacy v9 database that still carries the redundant index and data.
+    db.exec("CREATE INDEX idx_agent_rag_index_page ON agent_rag_index(account_id, account_generation, page_id, page_revision);");
+    db.prepare(`
+      INSERT INTO agent_rag_index (
+        account_id, account_generation, page_id, page_revision, message_id,
+        term, tf_subject, tf_sender, tf_body, term_count, sent_at
+      ) VALUES ('acc-1', 1, 'page-1', 2, 'msg-1', 'hello', 1, 0, 2, 3, '2026-12-01T00:00:00.000Z')
+    `).run();
+    db.prepare("UPDATE agent_store_schema SET schema_version = 9, minimum_reader_version = 8 WHERE id = 1").run();
+
+    applyAgentStoreSchema(db);
+    expect(db.prepare("SELECT schema_version, minimum_reader_version FROM agent_store_schema WHERE id = 1").get()).toEqual({
+      schema_version: AGENT_STORE_SCHEMA_VERSION,
+      minimum_reader_version: AGENT_STORE_MINIMUM_READER_VERSION,
+    });
+    expect(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_rag_index_page'").get(),
+    ).toBeUndefined();
+    expect(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_rag_index_term'").get(),
+    ).toBeTruthy();
+    expect(db.prepare("SELECT COUNT(*) FROM agent_rag_index").pluck().get()).toBe(1);
+    assertAgentStoreReadable(db);
+    // Idempotent on subsequent opens.
+    applyAgentStoreSchema(db);
+    expect(db.prepare("SELECT COUNT(*) FROM agent_rag_index").pluck().get()).toBe(1);
     db.close();
   });
 });

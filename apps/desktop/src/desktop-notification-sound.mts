@@ -1,5 +1,5 @@
-import { exec } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { minimalSpawnEnvironment } from "./spawn-environment.mjs";
@@ -126,14 +126,41 @@ export function generateNotificationSoundWav(sound: CustomNotificationSound): Bu
 
 const soundFilePathCache: Partial<Record<CustomNotificationSound, string>> = {};
 
-/** Lazily generates and caches the WAV file for the given sound. */
+let soundCacheDir: string | undefined;
+
+function getSoundCacheDir(): string {
+  if (soundCacheDir && existsSync(soundCacheDir)) return soundCacheDir;
+  soundCacheDir = mkdtempSync(path.join(tmpdir(), "nami-sound-"));
+  return soundCacheDir;
+}
+
+/** Removes the private temporary directory holding generated notification WAVs. */
+export function cleanupNotificationSoundCache(): void {
+  if (!soundCacheDir) return;
+  try {
+    rmSync(soundCacheDir, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup on shutdown.
+  } finally {
+    soundCacheDir = undefined;
+    for (const key of Object.keys(soundFilePathCache) as CustomNotificationSound[]) {
+      delete soundFilePathCache[key];
+    }
+  }
+}
+
+function windowsPowerShellPath(): string {
+  return path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+/** Lazily generates and caches the WAV file for the given sound in a private directory. */
 export function getNotificationSoundFile(sound: CustomNotificationSound): string | undefined {
   const cached = soundFilePathCache[sound];
   if (cached && existsSync(cached)) return cached;
   try {
-    const filePath = path.join(tmpdir(), `nami-notification-${sound}.wav`);
+    const filePath = path.join(getSoundCacheDir(), `nami-notification-${sound}.wav`);
     const wav = generateNotificationSoundWav(sound);
-    writeFileSync(filePath, wav);
+    writeFileSync(filePath, wav, { mode: 0o600 });
     soundFilePathCache[sound] = filePath;
     return filePath;
   } catch {
@@ -141,9 +168,10 @@ export function getNotificationSoundFile(sound: CustomNotificationSound): string
   }
 }
 
-/** Injectable player command runner (defaults to child_process.exec). */
+/** Injectable player command runner (defaults to child_process.execFile). */
 export type PlayerRunner = (
-  command: string,
+  file: string,
+  args: readonly string[],
   options: { env?: NodeJS.ProcessEnv; timeout?: number },
   callback: (error: Error | null) => void,
 ) => unknown;
@@ -154,7 +182,7 @@ export type PlayerRunner = (
  * fall back to the OS notification sound instead of staying silent. */
 export function playCustomNotificationSound(
   sound: CustomNotificationSound,
-  runExec: PlayerRunner = exec,
+  runExecFile: PlayerRunner = execFile,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const filePath = getNotificationSoundFile(sound);
@@ -162,24 +190,31 @@ export function playCustomNotificationSound(
       resolve(false);
       return;
     }
-    let command: string;
+    const env = { ...minimalSpawnEnvironment(), NAMI_SOUND_PATH: filePath };
+    let file: string;
+    let args: string[];
     if (process.platform === "win32") {
-      // PowerShell single-quoted strings escape apostrophes by doubling them.
-      const psPath = filePath.replace(/'/g, "''");
-      // PowerShell SoundPlayer.PlaySync blocks until the sound finishes, but
-      // exec runs it in a child process so the main process is not blocked.
-      command = `powershell -NoProfile -NonInteractive -Command "(New-Object Media.SoundPlayer '${psPath}').PlaySync()"`;
+      // Pass the path via environment variable instead of interpolating it into
+      // the command string, and resolve PowerShell by absolute system path.
+      file = windowsPowerShellPath();
+      args = ["-NoProfile", "-NonInteractive", "-Command", "(New-Object Media.SoundPlayer $env:NAMI_SOUND_PATH).PlaySync()"];
+    } else if (process.platform === "darwin") {
+      file = "/usr/bin/afplay";
+      args = [filePath];
     } else {
-      const safePath = filePath.replace(/'/g, `'\\''`);
-      if (process.platform === "darwin") {
-        command = `afplay '${safePath}'`;
-      } else {
-        command = `aplay '${safePath}' 2>/dev/null || paplay '${safePath}' 2>/dev/null`;
-      }
+      file = "aplay";
+      args = [filePath];
     }
     // Hard cap so a wedged player process can never delay the notification
     // indefinitely; the caller shows the notification once this settles.
-    runExec(command, { env: minimalSpawnEnvironment(), timeout: 4000 }, (error) => {
+    runExecFile(file, args, { env, timeout: 4000 }, (error) => {
+      if (error && process.platform !== "win32" && process.platform !== "darwin") {
+        // Fall back to paplay on Linux systems running PipeWire/PulseAudio without aplay.
+        runExecFile("paplay", [filePath], { env, timeout: 4000 }, (fallbackError) => {
+          resolve(!fallbackError);
+        });
+        return;
+      }
       resolve(!error);
     });
   });
@@ -188,18 +223,19 @@ export function playCustomNotificationSound(
 const WIN32_PLAYER_WARMUP_MS = 10_000;
 
 /** Prepares the sound pipeline before the first real notification arrives:
- * generates both WAV files up front (so a later tmp-dir failure surfaces in
+ * generates all WAV files up front (so a later tmp-dir failure surfaces in
  * the diagnostics log immediately instead of silently at notification time)
  * and, on Windows, pre-starts PowerShell once so the first real playback
  * skips its ~1.5s cold start. Best effort — failures are ignored because the
  * caller logs them again when an actual notification needs the sound. */
-export function warmUpNotificationSoundPlayer(runExec: PlayerRunner = exec): void {
+export function warmUpNotificationSoundPlayer(runExecFile: PlayerRunner = execFile): void {
   for (const sound of CUSTOM_NOTIFICATION_SOUNDS) {
     getNotificationSoundFile(sound);
   }
   if (process.platform !== "win32") return;
-  runExec(
-    "powershell -NoProfile -NonInteractive -Command \"exit 0\"",
+  runExecFile(
+    windowsPowerShellPath(),
+    ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
     { env: minimalSpawnEnvironment(), timeout: WIN32_PLAYER_WARMUP_MS },
     () => undefined,
   );

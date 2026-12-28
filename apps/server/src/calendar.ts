@@ -61,7 +61,7 @@ export const calendarEventCreateSchema = z.object({
   title: z.string().trim().min(1).max(maximumEventTitleLength),
   // ICS UID of the importing event; dedup key for repeat imports. Manual
   // creation omits it. Bounded because attacker-supplied ICS content lands here.
-  uid: z.string().trim().min(1).max(500).optional(),
+  uid: z.string().trim().min(1).max(500).regex(/^[^\r\n\0]+$/, "ICS UID must not contain control characters.").optional(),
   description: z.string().trim().max(maximumEventDescriptionLength).optional(),
   location: z.string().trim().max(maximumEventLocationLength).optional(),
   startAt: z.string().datetime({ offset: true }),

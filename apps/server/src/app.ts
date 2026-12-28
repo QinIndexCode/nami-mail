@@ -534,7 +534,12 @@ export async function buildApp(context: RuntimeContext, options: BuildAppOptions
   // The desktop renderer and its API share one loopback origin. This keeps
   // sanitized mail HTML from loading code or network resources outside it.
   app.addHook("onSend", async (request, reply, payload) => {
-    reply.header("Content-Security-Policy", contentSecurityPolicy);
+    if (!reply.hasHeader("Content-Security-Policy")) {
+      reply.header("Content-Security-Policy", contentSecurityPolicy);
+    }
+    if (!reply.hasHeader("X-Content-Type-Options")) {
+      reply.header("X-Content-Type-Options", "nosniff");
+    }
     // The Gravatar proxy is the one route allowed to choose its own caching: a
     // response keyed by an address hash never changes, and `no-store` here
     // would re-fetch the same 96px image for every message that mentions the

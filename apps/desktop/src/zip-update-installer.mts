@@ -286,6 +286,36 @@ try {
 
   if (-not [string]::IsNullOrWhiteSpace($ExpectedSignerThumbprint)) {
     Assert-ValidSignature $installerPath $ExpectedSignerThumbprint
+    # Authenticode mode skips Ed25519 manifest signing, so bind the signed
+    # installer's embedded version strictly to TargetVersion (preserving any
+    # prerelease tag while ignoring +build metadata) to prevent downgrade.
+    $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($installerPath)
+    $normalizeVersion = {
+      param([string]$v)
+      if ([string]::IsNullOrWhiteSpace($v)) { return '' }
+      $trimmed = ($v.Trim() -replace '^v', '') -replace '\+.*$', ''
+      if ($trimmed -match '^([0-9]+\.[0-9]+\.[0-9]+)\.0$') { return $Matches[1] }
+      return $trimmed
+    }
+    $expectedNorm = & $normalizeVersion $TargetVersion
+    $fileNorm = & $normalizeVersion $versionInfo.FileVersion
+    $productNorm = & $normalizeVersion $versionInfo.ProductVersion
+    $hasPrerelease = $expectedNorm.Contains('-')
+    $matchesExpected = $false
+    if ($hasPrerelease) {
+      $matchesExpected = ($productNorm -ceq $expectedNorm) -or ($fileNorm -ceq $expectedNorm)
+    } else {
+      $matchesExpected = (-not [string]::IsNullOrWhiteSpace($fileNorm) -and -not [string]::IsNullOrWhiteSpace($productNorm)) -and ($fileNorm -ceq $expectedNorm) -and ($productNorm -ceq $expectedNorm)
+      if (-not $matchesExpected -and -not [string]::IsNullOrWhiteSpace($productNorm) -and ($productNorm -ceq $expectedNorm) -and [string]::IsNullOrWhiteSpace($fileNorm)) {
+        $matchesExpected = $true
+      }
+      if (-not $matchesExpected -and -not [string]::IsNullOrWhiteSpace($fileNorm) -and ($fileNorm -ceq $expectedNorm) -and [string]::IsNullOrWhiteSpace($productNorm)) {
+        $matchesExpected = $true
+      }
+    }
+    if (-not $matchesExpected) {
+      throw "Update installer version ($fileNorm / $productNorm) does not match target version ($TargetVersion)."
+    }
   }
   $stage = 'install'
   $installer = Start-Process -FilePath $installerPath -ArgumentList @('/S', '--updated') -PassThru -Wait

@@ -83,6 +83,7 @@ export class DesktopUpdater {
   private disposed = false;
   private checkPromise: Promise<DesktopUpdateSnapshot> | undefined;
   private downloadPromise: Promise<DesktopUpdateSnapshot> | undefined;
+  private installPromise: Promise<{ accepted: boolean; snapshot: DesktopUpdateSnapshot }> | undefined;
   private automaticCheckTimer: NodeJS.Timeout | undefined;
   private consecutiveCheckFailures = 0;
   private readonly preferences: UpdatePreferencesStore;
@@ -562,6 +563,18 @@ export class DesktopUpdater {
   }
 
   async installDownloadedUpdate(): Promise<{ accepted: boolean; snapshot: DesktopUpdateSnapshot }> {
+    if (this.installPromise) return this.installPromise;
+    if (!this.enabled || !this.update || !this.updateTrust || this.snapshot.phase !== "ready" || this.snapshot.suppression !== "none") {
+      return { accepted: false, snapshot: this.getSnapshot() };
+    }
+    const promise = this.performInstallDownloadedUpdate().finally(() => {
+      if (this.installPromise === promise) this.installPromise = undefined;
+    });
+    this.installPromise = promise;
+    return promise;
+  }
+
+  private async performInstallDownloadedUpdate(): Promise<{ accepted: boolean; snapshot: DesktopUpdateSnapshot }> {
     if (!this.enabled || !this.update || !this.updateTrust || this.snapshot.phase !== "ready" || this.snapshot.suppression !== "none") {
       return { accepted: false, snapshot: this.getSnapshot() };
     }

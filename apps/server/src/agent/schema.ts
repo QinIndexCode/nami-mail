@@ -333,9 +333,6 @@ CREATE TABLE IF NOT EXISTS agent_rag_index (
 CREATE INDEX IF NOT EXISTS idx_agent_rag_index_term
   ON agent_rag_index(term, account_id, account_generation);
 
-CREATE INDEX IF NOT EXISTS idx_agent_rag_index_page
-  ON agent_rag_index(account_id, account_generation, page_id, page_revision);
-
 CREATE TABLE IF NOT EXISTS agent_rag_index_stats (
   account_id TEXT NOT NULL,
   account_generation INTEGER NOT NULL CHECK (account_generation >= 0),
@@ -528,7 +525,6 @@ function migrateAgentStoreV3ToV4(db: DatabaseHandle): void {
       "created_at",
       "updated_at",
     ]);
-    return;
   }
   db.exec(agentStoreSchemaSql);
 }
@@ -555,7 +551,6 @@ function migrateAgentStoreV4ToV5(db: DatabaseHandle): void {
       "doc_count",
       "term_total",
     ]);
-    return;
   }
   db.exec(agentStoreSchemaSql);
 }
@@ -571,7 +566,6 @@ function migrateAgentStoreV5ToV6(db: DatabaseHandle): void {
       "created_at",
       "updated_at",
     ]);
-    return;
   }
   db.exec(agentStoreSchemaSql);
 }
@@ -585,7 +579,6 @@ function migrateAgentStoreV6ToV7(db: DatabaseHandle): void {
       "repaired",
       "updated_at",
     ]);
-    return;
   }
   db.exec(agentStoreSchemaSql);
 }
@@ -631,9 +624,10 @@ export function applyAgentStoreSchema(db: DatabaseHandle, now = new Date().toISO
       migrateAgentStoreV6ToV7(db);
     } else if (row.schema_version === 7 || row.schema_version === 8) {
       migrateChatGptPlanSchema(db, row.schema_version);
-    } else if (row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
+    } else if (row.schema_version !== 9 && row.schema_version !== AGENT_STORE_SCHEMA_VERSION) {
       throw new AgentStoreVersionError("The Agent store schema is not supported by this Runtime.");
     }
+    db.exec("DROP INDEX IF EXISTS idx_agent_rag_index_page;");
     assertCurrentSchemaShape(db);
     db.prepare(`
       UPDATE agent_store_schema

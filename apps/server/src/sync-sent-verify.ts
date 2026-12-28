@@ -7,9 +7,15 @@
  */
 import type { ListResponse } from "imapflow";
 import type { DatabaseHandle } from "./db.js";
-import { imapClientForAccount, type AccountAccessTokenProvider } from "./mail.js";
+import { imapClientForAccount, mailErrorCode, type AccountAccessTokenProvider } from "./mail.js";
 import { safeLogout } from "./imap-logout.js";
-import { markSubmissionConfirmed, submissionForId } from "./outbox.js";
+import {
+  markSubmissionConfirmed,
+  recordSubmissionVerification,
+  submissionForId,
+  submissionVerificationForId,
+  type SubmissionVerificationDetails,
+} from "./outbox.js";
 import { accountById } from "./account-store.js";
 
 const scheduledSentVerifications = new Map<string, Promise<void>>();
@@ -70,11 +76,28 @@ type SentVerificationScheduleOptions = {
   onDeferred?: (error: unknown) => void;
 };
 
+/** Best-effort encrypted-details write; reconciliation never depends on it succeeding. */
+function persistVerification(
+  db: DatabaseHandle,
+  masterKey: Buffer,
+  submissionId: string,
+  verification: SubmissionVerificationDetails,
+): void {
+  try {
+    recordSubmissionVerification(db, masterKey, submissionId, verification);
+  } catch {
+    // The periodic Sent sweep and the manual verify endpoint remain the
+    // source of reconciliation if the auxiliary write fails.
+  }
+}
+
 /**
  * Starts a bounded, IMAP-only confirmation pass after SMTP acceptance or an
  * uncertain SMTP disconnect. It never calls SMTP and therefore cannot create
- * a duplicate message. A delayed/missing Sent copy leaves the durable status
- * as submitted or unknown_delivery for the normal periodic sync to revisit.
+ * a duplicate message. Each terminal conclusion is also persisted in the
+ * encrypted ledger details (`found` / `absent` / `unavailable`); absent and
+ * unavailable deliberately leave the durable delivery status untouched for
+ * the normal periodic sync to revisit.
  */
 export function scheduleSentSubmissionVerification(
   db: DatabaseHandle,
@@ -85,15 +108,17 @@ export function scheduleSentSubmissionVerification(
 ): void {
   if (scheduledSentVerifications.has(submissionId)) return;
   const job = (async () => {
+    let attempts = submissionVerificationForId(db, masterKey, submissionId)?.attempts ?? 0;
     let lastVerificationError: unknown;
     for (const delay of sentVerificationRetryDelaysMs) {
       if (delay > 0) await backgroundDelay(delay);
       if (options.abortSignal?.aborted) return;
+      const submission = submissionForId(db, masterKey, submissionId);
+      if (!submission || (submission.deliveryStatus !== "submitted" && submission.deliveryStatus !== "unknown_delivery")) {
+        return;
+      }
+      attempts = Math.min(100, attempts + 1);
       try {
-        const submission = submissionForId(db, masterKey, submissionId);
-        if (!submission || (submission.deliveryStatus !== "submitted" && submission.deliveryStatus !== "unknown_delivery")) {
-          return;
-        }
         const foundInSent = await verifySubmissionInSentMailbox(
           db,
           masterKey,
@@ -102,15 +127,46 @@ export function scheduleSentSubmissionVerification(
           accessTokenProvider,
         );
         if (options.abortSignal?.aborted) return;
+        // A completed pass supersedes earlier transport errors: the final
+        // classification follows the last attempt (absent vs unavailable).
+        lastVerificationError = undefined;
         if (foundInSent) {
+          // Transition the guarded delivery state machine first, then record
+          // the observation — matching the manual verify-sent route order.
           markSubmissionConfirmed(db, masterKey, submission.id);
+          persistVerification(db, masterKey, submission.id, {
+            state: "found",
+            checkedAt: new Date().toISOString(),
+            attempts,
+            lastErrorCode: null,
+          });
           return;
         }
       } catch (error) {
         lastVerificationError = error;
       }
     }
-    if (!options.abortSignal?.aborted && lastVerificationError) options.onDeferred?.(lastVerificationError);
+    // Abort (app close/test cancellation) must not stamp a failure conclusion.
+    if (options.abortSignal?.aborted) return;
+    const checkedAt = new Date().toISOString();
+    if (lastVerificationError) {
+      persistVerification(db, masterKey, submissionId, {
+        state: "unavailable",
+        checkedAt,
+        attempts,
+        lastErrorCode: mailErrorCode(lastVerificationError),
+      });
+      options.onDeferred?.(lastVerificationError);
+    } else {
+      // The mailbox was reachable on every completed pass and the exact
+      // Message-ID was absent from \Sent: a real negative conclusion.
+      persistVerification(db, masterKey, submissionId, {
+        state: "absent",
+        checkedAt,
+        attempts,
+        lastErrorCode: null,
+      });
+    }
   })();
   scheduledSentVerifications.set(submissionId, job);
   void job.finally(() => {

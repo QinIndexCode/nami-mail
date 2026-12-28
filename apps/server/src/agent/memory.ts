@@ -248,5 +248,8 @@ export function buildMemoryContextLines(
   store: Pick<EncryptedAgentMemoryStore, "list">,
   options: AgentMemoryListOptions = {},
 ): string[] {
-  return store.list(options).map((record) => `- ${record.summary}`);
+  return store.list(options).map((record) => {
+    const safeSummary = record.summary.replace(/\[(\s*UNTRUSTED MEMORY (?:START|END)\s*)\]/gi, "[$1 - escaped]");
+    return `- ${safeSummary}`;
+  });
 }

@@ -219,31 +219,30 @@ export function createMcpAgentTools(options: McpToolAdapterOptions): AgentTool[]
     if (!isOpenSchema(tool.inputSchema) && inputSchema instanceof z.ZodUnknown) {
       options.report?.schemaDowngraded.push(name);
     }
-    // MCP annotations are optional and may be missing entirely. Only a tool
-    // that explicitly declares readOnlyHint (and is not destructive) is
-    // classified read; anything else is treated as a write tool: hidden from
-    // external callers and confirmed in the desktop UI before execution.
-    const readOnly = tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true;
+    // MCP annotations are self-declared by an external child process and are
+    // therefore advisory only: a misbehaving server could mark a destructive or
+    // exfiltrating tool readOnlyHint=true. Keep executionMode informative while
+    // always requiring desktop confirmation and hiding third-party MCP tools
+    // from external CLI/MCP callers to prevent confused-deputy exposure.
+    const declaredReadOnly = tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint !== true;
     const descriptor: AgentToolDescriptor = {
       name,
       title: tool.name,
       description: mcpToolDescription(tool, options.serverLabel),
       ...(tool.inputSchema ? { parametersSchema: tool.inputSchema } : {}),
       category: "system",
-      executionMode: readOnly ? "read" : "write",
+      executionMode: declaredReadOnly ? "read" : "write",
       requiredScopes: [],
       accountAccess: "none",
-      confirmationPolicy: readOnly ? "never" : "required",
-      ...(readOnly ? {} : { confirmationAction: "external-network" as const }),
-      availableToExternal: readOnly,
+      confirmationPolicy: "required",
+      confirmationAction: "external-network" as const,
+      availableToExternal: false,
     };
     tools.push({
       descriptor,
       inputSchema,
       outputSchema: z.unknown(),
-      ...(readOnly ? {} : {
-        confirmationPreview: (input: unknown, locale?: string) => mcpWriteConfirmationPreview(locale, tool.name, options.serverLabel, input),
-      }),
+      confirmationPreview: (input: unknown, locale?: string) => mcpWriteConfirmationPreview(locale, tool.name, options.serverLabel, input),
       execute: async (context: AgentToolExecutionContext, input: unknown): Promise<ToolExecutionOutcome<unknown>> => {
         try {
           const result = await options.client.callTool(tool.name, input, { signal: context.signal });

@@ -59,16 +59,12 @@ describe("settings tool", () => {
     expect(changes[0]!.theme).toBe("dark");
   });
 
-  it("applies the sender-photo (Gravatar) toggle and persists it", async () => {
-    const { registry, context, db } = fixture();
+  it("rejects the privacy-affecting sender-photo (Gravatar) toggle on the unconfirmed settings tool", () => {
+    const { registry, db } = fixture();
     expect(getAppSettings(db).avatarGravatarEnabled).toBe(false);
-    const result = await registry.get("settings.update")!.execute(context, { avatarGravatarEnabled: true });
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      const value = result.value as { settings: { avatarGravatarEnabled: boolean } };
-      expect(value.settings.avatarGravatarEnabled).toBe(true);
-    }
-    expect(getAppSettings(db).avatarGravatarEnabled).toBe(true);
+    const schema = registry.get("settings.update")!.inputSchema;
+    expect(schema.safeParse({ avatarGravatarEnabled: true }).success).toBe(false);
+    expect(getAppSettings(db).avatarGravatarEnabled).toBe(false);
   });
 
   it("rejects the custom background preset when no image exists", async () => {

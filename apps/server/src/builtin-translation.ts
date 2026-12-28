@@ -10,7 +10,50 @@ import {
 const GOOGLE_TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single";
 const MYMEMORY_ENDPOINT = "https://api.mymemory.translated.net/get";
 const BUILTIN_TRANSLATION_TIMEOUT_MS = 15_000;
+const MAX_BUILTIN_TRANSLATION_RESPONSE_BYTES = 1024 * 1024;
 const MYMEMORY_DEFAULT_SOURCE_LANGUAGE = "en";
+
+async function readBoundedJson(response: Response, invalidMessage: string): Promise<unknown> {
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > MAX_BUILTIN_TRANSLATION_RESPONSE_BYTES) {
+    throw new TranslationServiceError("translation_invalid_response", invalidMessage);
+  }
+  if (!response.body) {
+    try {
+      return await response.json();
+    } catch {
+      throw new TranslationServiceError("translation_invalid_response", invalidMessage);
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BUILTIN_TRANSLATION_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new TranslationServiceError("translation_invalid_response", invalidMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder("utf-8").decode(merged));
+  } catch {
+    throw new TranslationServiceError("translation_invalid_response", invalidMessage);
+  }
+}
 
 export type BuiltinTranslationServiceOptions = {
   fetchImpl?: typeof globalThis.fetch;
@@ -188,6 +231,7 @@ export class BuiltinTranslationService {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: body.toString(),
+        redirect: "error",
         signal: controller.signal,
       });
 
@@ -195,12 +239,7 @@ export class BuiltinTranslationService {
         throw httpErrorForStatus(response.status);
       }
 
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        throw new TranslationServiceError("translation_invalid_response", "The Google translation response is not valid JSON.");
-      }
+      const data = await readBoundedJson(response, "The Google translation response is not valid JSON.");
 
       const extracted = extractGoogleTranslation(data);
 
@@ -260,6 +299,7 @@ export class BuiltinTranslationService {
 
       const response = await this.fetchImpl(url, {
         method: "GET",
+        redirect: "error",
         signal: controller.signal,
       });
 
@@ -267,12 +307,7 @@ export class BuiltinTranslationService {
         throw httpErrorForStatus(response.status);
       }
 
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch {
-        throw new TranslationServiceError("translation_invalid_response", "The MyMemory translation response is not valid JSON.");
-      }
+      const data = await readBoundedJson(response, "The MyMemory translation response is not valid JSON.");
 
       const translatedText = extractMyMemoryTranslation(data).trim();
       if (!translatedText) {

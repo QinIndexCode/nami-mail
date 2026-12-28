@@ -241,7 +241,7 @@ export default function CalendarImportModal({
                     <AlertTriangle size={15} />
                     <span>
                       {existingCount > 0
-                        ? `${t("calendar.importModeReplaceWarning")}（将清除现有 ${existingCount} 个日程）`
+                        ? t("calendar.importModeReplaceWarningCount", { count: existingCount })
                         : t("calendar.importModeReplaceWarning")}
                     </span>
                   </div>

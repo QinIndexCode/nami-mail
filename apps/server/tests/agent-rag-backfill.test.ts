@@ -63,6 +63,35 @@ describe("Agent RAG initial backfill", () => {
     expect(outbox.listForAccount("account-1", 0)).toHaveLength(2);
     await worker.stop();
   });
+
+  it("computes sourceEventLocator once per row and yields on multi-row backfill scans", async () => {
+    db = openDatabase(":memory:");
+    masterKey = randomBytes(32);
+    insertAccount(db);
+    const messageCount = 20;
+    for (let index = 1; index <= messageCount; index += 1) {
+      insertMessage(db, `message-${index}`, index, `Backfill message ${index} content.`);
+    }
+    applyAgentStoreSchema(db, "2026-07-27T10:00:00.000Z");
+    const lifecycle = new AccountLifecycleStore(db, masterKey);
+    const outbox = new AgentSourceEventOutbox(db, masterKey, lifecycle);
+    const worker = new AgentRagWorker({ db, masterKey, lifecycle, sourceEvents: outbox });
+    const locatorSpy = vi.spyOn(
+      worker as unknown as { sourceEventLocator: (...args: unknown[]) => string },
+      "sourceEventLocator",
+    );
+    const setImmediateSpy = vi.spyOn(globalThis, "setImmediate");
+    try {
+      await (worker as unknown as { queueInitialBackfill: (limit: number) => Promise<void> }).queueInitialBackfill(messageCount);
+      expect(locatorSpy).toHaveBeenCalledTimes(messageCount);
+      expect(setImmediateSpy).toHaveBeenCalled();
+      expect(outbox.listForAccount("account-1", 0)).toHaveLength(messageCount);
+    } finally {
+      setImmediateSpy.mockRestore();
+      locatorSpy.mockRestore();
+      await worker.stop();
+    }
+  });
 });
 
 describe("Agent RAG worker poll resilience", () => {

@@ -5,6 +5,7 @@ import https from "node:https";
 import net from "node:net";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { inlineImageType } from "./attachments.js";
 import {
   type CacheEntry,
   type UnindexedFile,
@@ -528,28 +529,28 @@ export async function proxyImage(url: string, masterKey: Buffer): Promise<{ cont
   // instead of to two diverging copies of it.
   const existing = cacheMeta()[file];
   if (existing) {
-    const content = readSealedCacheFile(masterKey, file);
-    if (content) {
-      touchEntry(existing);
-      // Deferred, not written: a hit only moves lastAccess, whose only reader
-      // is the hourly age rule. Writing here is what made one mail with many
-      // inline images rewrite the whole index once per image. The mark is
-      // coalesced into a single write and flushed on the way out.
-      scheduleFlush(masterKey);
-      return { content, contentType: existing.contentType };
+    const allowedType = inlineImageType(existing.contentType);
+    if (!allowedType) {
+      // Evict pre-hardening non-raster entries (e.g. image/svg+xml) instead of
+      // serving them from cache.
+      delete cacheMeta()[file];
+    } else {
+      const content = readSealedCacheFile(masterKey, file);
+      if (content) {
+        touchEntry(existing);
+        scheduleFlush(masterKey);
+        return { content, contentType: allowedType };
+      }
+      delete cacheMeta()[file];
     }
-    // Unreadable, so the entry is dropped and the image is fetched again.
-    // Dropped in memory only, exactly as before: the hourly reconciliation
-    // reclaims such an entry anyway, and persisting it here would be a
-    // behaviour change this batch has no reason to make.
-    delete cacheMeta()[file];
   }
 
   const response = await fetchRemoteImage(url);
   if (!response) return null;
 
-  const contentType = response.contentType || "application/octet-stream";
-  if (!contentType.startsWith("image/")) {
+  const rawContentType = response.contentType || "application/octet-stream";
+  const contentType = inlineImageType(rawContentType);
+  if (!contentType) {
     response.stream.resume();
     return null;
   }

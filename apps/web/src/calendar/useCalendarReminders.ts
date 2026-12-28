@@ -146,7 +146,7 @@ export function useCalendarReminders({
               label: translate(locale, MEETING_LABEL_KEYS[meeting.platform]),
               icon: "video",
               run: () => {
-                window.open(meeting.url, "_blank");
+                window.open(meeting.url, "_blank", "noopener,noreferrer");
               },
             }
             : {

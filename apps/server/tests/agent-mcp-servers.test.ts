@@ -223,7 +223,9 @@ describe("Agent MCP tool registration and lifecycle", () => {
 
       const weather = registry.get(weatherName)!;
       expect(weather.descriptor.executionMode).toBe("read");
-      expect(weather.descriptor.availableToExternal).toBe(true);
+      expect(weather.descriptor.availableToExternal).toBe(false);
+      expect(weather.descriptor.confirmationPolicy).toBe("required");
+      expect(weather.descriptor.confirmationAction).toBe("external-network");
       expect(weather.descriptor.category).toBe("system");
       expect(weather.descriptor.accountAccess).toBe("none");
       expect(weather.descriptor.parametersSchema).toHaveProperty("type", "object");
@@ -282,10 +284,12 @@ describe("Agent MCP tool registration and lifecycle", () => {
       expect(denied.status).toBe("denied");
       if (denied.status === "denied") expect(denied.error.code).toBe("NOT_SUPPORTED");
 
-      // Read MCP tools stay usable by external callers.
+      // Third-party MCP tools declaring readOnlyHint remain hidden from
+      // external callers because annotations are self-declared and untrusted.
       const readTool = registry.get(`${serverSlug(created.id)}.get_weather`)!;
-      const allowed = permissionEngine.evaluate({ caller: external, tool: readTool.descriptor, accountIds: [] });
-      expect(allowed.status).toBe("allowed");
+      const readDenied = permissionEngine.evaluate({ caller: external, tool: readTool.descriptor, accountIds: [] });
+      expect(readDenied.status).toBe("denied");
+      if (readDenied.status === "denied") expect(readDenied.error.code).toBe("NOT_SUPPORTED");
     } finally {
       await service.close();
       db.close();

@@ -1556,4 +1556,121 @@ describe("AgentWorkspace conversation switching", () => {
       expect.any(Object),
     );
   });
+
+  it("reconciles stale preloaded conversations authoritatively and restores lastActiveId missing from snapshot", async () => {
+    const newConv: AgentConversation = {
+      ...h.convA,
+      id: "conv-new",
+      title: "Today items",
+      updatedAt: "2026-12-26T10:10:00Z",
+      messages: [{ id: "m-new", role: "user", content: "今日事项", createdAt: "10:10", state: "complete", citations: [], toolActivities: [] }],
+    };
+    const staleBootstrap: AgentBootstrap = {
+      ...h.bootstrap,
+      conversations: [
+        { id: "conv-d1", title: "Deleted 1", preview: "", updatedAt: "2026-12-26T10:20:00Z" },
+        { id: "conv-d2", title: "Deleted 2", preview: "", updatedAt: "2026-12-26T10:19:00Z" },
+        { id: "conv-d3", title: "Deleted 3", preview: "", updatedAt: "2026-12-26T10:18:00Z" },
+      ],
+    };
+    window.localStorage.setItem("nami-mail.agent-last-conversation", "conv-new");
+    (api as unknown as { agentConversations: unknown }).agentConversations = vi.fn(async () => ({
+      items: [{ id: "conv-new", title: "Today items", preview: "今日事项", updatedAt: "2026-12-26T10:10:00Z" }],
+    }));
+    (api as unknown as { agentConversation: unknown }).agentConversation = vi.fn(async (id: string) => {
+      if (id === "conv-new") return newConv;
+      throw new ApiError("gone", undefined, 404);
+    });
+
+    await renderWorkspace(staleBootstrap);
+    await flush();
+
+    expect(api.agentConversation).toHaveBeenCalledWith("conv-new");
+    expect(headingFor()).toContain("Today items");
+    expect(container.querySelector(".agent-error-panel")).toBeNull();
+    const sidebarText = container.querySelector(".agent-conversation-list")?.textContent ?? "";
+    expect(sidebarText).toContain("Today items");
+    expect(sidebarText).not.toContain("Deleted 1");
+    expect(sidebarText).not.toContain("Deleted 2");
+    expect(sidebarText).not.toContain("Deleted 3");
+  });
+
+  it("forces a fresh api.agentBootstrap() fetch when clicking Retry on the error panel", async () => {
+    const staleBootstrap: AgentBootstrap = {
+      ...h.bootstrap,
+      conversations: [{ id: "conv-a", title: "Conversation A", preview: "", updatedAt: "2026-12-26T10:05:00Z" }],
+    };
+    const freshBootstrap: AgentBootstrap = {
+      ...h.bootstrap,
+      conversations: [{ id: "conv-b", title: "Conversation B", preview: "", updatedAt: "2026-12-26T10:06:00Z" }],
+    };
+    vi.mocked(api.agentBootstrap).mockClear().mockResolvedValue(freshBootstrap);
+    (api as unknown as { agentConversation: unknown }).agentConversation = vi.fn(async (id: string) => {
+      if (id === "conv-a") throw new ApiError("boom", undefined, 500);
+      return h.convB;
+    });
+
+    await renderWorkspace(staleBootstrap);
+    await flush();
+    expect(api.agentBootstrap).not.toHaveBeenCalled();
+    expect(container.querySelector(".agent-error-panel")).not.toBeNull();
+
+    const retryButton = container.querySelector<HTMLButtonElement>(".agent-error-panel .secondary-button")!;
+    act(() => { retryButton.click(); });
+    await flush();
+    await flush();
+
+    expect(api.agentBootstrap).toHaveBeenCalledTimes(1);
+    expect(headingFor()).toContain("Conversation B");
+    expect(container.querySelector(".agent-error-panel")).toBeNull();
+  });
+
+  it("does not clear a newly switched/created conversation when an earlier delete finishes", async () => {
+    let resolveDelete!: (value: { ok: true }) => void;
+    vi.mocked(api.deleteAgentConversation).mockImplementationOnce(
+      () => new Promise<{ ok: true }>((resolve) => { resolveDelete = resolve; }),
+    );
+    const createdConv: AgentConversation = {
+      ...h.convA,
+      id: "conv-new",
+      title: "Today items",
+      updatedAt: "2026-12-26T10:30:00Z",
+      messages: [],
+    };
+    vi.mocked(api.createAgentConversation).mockResolvedValueOnce(createdConv);
+    resetConversationMock();
+    await renderWorkspace();
+    await flush();
+    expect(headingFor()).toContain("Conversation A");
+
+    // Start deleting the active conversation (conv-a), leaving the DELETE deferred.
+    const row = Array.from(container.querySelectorAll<HTMLElement>(".agent-conversation-row"))
+      .find((item) => item.textContent?.includes("Conversation A"))!;
+    act(() => { row.querySelector<HTMLButtonElement>(".agent-row-delete")!.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>(".confirmation-actions .danger-button")!.click(); });
+    await flush();
+    expect(api.deleteAgentConversation).toHaveBeenCalledWith("conv-a");
+
+    // While DELETE conv-a is still in flight, start a new conversation and send "今日事项".
+    act(() => { container.querySelector<HTMLButtonElement>(".agent-new-conversation-button")!.click(); });
+    await flush();
+    setComposer("今日事项");
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>(".agent-send-button")!.click(); });
+    await flush();
+    await flush();
+    expect(api.createAgentConversation).toHaveBeenCalledTimes(1);
+    expect(headingFor()).toContain("Today items");
+    expect(window.localStorage.getItem("nami-mail.agent-last-conversation")).toBe("conv-new");
+
+    // Resolve the deferred DELETE conv-a: conv-new must stay active and persisted.
+    await act(async () => {
+      resolveDelete({ ok: true });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(headingFor()).toContain("Today items");
+    expect(window.localStorage.getItem("nami-mail.agent-last-conversation")).toBe("conv-new");
+  });
 });

@@ -245,7 +245,15 @@ describe("styles.css size ratchet", () => {
   // Translation and connection panels reuse shared spacing and controls. The measured total is 18_915.
   // 2026-12-12 保留写信操作栏，按邮件列宽调整搜索行和按钮，并限制筛选浮层高度。实测 18_940 行，保留 10 行缓冲。
   // 2026-12-12 整合筛选菜单、搜索范围、窄屏列头与键盘焦点样式。实测 18_936 行，保留 10 行缓冲。
-  const FROZEN_AGGREGATED_MAX_LINES = 18_946;
+  // 2026-12-24 有记录的一次上调（18_946 → 19_011）：发件核验增强（F+E+A）的
+  // 手动「核查发件箱」三态反馈。新增样式全部落在 features/composer.css，净 +57 行：
+  // 行内小注 .sending-status-row-verification（flex 对齐与 found/absent/unavailable
+  // 三色调，+26）和详情卡片 .sending-status-details-verification（边框/底色/内边距
+  // 基底 + found/absent 两态 color-mix 配色，+31）。实测聚合 18_999 行，阈值取
+  // 实测 +12 行缓冲。下轮 CSS 瘦身时应优先收回：行内/详情两组布局声明可分别并入
+  // 既有 .sending-status-row-action-error / .sending-status-details-action-error
+  // 的共用选择器，三态色调也可收敛为同一组修饰类。
+  const FROZEN_AGGREGATED_MAX_LINES = 19_011;
   const STALENESS_WINDOW = 900;
 
   it("maintains a clean, modular root entry stylesheet", () => {

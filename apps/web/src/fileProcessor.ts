@@ -154,42 +154,72 @@ async function extractFromPdf(file: File): Promise<string> {
   const { default: pdfWorkerUrl } = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   const buffer = await file.arrayBuffer();
-  const doc = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const loadingTask = pdfjsLib.getDocument({
+    data: buffer,
+    enableXfa: false,
+    useSystemFonts: false,
+    disableAutoFetch: true,
+    disableStream: true,
+    disableRange: true,
+    stopAtErrors: true,
+  });
   const parts: string[] = [];
-  for (let i = 1; i <= doc.numPages; i++) {
-    const page = await doc.getPage(i);
-    const content = await page.getTextContent();
-    const pageText = content.items
-      .map((item) => ("str" in item ? (item as { str: string }).str : ""))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (pageText) parts.push(pageText);
+  let charCount = 0;
+  try {
+    const doc = await loadingTask.promise;
+    const maxPages = Math.min(doc.numPages, 200);
+    for (let i = 1; i <= maxPages; i++) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      const pageText = content.items
+        .map((item) => ("str" in item ? (item as { str: string }).str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (pageText) {
+        parts.push(pageText);
+        charCount += pageText.length;
+        if (charCount >= maxExtractedChars) break;
+      }
+    }
+    await doc.cleanup();
+  } finally {
+    await loadingTask.destroy().catch(() => undefined);
   }
-  await doc.cleanup();
   return parts.join("\n\n");
 }
 
 async function extractFromDocx(file: File): Promise<string> {
-  const mammoth = await import("mammoth/mammoth.browser");
+  const { ZipReader } = await import("./attachments/zip/reader");
   const arrayBuffer = await file.arrayBuffer();
+  const reader = ZipReader.open(new Uint8Array(arrayBuffer), { maxEntries: 2_000, deadlineMs: 15_000 });
+  // Pre-inflate entries under ZipReader's size/CRC/bomb ceilings before passing
+  // the raw buffer to mammoth, which uses jszip internally.
+  for (const entry of reader.entries) {
+    if (!entry.isDirectory) await reader.readEntry(entry.path);
+  }
+  const mammoth = await import("mammoth/mammoth.browser");
   const result = await mammoth.extractRawText({ arrayBuffer });
   return result.value || "";
 }
 
 async function extractFromPptx(file: File): Promise<string> {
-  const JSZip = (await import("jszip")).default;
-  const zip = await JSZip.loadAsync(await file.arrayBuffer());
-  const slideFiles = Object.keys(zip.files)
+  const { ZipReader } = await import("./attachments/zip/reader");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const reader = ZipReader.open(bytes, { maxEntries: 2_000, deadlineMs: 15_000 });
+  const slideEntries = reader.entries
+    .map((entry) => entry.path)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
     .sort((a, b) => {
       const numA = parseInt(a.match(/slide(\d+)\.xml/)?.[1] ?? "0", 10);
       const numB = parseInt(b.match(/slide(\d+)\.xml/)?.[1] ?? "0", 10);
       return numA - numB;
     });
+  const textDecoder = new TextDecoder("utf-8", { fatal: false });
   const parts: string[] = [];
-  for (const name of slideFiles) {
-    const xml = await zip.files[name]!.async("text");
+  let charCount = 0;
+  for (const name of slideEntries) {
+    const xml = textDecoder.decode(await reader.readEntry(name));
     const text = xml
       .replace(/<[^>]+>/g, " ")
       .replace(/&amp;/g, "&")
@@ -199,7 +229,11 @@ async function extractFromPptx(file: File): Promise<string> {
       .replace(/&apos;/g, "'")
       .replace(/\s+/g, " ")
       .trim();
-    if (text) parts.push(text);
+    if (text) {
+      parts.push(text);
+      charCount += text.length;
+      if (charCount >= maxExtractedChars) break;
+    }
   }
   return parts.join("\n\n");
 }

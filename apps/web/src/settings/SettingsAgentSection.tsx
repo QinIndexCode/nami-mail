@@ -108,7 +108,7 @@ export default function SettingsAgentSection({
         }
       }
       if (currentId && !options.some((opt) => opt.value === currentId)) {
-        options.push({ value: currentId, label: currentId });
+        options.push({ value: currentId, label: `${currentId} (${t("settings.agent.providerDeleted")})` });
       }
       return options;
     };

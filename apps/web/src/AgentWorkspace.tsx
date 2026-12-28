@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "./api";
 import { mergeConversationList } from "./agent/conversationListMerge";
+import { initialRestoreCandidates, restoreFirstAvailableConversation } from "./agent/conversationRestore";
 
 import { type AgentSlashCommand, type AgentSlashSubcommand } from "@nami/agent-contracts";
 import { buildSlashMenu, slashCompletionText, slashKeepsMenuOpen, slashMenuActiveIndex } from "./slashMenu";
@@ -115,7 +116,7 @@ import type { AgentWorkspaceProps } from "./agent/AgentWorkspaceProps";
  * native buttons, so Enter/Space activate them without extra wiring.
  */
 
-export default function AgentWorkspace({ accounts, currentMessage, initialPrompt, initialAutoSend = false, initialNewConversation = false, onClose, onOpenMessage, restoreFocusRef, demoMode = false, overlayOpen = false, providerListVersion = 0, onOpenModelSettings, preloadedBootstrap, agentAccessLevel = "send-confirmed", onAgentAccessLevelChange, onMailStateChanged }: AgentWorkspaceProps) {
+export default function AgentWorkspace({ accounts, currentMessage, initialPrompt, initialAutoSend = false, initialNewConversation = false, onClose, onOpenMessage, restoreFocusRef, demoMode = false, overlayOpen = false, providerListVersion = 0, onOpenModelSettings, preloadedBootstrap, agentAccessLevel = "send-confirmed", onAgentAccessLevelChange, onMailStateChanged, onConversationsMutated }: AgentWorkspaceProps) {
   const { locale, t } = useI18n();
   const demoPresentation = useMemo(() => demoMode ? readDemoPresentation(window.location.search) : null, [demoMode]);
   const [bootstrap, setBootstrap] = useState<AgentBootstrap | null>(null);
@@ -284,8 +285,10 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
   const selectionTokenRef = useRef(0);
   // Keeps a retry from blanking an already-rendered list.
   const hasConversationsRef = useRef(Boolean(preloadedBootstrap?.conversations.length));
+  const conversationsRef = useRef(conversations);
   useEffect(() => {
     hasConversationsRef.current = conversations.length > 0;
+    conversationsRef.current = conversations;
   }, [conversations]);
   // Serialises concurrent conversation creation so a double-send out of an
   // empty (or scope-switched) workspace yields a single record, not one orphan
@@ -384,6 +387,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
   // Monotonic token for sidebar refreshes: a response that started before a
   // newer one must not apply, or a slow snapshot can overwrite fresher titles.
   const conversationsRequestRef = useRef(0);
+  const listReconciledRef = useRef(!preloadedBootstrap);
 
   const refreshConversations = useCallback(async (query = "") => {
     if (demoMode) {
@@ -403,12 +407,15 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       return;
     }
     if (request !== conversationsRequestRef.current) return;
+    const authoritative = !query && !listReconciledRef.current;
+    if (!query) listReconciledRef.current = true;
     setConversations((current) => mergeConversationList({
       current,
       serverItems: response.items,
       pendingDeleteIds: pendingDeleteIdsRef.current,
       createdThisSession: createdThisSessionRef.current,
       query,
+      authoritative,
     }));
   }, [demoMode]);
 
@@ -505,7 +512,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
     setProviderId((current) => resolveConversationProvider(current, snapshot.items, snapshot.defaultProviderId));
   }, []);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadBootstrap = useCallback(async (forceRefresh = false) => {
     // A retry keeps an already-rendered list instead of blanking it.
     setLoading(!hasConversationsRef.current);
     setLoadError(null);
@@ -547,71 +554,38 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       return;
     }
     try {
-      // Use preloaded bootstrap data when available (fetched during splash).
-      const value = preloadedBootstrap ?? await api.agentBootstrap();
+      const value = !forceRefresh && preloadedBootstrap ? preloadedBootstrap : await api.agentBootstrap();
+      if (forceRefresh || !preloadedBootstrap) listReconciledRef.current = true;
       setBootstrap(value);
       setConversations(value.conversations);
       hasConversationsRef.current = value.conversations.length > 0;
-      // Release the sidebar before the transcript restore below, which can sit
-      // behind a busy server for a whole request timeout.
       setLoading(false);
       setProviderId((current) => resolveConversationProvider(current, value.providers, value.defaultProviderId));
-      // The empty state stays hidden while this second request is in flight.
-      // Reader actions are about the mail in front of the user, not the chat
-      // left open: skip the restore so the auto-send creates a conversation in
-      // the mail's scope instead of appending to (or interrupting) that chat.
-      const lastActiveId = readLastActiveConversationId();
-      const lastActiveIsKnown = value.conversations.some((item) => item.id === lastActiveId);
-      const initialTarget = initialNewConversation ? undefined : lastActiveIsKnown ? lastActiveId! : value.conversations[0]?.id;
-      setRestoringConversation(Boolean(initialTarget));
-      if (initialTarget) {
-        // A newer selection supersedes this restore; its snapshot must not hijack it.
+      // Try lastActiveId directly even if absent from a stale preloaded snapshot, then walk remaining candidates on 404.
+      const candidates = initialRestoreCandidates(readLastActiveConversationId(), value.conversations.map((item) => item.id), initialNewConversation);
+      setRestoringConversation(candidates.length > 0);
+      if (candidates.length > 0) {
         const token = ++selectionTokenRef.current;
-        const adoptConversation = (conversation: AgentConversation) => {
-          activeIdRef.current = conversation.id;
-          setActive(conversationView(conversation));
-          // Resolve the conversation's model exactly like switching to it: the
-          // provider recorded on the conversation (kept authoritative by the
-          // server-side model pin) wins, then the default.
-          setProviderId(resolveConversationProvider(conversation.providerId, value.providers, value.defaultProviderId));
-          if (!enteringFromMessageRef.current) {
-            setScopeTarget(scopeTargetForConversation(conversation.scope, accounts));
-          }
-        };
         try {
-          const conversation = await api.agentConversation(initialTarget);
-          if (token === selectionTokenRef.current) adoptConversation(conversation);
-        } catch (error) {
-          if (token === selectionTokenRef.current) {
-            // A last-active id deleted elsewhere falls through to the newest
-            // remaining conversation; other failures are surfaced, since a
-            // blank transcript with no explanation reads as "nothing here".
-            const fallbackId = value.conversations.find((item) => item.id !== initialTarget)?.id;
-            if (error instanceof ApiError && error.status === 404 && fallbackId) {
-              try {
-                const fallback = await api.agentConversation(fallbackId);
-                if (token === selectionTokenRef.current) adoptConversation(fallback);
-              } catch (fallbackError) {
-                if (token === selectionTokenRef.current) {
-                  setLoadError(fallbackError instanceof Error ? fallbackError.message : t("agent.error.loadConversation"));
-                }
-              }
-            } else {
-              setLoadError(error instanceof Error ? error.message : t("agent.error.loadConversation"));
-            }
+          const conversation = await restoreFirstAvailableConversation({
+            candidates,
+            fetchConversation: (id) => api.agentConversation(id),
+            isCurrent: () => token === selectionTokenRef.current,
+            clearLastActive: () => saveLastActiveConversationId(null),
+          });
+          if (conversation && token === selectionTokenRef.current) {
+            activeIdRef.current = conversation.id;
+            setActive(conversationView(conversation));
+            setProviderId(resolveConversationProvider(conversation.providerId, value.providers, value.defaultProviderId));
+            if (!enteringFromMessageRef.current) setScopeTarget(scopeTargetForConversation(conversation.scope, accounts));
           }
+        } catch (error) {
+          if (token === selectionTokenRef.current) setLoadError(error instanceof Error ? error.message : t("agent.error.loadConversation"));
         } finally {
-          // A superseded restore must not clear the skeleton a newer one set
-          // (e.g. the error panel's Retry started a second loadBootstrap).
           if (token === selectionTokenRef.current) setRestoringConversation(false);
         }
       }
-      // The preloaded snapshot can be older than the server (e.g. the panel
-      // was closed and reopened before App's close-time refetch landed), so
-      // conversations created in the previous panel session would be missing
-      // until the next stream/poll event. Reconcile once in the background:
-      // a single list fetch converges the sidebar with the server.
-      void refreshConversations();
+      if (!forceRefresh) void refreshConversations();
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : t("agent.error.load"));
     } finally {
@@ -1217,12 +1191,13 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       const summary = await api.renameAgentConversation(conversationId, nextTitle);
       setActive((current) => current && current.id === summary.id ? { ...current, ...summary } : current);
       setConversations((items) => items.map((item) => item.id === summary.id ? summary : item));
+      onConversationsMutated?.();
     } catch (error) {
       setActive((current) => current && current.id === conversationId ? { ...current, title: previousTitle } : current);
       setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, title: previousTitle } : item));
       setLoadError(error instanceof Error ? error.message : t("agent.error.renameConversation"));
     }
-  }, [active, draftTitle, t]);
+  }, [active, draftTitle, onConversationsMutated, t]);
 
   /**
    * Destructive delete of one or more conversations, invoked from the
@@ -1244,6 +1219,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
     // resurrect them from a server snapshot that predates the committed delete.
     // A failed delete clears the mark and the authoritative snapshot restores it.
     for (const id of targets) pending.add(id);
+    onConversationsMutated?.();
     setConversations((current) => current.filter((item) => !targetSet.has(item.id)));
     const deleted: string[] = [];
     const errors: unknown[] = [];
@@ -1260,6 +1236,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
           pending.delete(id);
         }
       }
+      if (deleted.length > 0) onConversationsMutated?.();
       syncBackgroundRuns();
       for (const id of deleted) {
         // A deleted conversation must not keep its revoked-id marks: recreating
@@ -1271,11 +1248,13 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
         terminateSession(id);
       }
       const deletedSet = new Set(deleted);
-      if (active && deletedSet.has(active.id)) {
-        const remaining = conversations.filter((item) => !deletedSet.has(item.id));
+      const currentActiveId = activeIdRef.current;
+      if (currentActiveId && deletedSet.has(currentActiveId)) {
+        const remaining = conversationsRef.current.filter((item) => !deletedSet.has(item.id) && !pending.has(item.id));
         setActive(null);
         activeIdRef.current = null;
         if (remaining[0]) void selectConversation(remaining[0].id);
+        else saveLastActiveConversationId(null);
       }
       setSelectedConversationIds(new Set());
       setSelectionMode(false);
@@ -1288,7 +1267,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
     } finally {
       setMultiDeleteBusy(false);
     }
-  }, [active, activeIdRef, conversationSearch, conversations, refreshConversations, selectConversation, syncBackgroundRuns, t, terminateSession]);
+  }, [activeIdRef, conversationSearch, onConversationsMutated, refreshConversations, selectConversation, syncBackgroundRuns, t, terminateSession]);
 
   // Token batching, reveal pacing and session-buffer routing
   // (flushPendingStreamPieces / enqueueStreamPiece / streamPacingRef /
@@ -1390,7 +1369,11 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
             creatingConversationRef.current = null;
           }
         }
-        if (conversation) createdThisSessionRef.current.add(conversation.id);
+        if (conversation) {
+          createdThisSessionRef.current.add(conversation.id);
+          onConversationsMutated?.();
+        }
+        activeIdRef.current = conversation.id;
         setActive(conversation);
         setConversations((items) => [{ id: conversation!.id, title: conversation!.title, preview: conversation!.preview, updatedAt: conversation!.updatedAt }, ...items.filter((item) => item.id !== conversation!.id)]);
       } catch (error) {
@@ -1454,7 +1437,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       ...(mailReferences.length > 0 ? { references: mailReferences.map((reference) => ({ id: reference.id, subject: reference.subject })) } : {}),
     };
     await runStream({ conversation, assistantMessage, streamPayload });
-  }, [active, attachedFiles, bootstrap?.enabled, composer, demoMode, loadingConversationId, mailReferences, mode, onOpenModelSettings, pinToBottom, prepareInterruptToSend, quoteContext, runStream, scope, selectedProvider, t]);
+  }, [active, attachedFiles, bootstrap?.enabled, composer, demoMode, loadingConversationId, mailReferences, mode, onConversationsMutated, onOpenModelSettings, pinToBottom, prepareInterruptToSend, quoteContext, runStream, scope, selectedProvider, t]);
 
   useInitialPrompt({
     initialPrompt,
@@ -1918,7 +1901,7 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
 
         <div className="agent-transcript-wrap">
         <div className="agent-transcript" ref={transcriptRef} aria-live="polite" onContextMenu={handleTranscriptContextMenu}>
-          {loadError && <div className="agent-error-panel" role="status"><CircleAlert size={18} /><span><strong>{t("agent.error.title")}</strong><small>{loadError}</small></span><button className="secondary-button" type="button" onClick={() => void loadBootstrap()}>{t("common.retry")}</button></div>}
+          {loadError && <div className="agent-error-panel" role="status"><CircleAlert size={18} /><span><strong>{t("agent.error.title")}</strong><small>{loadError}</small></span><button className="secondary-button" type="button" onClick={() => void loadBootstrap(true)}>{t("common.retry")}</button></div>}
           {(restoringConversation || (loadingConversationId === active?.id && active)) && <AgentTranscriptSkeleton />}
           {!loading && !restoringConversation && !active && (
             <div className="agent-empty-state">

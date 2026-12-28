@@ -364,7 +364,8 @@ describe("task send runner: the ledger status is the judgement table", () => {
       sendMail.mockImplementation(() => new Promise(() => {}));
 
       const deltas: Deltas = [];
-      const pending = attempt(depsFor(db), taskId, deltas);
+      const scheduled: string[] = [];
+      const pending = attempt(depsFor(db, { scheduleSentVerification: (id) => scheduled.push(id) }), taskId, deltas);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(TASK_RUN_TIMEOUT_MS);
 
@@ -376,6 +377,8 @@ describe("task send runner: the ledger status is the judgement table", () => {
       // Not a code the renderer classifies as a retryable timeout: the mail may
       // already be out, so the advice must be "check Sent", not "try again".
       expect(ledgerError(db, world.submissionId).error_code).toBe("smtp_attempt_unconfirmed");
+      // F: the uncertain timeout verdict arms the IMAP Sent verification once.
+      expect(scheduled).toEqual([world.submissionId]);
     } finally {
       vi.useRealTimers();
     }
@@ -457,12 +460,18 @@ describe("task send runner: what each failure means", () => {
     const taskId = sendTask(db, world.submissionId);
     sendMail.mockRejectedValue(smtpFailure({ command: "RCPT TO" }));
 
-    expect(await attempt(depsFor(db), taskId, [])).toBeInstanceOf(Error);
+    // A definitive pre-acceptance refusal must never arm Sent verification:
+    // nothing ambiguous happened that IMAP could resolve.
+    const scheduled: string[] = [];
+    const schedule = (id: string): void => { scheduled.push(id); };
+
+    expect(await attempt(depsFor(db, { scheduleSentVerification: schedule }), taskId, [])).toBeInstanceOf(Error);
     expect(ledgerStatus(db, world.submissionId)).toBe("pending");
 
-    await drain(depsFor(db), taskId, { maxAttempts: 1 });
+    await drain(depsFor(db, { scheduleSentVerification: schedule }), taskId, { maxAttempts: 1 });
     expect(taskRow(db, taskId)).toMatchObject({ status: "failed" });
     expect(ledgerStatus(db, world.submissionId)).toBe("failed");
+    expect(scheduled).toEqual([]);
   });
 
   it("fails terminally and truthfully when an attachment can no longer be resolved", async () => {
@@ -488,11 +497,15 @@ describe("task send runner: what each failure means", () => {
     // never transferred, so a retry cannot duplicate it.
     sendMail.mockRejectedValueOnce(smtpFailure({ code: "smtp_auth_failed" }));
 
-    expect(await drain(depsFor(db), taskId)).toEqual([{ id: taskId, status: "completed" }]);
+    const schedule = vi.fn();
+    expect(await drain(depsFor(db, { scheduleSentVerification: schedule }), taskId)).toEqual([{ id: taskId, status: "completed" }]);
 
     expect(sendMail).toHaveBeenCalledTimes(2);
     expect(taskRow(db, taskId)).toMatchObject({ status: "completed", attempt_count: 2, total: 1, updated: 1, failed: 0 });
     expect(ledgerStatus(db, world.submissionId)).toBe("submitted");
+    // The retried hard failure does not schedule; the single successful accept does.
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(schedule).toHaveBeenCalledWith(world.submissionId);
   });
 
   it("retries a pre-acceptance failure named only by the SMTP command", async () => {
@@ -515,7 +528,11 @@ describe("task send runner: what each failure means", () => {
     const taskId = sendTask(db, world.submissionId);
     sendMail.mockRejectedValue(smtpFailure({ code: "timeout" }));
 
-    expect(await drain(depsFor(db), taskId)).toEqual([{ id: taskId, status: "unknown_delivery" }]);
+    const scheduled: string[] = [];
+    expect(await drain(
+      depsFor(db, { scheduleSentVerification: (id) => scheduled.push(id) }),
+      taskId,
+    )).toEqual([{ id: taskId, status: "unknown_delivery" }]);
 
     // Exactly one attempt: the mail may have been accepted just before the
     // connection went away, so the ladder must not try again.
@@ -523,6 +540,8 @@ describe("task send runner: what each failure means", () => {
     expect(ledgerStatus(db, world.submissionId)).toBe("unknown_delivery");
     expect(ledgerError(db, world.submissionId)).toEqual({ error_code: "timeout" });
     expect(taskRow(db, taskId)).toMatchObject({ status: "unknown_delivery", total: 1, updated: 0, failed: 1 });
+    // F: the first uncertain verdict arms Sent verification exactly once.
+    expect(scheduled).toEqual([world.submissionId]);
   });
 
   it("treats a CONN failure as ambiguous, which is why that command is excluded", async () => {
@@ -534,8 +553,13 @@ describe("task send runner: what each failure means", () => {
     // was never transferred.
     sendMail.mockRejectedValue(smtpFailure({ code: "unknown", command: "CONN" }));
 
-    expect(await drain(depsFor(db), taskId)).toEqual([{ id: taskId, status: "unknown_delivery" }]);
+    const scheduled: string[] = [];
+    expect(await drain(
+      depsFor(db, { scheduleSentVerification: (id) => scheduled.push(id) }),
+      taskId,
+    )).toEqual([{ id: taskId, status: "unknown_delivery" }]);
     expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(scheduled).toEqual([world.submissionId]);
   });
 
   it("keeps the delivery verdict when the draft cleanup fails", async () => {

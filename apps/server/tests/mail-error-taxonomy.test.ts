@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mailErrorCode, mailErrorHttpStatus, safeMailError, type MailErrorCode } from "../src/mail.js";
+import {
+  mailErrorCode,
+  mailErrorHttpStatus,
+  mailFailureDiagnostic,
+  safeMailError,
+  type MailErrorCode,
+} from "../src/mail.js";
 
 function transportError(message: string, details: Record<string, unknown> = {}): Error {
   return Object.assign(new Error(message), details);
@@ -60,5 +66,76 @@ describe("mail transport error taxonomy", () => {
     expect(result.code).toBe("unknown");
     expect(result.message).not.toContain(secret);
     expect(mailErrorHttpStatus(result.code)).toBe(422);
+  });
+});
+
+describe("mail failure diagnostic for encrypted ledger details", () => {
+  it("maps structured commands to whitelisted tokens and phases", () => {
+    expect(mailFailureDiagnostic(transportError("connect timed out", {
+      code: "ETIMEDOUT",
+      command: "CONN",
+    }))).toEqual({ code: "timeout", smtpCommand: "CONN", phase: "connection" });
+
+    expect(mailFailureDiagnostic(transportError("auth failed", {
+      code: "EAUTH",
+      command: "AUTH",
+    }))).toEqual({ code: "smtp_auth_failed", smtpCommand: "AUTH", phase: "auth" });
+
+    expect(mailFailureDiagnostic(transportError("recipient command failed", {
+      code: "EENVELOPE",
+      command: "RCPT TO",
+    }))).toEqual({ code: "unknown", smtpCommand: "RCPT TO", phase: "rcpt_to" });
+
+    expect(mailFailureDiagnostic(transportError("post-acceptance reset", {
+      command: "DATA",
+    }))).toEqual({ code: "unknown", smtpCommand: "DATA", phase: "data_post_acceptance" });
+  });
+
+  it("normalizes command casing and folded whitespace", () => {
+    expect(mailFailureDiagnostic(transportError("bad recipient", {
+      command: "  rcpt\t to ",
+    }))).toMatchObject({ smtpCommand: "RCPT TO", phase: "rcpt_to" });
+  });
+
+  it("walks the cause chain for the command token", () => {
+    const error = transportError("outer failure", {
+      code: "ESOCKET",
+      cause: transportError("inner failure", { command: "STARTTLS" }),
+    });
+
+    expect(mailFailureDiagnostic(error)).toMatchObject({
+      smtpCommand: "STARTTLS",
+      phase: "ehlo",
+    });
+  });
+
+  it("infers the auth phase from the normalized code when command is absent", () => {
+    expect(mailFailureDiagnostic(transportError("535 invalid credentials", {
+      code: "EAUTH",
+    }))).toEqual({ code: "smtp_auth_failed", phase: "auth" });
+  });
+
+  it("omits commands outside the whitelist", () => {
+    const diagnostic = mailFailureDiagnostic(transportError("injection attempt", {
+      command: "DROP TABLE messages",
+    }));
+
+    expect(diagnostic).toEqual({ code: "unknown" });
+    expect(diagnostic).not.toHaveProperty("smtpCommand");
+    expect(diagnostic).not.toHaveProperty("phase");
+  });
+
+  it("never copies raw error or server text into the diagnostic", () => {
+    const secret = "super-secret-password-42";
+    const diagnostic = mailFailureDiagnostic(transportError(`535 auth failed password=${secret}`, {
+      code: "EAUTH",
+      command: "AUTH",
+      response: `535 5.7.139 ${secret}`,
+    }));
+
+    const serialized = JSON.stringify(diagnostic);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain("535");
+    expect(diagnostic).toEqual({ code: "smtp_auth_failed", smtpCommand: "AUTH", phase: "auth" });
   });
 });

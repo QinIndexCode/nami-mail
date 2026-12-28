@@ -9,13 +9,15 @@ import { type DatabaseHandle, preparedStatement } from "../db.js";
  * checks what that version is supposed to mean.
  */
 
-export const AGENT_STORE_SCHEMA_VERSION = 9;
+export const AGENT_STORE_SCHEMA_VERSION = 10;
 /**
  * The oldest Runtime that may open a file written by this version. v9 only
- * removes a CHECK constraint from `agent_provider_credentials`, so a v8
- * Runtime reads and writes the same columns; the two versions share a reader
- * contract. Raising this number is how a future shape change tells older
- * runtimes to stop instead of guessing.
+ * removes a CHECK constraint from `agent_provider_credentials`, and v10 only
+ * drops the redundant `idx_agent_rag_index_page` index (a strict left prefix
+ * of `agent_rag_index`'s primary key). Both read and write the exact same
+ * columns as v8, so v8/v9 runtimes and backups remain fully compatible.
+ * Raising this number is how a future shape change tells older runtimes to
+ * stop instead of guessing.
  */
 export const AGENT_STORE_MINIMUM_READER_VERSION = 8;
 
