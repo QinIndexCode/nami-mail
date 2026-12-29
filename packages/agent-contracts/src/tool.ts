@@ -85,6 +85,10 @@ export const toolCallSchema = z.object({
   toolName: toolNameSchema,
   input: z.unknown(),
   requestedAt: timestampSchema,
+  // Opaque provider token required when replaying function-call turns on
+  // Gemini thinking models (native thoughtSignature or OpenAI-compatible
+  // extra_content.google.thought_signature).
+  thoughtSignature: z.string().min(1).max(200_000).optional(),
 }).strict();
 
 const successfulToolResultSchema = z.object({

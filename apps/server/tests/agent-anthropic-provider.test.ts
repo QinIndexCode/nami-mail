@@ -319,3 +319,91 @@ it("Anthropic provider refuses to resend a history carrying an inadmissible tool
     { type: "completed", finishReason: "content-filter" },
   ]);
 });
+
+it("Anthropic provider captures and replays thinking and redacted_thinking blocks before tool_use", async () => {
+  const requests: CapturedRequest[] = [];
+  let turn = 0;
+  const provider = new AnthropicMessagesProvider({
+    id: "anthropic-test",
+    endpoint: "https://api.anthropic.com",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      turn += 1;
+      if (turn === 1) {
+        return sseResponse([
+          'data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}',
+          'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1"}}',
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-anthropic"}}',
+          'data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted-blob"}}',
+          'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"messages_search","input":{"query":"x"}}}',
+          'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}',
+          'data: {"type":"message_stop"}',
+        ]);
+      }
+      return sseResponse([
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Done."}}',
+        'data: {"type":"message_stop"}',
+      ]);
+    },
+  });
+
+  const replayBlocks = [];
+  const toolCalls = [];
+  const reasoning = [];
+  for await (const event of provider.streamChat(chatRequest())) {
+    if (event.type === "replay_block") replayBlocks.push(event.block);
+    if (event.type === "tool_call") toolCalls.push(event.call);
+    if (event.type === "reasoning_delta") reasoning.push(event.delta);
+  }
+
+  assert.deepEqual(reasoning, ["Step 1"]);
+  assert.deepEqual(replayBlocks, [
+    { kind: "anthropic-thinking", thinking: "Step 1", signature: "sig-anthropic" },
+    { kind: "anthropic-redacted-thinking", data: "redacted-blob" },
+  ]);
+
+  for await (const _event of provider.streamChat(chatRequest({
+    messages: [
+      { role: "user", content: "Find x" },
+      { role: "assistant", content: "", toolCalls, replayBlocks },
+      { role: "tool", toolCallId: "toolu_1", content: '{"count":0}' },
+    ],
+  }))) {
+    // drain
+  }
+
+  const replayBody = JSON.parse(String(requests[1]!.body)) as { messages: { role: string; content: Record<string, unknown>[] }[] };
+  assert.deepEqual(replayBody.messages[1], {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "Step 1", signature: "sig-anthropic" },
+      { type: "redacted_thinking", data: "redacted-blob" },
+      { type: "tool_use", id: "toolu_1", name: "messages_search", input: { query: "x" } },
+    ],
+  });
+});
+
+it("Anthropic provider maps reasoningEffort to thinking config and lifts max_tokens above budget", async () => {
+  const requests: CapturedRequest[] = [];
+  const provider = new AnthropicMessagesProvider({
+    id: "anthropic-test",
+    endpoint: "https://api.anthropic.com",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      return sseResponse(['data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}', 'data: {"type":"message_stop"}']);
+    },
+  });
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "auto" }))) { /* drain */ }
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "off" }))) { /* drain */ }
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "medium", maxOutputTokens: 2048 }))) { /* drain */ }
+  const b0 = JSON.parse(String(requests[0]!.body)) as { thinking?: unknown };
+  const b1 = JSON.parse(String(requests[1]!.body)) as { thinking?: unknown };
+  const b2 = JSON.parse(String(requests[2]!.body)) as { max_tokens: number; thinking?: unknown };
+  assert.equal(b0.thinking, undefined);
+  assert.deepEqual(b1.thinking, { type: "disabled" });
+  assert.deepEqual(b2.thinking, { type: "enabled", budget_tokens: 8192 });
+  assert.equal(b2.max_tokens >= 9216, true);
+});

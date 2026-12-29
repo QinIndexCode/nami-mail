@@ -2,7 +2,7 @@ import { z } from "zod";
 import { citationSchema } from "./citation.js";
 import { confirmationRequestSchema } from "./confirmation.js";
 import { agentErrorSchema } from "./errors.js";
-import { providerTokenUsageSchema } from "./provider.js";
+import { providerReplayBlockSchema, providerTokenUsageSchema } from "./provider.js";
 import { requestIdSchema, timestampSchema } from "./primitives.js";
 import { toolCallSchema, toolResultSchema } from "./tool.js";
 
@@ -21,6 +21,7 @@ export const agentStreamEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   streamBaseSchema.extend({ type: z.literal("text_delta"), delta: z.string().min(1).max(200_000) }).strict(),
   streamBaseSchema.extend({ type: z.literal("reasoning_delta"), delta: z.string().min(1).max(200_000) }).strict(),
+  streamBaseSchema.extend({ type: z.literal("replay_block"), block: providerReplayBlockSchema }).strict(),
   streamBaseSchema.extend({ type: z.literal("tool_call"), call: toolCallSchema }).strict(),
   streamBaseSchema.extend({ type: z.literal("tool_result"), result: toolResultSchema }).strict(),
   streamBaseSchema.extend({ type: z.literal("citation"), citation: citationSchema }).strict(),

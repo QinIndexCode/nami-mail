@@ -338,3 +338,105 @@ it("Gemini provider refuses to resend a history carrying an inadmissible tool in
     { type: "completed", finishReason: "content-filter" },
   ]);
 });
+
+it("Gemini provider captures and replays thoughtSignature on parallel functionCall parts", async () => {
+  const requests: CapturedRequest[] = [];
+  let turn = 0;
+  const provider = new GeminiProvider({
+    id: "gemini-test",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      turn += 1;
+      if (turn === 1) {
+        return sseResponse([
+          'data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"time_now","args":{}},"thoughtSignature":"sig-time-now"},{"functionCall":{"name":"messages_list","args":{"limit":5}}}]},"finishReason":"FUNCTION_CALL"}]}',
+          "data: [DONE]",
+        ]);
+      }
+      return sseResponse([
+        'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Done."}]},"finishReason":"STOP"}]}',
+        "data: [DONE]",
+      ]);
+    },
+  });
+
+  const toolCalls = [];
+  for await (const event of provider.streamChat(chatRequest({
+    tools: [
+      { name: "time.now", title: "Time", description: "Now", category: "system", executionMode: "read", requiredScopes: [], accountAccess: "none", confirmationPolicy: "never", availableToExternal: false },
+      { name: "messages.list", title: "List", description: "List", category: "messages", executionMode: "read", requiredScopes: [], accountAccess: "required", confirmationPolicy: "never", availableToExternal: true },
+    ],
+  }))) {
+    if (event.type === "tool_call") toolCalls.push(event.call);
+  }
+
+  assert.equal(toolCalls.length, 2);
+  assert.equal(toolCalls[0]!.thoughtSignature, "sig-time-now");
+  assert.equal(toolCalls[1]!.thoughtSignature, undefined);
+
+  for await (const _event of provider.streamChat(chatRequest({
+    messages: [
+      { role: "user", content: "Summarize today's emails" },
+      { role: "assistant", content: "", toolCalls },
+      { role: "tool", toolCallId: toolCalls[0]!.id, content: '{"now":"2026-12-28T14:46:00Z"}' },
+      { role: "tool", toolCallId: toolCalls[1]!.id, content: '{"items":[]}' },
+    ],
+    tools: [
+      { name: "time.now", title: "Time", description: "Now", category: "system", executionMode: "read", requiredScopes: [], accountAccess: "none", confirmationPolicy: "never", availableToExternal: false },
+      { name: "messages.list", title: "List", description: "List", category: "messages", executionMode: "read", requiredScopes: [], accountAccess: "required", confirmationPolicy: "never", availableToExternal: true },
+    ],
+  }))) {
+    // drain
+  }
+
+  const replayBody = JSON.parse(String(requests[1]!.body)) as { contents: { role: string; parts: Record<string, unknown>[] }[] };
+  assert.deepEqual(replayBody.contents[1], {
+    role: "model",
+    parts: [
+      { functionCall: { name: "time_now", args: {} }, thoughtSignature: "sig-time-now" },
+      { functionCall: { name: "messages_list", args: { limit: 5 } } },
+    ],
+  });
+});
+
+it("Gemini provider routes thought=true text parts to reasoning_delta instead of text_delta", async () => {
+  const provider = new GeminiProvider({
+    id: "gemini-test",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async () => sseResponse([
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Internal reasoning"},{"text":"Final answer."}]},"finishReason":"STOP"}]}',
+      "data: [DONE]",
+    ]),
+  });
+
+  const events = [];
+  for await (const event of provider.streamChat(chatRequest())) events.push(event);
+
+  assert.deepEqual(events.filter((event) => event.type === "reasoning_delta"), [{ type: "reasoning_delta", delta: "Internal reasoning" }]);
+  assert.deepEqual(events.filter((event) => event.type === "text_delta"), [{ type: "text_delta", delta: "Final answer." }]);
+});
+
+it("Gemini provider maps reasoningEffort to thinkingConfig and omits it for auto", async () => {
+  const requests: CapturedRequest[] = [];
+  const provider = new GeminiProvider({
+    id: "gemini-test",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      return sseResponse(['data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}', "data: [DONE]"]);
+    },
+  });
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "auto" }))) { /* drain */ }
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "off" }))) { /* drain */ }
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "high" }))) { /* drain */ }
+  const b0 = JSON.parse(String(requests[0]!.body)) as { generationConfig?: Record<string, unknown> };
+  const b1 = JSON.parse(String(requests[1]!.body)) as { generationConfig?: Record<string, unknown> };
+  const b2 = JSON.parse(String(requests[2]!.body)) as { generationConfig?: Record<string, unknown> };
+  assert.equal(b0.generationConfig?.thinkingConfig, undefined);
+  assert.deepEqual(b1.generationConfig?.thinkingConfig, { thinkingBudget: 0 });
+  assert.deepEqual(b2.generationConfig?.thinkingConfig, { thinkingLevel: "high" });
+});

@@ -312,6 +312,9 @@ export class AgentRuntime {
           case "reasoning_delta":
             yield event({ type: "reasoning_delta", delta: providerEvent.delta });
             break;
+          case "replay_block":
+            yield event({ type: "replay_block", block: providerEvent.block });
+            break;
           case "tool_call":
             // The caller must route a tool call through invokeTool so the same permission path is used.
             yield event({ type: "tool_call", call: providerEvent.call });

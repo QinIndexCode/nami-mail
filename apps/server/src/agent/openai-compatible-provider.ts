@@ -14,22 +14,10 @@ import {
   type ToolCall,
 } from "@nami/agent-contracts";
 import {
-  asRecord,
-  awaitAbortable,
-  createProviderToolNames,
-  endpointUrl,
-  hasUnsafeToolArguments,
-  isAgentErrorShape,
-  linesFrom,
-  maximumSseLineBytes,
-  maximumToolArgumentsBytes,
-  providerErrorFromResponse,
-  providerRequest,
-  safeMessage,
-  statusError,
-  streamCompletionEvents,
-  streamFailureEvents,
-  unsafeToolArgumentsError,
+  asRecord, awaitAbortable, createProviderToolNames, endpointUrl, extractOpenAiThoughtSignature,
+  hasUnsafeToolArguments, isAgentErrorShape, linesFrom, maximumSseLineBytes, maximumToolArgumentsBytes,
+  openAiCompatibleReasoningEffort, openAiThoughtSignatureExtra, providerErrorFromResponse, providerRequest, safeMessage, statusError,
+  streamCompletionEvents, streamFailureEvents, unsafeToolArgumentsError,
   type ProviderFinishReason,
   type ProviderResponseLease,
   type ProviderToolNames,
@@ -49,12 +37,7 @@ export type OpenAiCompatibleProviderOptions = {
   fetchImpl?: typeof globalThis.fetch;
 };
 
-type PendingToolCall = {
-  index: number;
-  id?: string;
-  name?: string;
-  arguments: string;
-};
+type PendingToolCall = { index: number; id?: string; name?: string; arguments: string; thoughtSignature?: string };
 
 function toolDefinitions(tools: readonly AgentToolDescriptor[], names: ProviderToolNames): unknown[] {
   return tools.map((tool) => ({
@@ -95,6 +78,7 @@ export function providerMessages(request: ProviderChatRequest, names: ProviderTo
             name: names.toWire(call.toolName),
             arguments: JSON.stringify(call.input),
           },
+          ...openAiThoughtSignatureExtra(call.thoughtSignature),
         })),
       };
     }
@@ -137,6 +121,8 @@ function appendToolDelta(calls: Map<number, PendingToolCall>, value: unknown): v
     if (index === undefined) continue;
     const current = calls.get(index) ?? { index, arguments: "" };
     if (typeof entry.id === "string" && entry.id) current.id = entry.id;
+    const thoughtSignature = extractOpenAiThoughtSignature(entry);
+    if (thoughtSignature) current.thoughtSignature = thoughtSignature;
     const functionValue = asRecord(entry.function);
     if (typeof functionValue?.name === "string" && functionValue.name) current.name = functionValue.name;
     if (typeof functionValue?.arguments === "string") {
@@ -188,6 +174,7 @@ function completedToolCalls(calls: Map<number, PendingToolCall>, names: Provider
       toolName: names.fromWire(call.name),
       input,
       requestedAt: new Date().toISOString(),
+      ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
     } satisfies ToolCall);
   }
   return completed;
@@ -325,8 +312,7 @@ export class OpenAiCompatibleProvider implements LlmProvider, EmbeddingProvider 
     let sawCompleted = false;
     let sawDone = false;
     let responseLease: ProviderResponseLease | undefined;
-    // Vendor behavior comes from the capability declaration table, keyed by the
-    // endpoint hostname. Model names are never consulted.
+    // Vendor behavior comes from the hostname-keyed capability table.
     const capability = vendorCapabilityFor(this.endpointString);
     try {
       const requestBody = {
@@ -336,6 +322,7 @@ export class OpenAiCompatibleProvider implements LlmProvider, EmbeddingProvider 
         stream_options: { include_usage: true },
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxOutputTokens !== undefined ? { max_tokens: request.maxOutputTokens } : {}),
+        ...(openAiCompatibleReasoningEffort(request.reasoningEffort) ? { reasoning_effort: openAiCompatibleReasoningEffort(request.reasoningEffort) } : {}),
         ...(request.allowToolCalls && request.tools.length ? { tools: toolDefinitions(request.tools, names), tool_choice: "auto" } : {}),
       };
       responseLease = await this.request("chat/completions", {

@@ -286,3 +286,100 @@ it("OpenAI Responses provider still replays a tool input nested exactly at the b
   assert.deepEqual(events.at(-1), { type: "completed", finishReason: "stop" });
   assert.equal(events.some((event) => event.type === "error"), false);
 });
+
+it("OpenAI Responses provider maps PDF documents to input_file and replays reasoning items before function_call", async () => {
+  const requests: CapturedRequest[] = [];
+  const reasoningItem = { id: "rs_1", type: "reasoning", summary: [{ type: "summary_text", text: "Checked" }], encrypted_content: "enc-xyz" };
+  let turn = 0;
+  const provider = new OpenAiResponsesProvider({
+    id: "responses-test",
+    endpoint: "https://api.openai.com/v1",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      turn += 1;
+      if (turn === 1) {
+        return sseResponse([
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+              id: "resp_1",
+              status: "completed",
+              output: [
+                reasoningItem,
+                { type: "function_call", call_id: "call_1", name: "messages_search", arguments: '{"query":"pdf"}' },
+              ],
+            },
+          })}`,
+          "data: [DONE]",
+        ]);
+      }
+      return sseResponse([
+        'data: {"type":"response.output_text.delta","delta":"Done."}',
+        'data: {"type":"response.completed","response":{"id":"resp_2","status":"completed"}}',
+        "data: [DONE]",
+      ]);
+    },
+  });
+
+  const replayBlocks = [];
+  const toolCalls = [];
+  for await (const event of provider.streamChat(chatRequest({
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: "Review attachment" },
+        { type: "document", document: { url: "data:application/pdf;base64,JVBERi0=", mimeType: "application/pdf", name: "report.pdf" } },
+      ],
+    }],
+  }))) {
+    if (event.type === "replay_block") replayBlocks.push(event.block);
+    if (event.type === "tool_call") toolCalls.push(event.call);
+  }
+
+  const firstBody = JSON.parse(String(requests[0]!.body)) as { input: { role?: string; content?: Record<string, unknown>[] }[] };
+  assert.deepEqual(firstBody.input[0]!.content![1], {
+    type: "input_file",
+    file_data: "data:application/pdf;base64,JVBERi0=",
+    filename: "report.pdf",
+  });
+  assert.deepEqual(replayBlocks, [{ kind: "openai-reasoning", item: reasoningItem }]);
+
+  for await (const _event of provider.streamChat(chatRequest({
+    messages: [
+      { role: "user", content: "Review attachment" },
+      { role: "assistant", content: "", toolCalls, replayBlocks },
+      { role: "tool", toolCallId: "call_1", content: '{"count":1}' },
+    ],
+  }))) {
+    // drain
+  }
+
+  const replayBody = JSON.parse(String(requests[1]!.body)) as { input: Record<string, unknown>[] };
+  assert.deepEqual(replayBody.input[1], reasoningItem);
+  assert.deepEqual(replayBody.input[2], {
+    type: "function_call",
+    call_id: "call_1",
+    name: "messages_search",
+    arguments: '{"query":"pdf"}',
+  });
+});
+
+it("OpenAI Responses provider maps reasoningEffort to reasoning.effort and omits auto", async () => {
+  const requests: CapturedRequest[] = [];
+  const provider = new OpenAiResponsesProvider({
+    id: "responses-test",
+    endpoint: "https://api.openai.com/v1",
+    apiKey: TEST_API_KEY,
+    fetchImpl: async (input, init) => {
+      captureRequest(requests, input, init);
+      return sseResponse(['data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}', "data: [DONE]"]);
+    },
+  });
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "auto" }))) { /* drain */ }
+  for await (const _e of provider.streamChat(chatRequest({ reasoningEffort: "xhigh" }))) { /* drain */ }
+  const b0 = JSON.parse(String(requests[0]!.body)) as { reasoning?: unknown };
+  const b1 = JSON.parse(String(requests[1]!.body)) as { reasoning?: unknown };
+  assert.equal(b0.reasoning, undefined);
+  assert.deepEqual(b1.reasoning, { effort: "xhigh" });
+});

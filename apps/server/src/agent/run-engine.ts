@@ -30,6 +30,8 @@ import {
   type AgentToolActivity,
   type AgentUiStreamEvent,
   type ProviderChatRequest,
+  type ProviderReplayBlock,
+  type ReasoningEffort,
   type ToolCall,
 } from "@nami/agent-contracts";
 import type { AgentRuntime, ToolRegistry } from "@nami/agent-core";
@@ -164,6 +166,7 @@ export type AgentMessageInput = {
   quote?: string;
   attachments?: readonly AgentMessageAttachmentInput[];
   references?: readonly AgentMessageReference[];
+  reasoningEffort?: ReasoningEffort;
 };
 
 type ConversationMetadata = {
@@ -1167,16 +1170,12 @@ export class AgentRunEngine {
           throw new AgentServiceError("CONTEXT_TOO_LARGE", t("error.context_too_large"), 400, false);
         }
         const chat: ProviderChatRequest = {
-          requestId,
-          providerId: configuration.id,
-          model: configuration.model,
-          messages: modelMessages,
-          tools: activeTools,
-          allowToolCalls: activeTools.length > 0,
-          responseFormat: "text",
-          maxOutputTokens,
+          requestId, providerId: configuration.id, model: configuration.model, messages: modelMessages,
+          tools: activeTools, allowToolCalls: activeTools.length > 0, responseFormat: "text", maxOutputTokens,
+          ...(input.reasoningEffort && input.reasoningEffort !== "auto" ? { reasoningEffort: input.reasoningEffort } : {}),
         };
         const toolCalls: ToolCall[] = [];
+        const turnReplayBlocks: ProviderReplayBlock[] = [];
         let turnContent = "";
         let turnReasoning = "";
         let turnCompleted: AgentCompletionReason = "stop";
@@ -1243,13 +1242,8 @@ export class AgentRunEngine {
               }
               continue;
             }
-            if (event.type === "reasoning_delta") {
-              // MiMo thinking mode: collect reasoning_content to retain in the
-              // next request's assistant message for multi-turn tool accuracy.
-              sawModelOutput = true;
-              turnReasoning += event.delta;
-              continue;
-            }
+            if (event.type === "reasoning_delta") { sawModelOutput = true; turnReasoning += event.delta; continue; }
+            if (event.type === "replay_block") { sawModelOutput = true; turnReplayBlocks.push(event.block); continue; }
             if (event.type === "tool_call") {
               sawModelOutput = true;
               toolCalls.push(event.call);
@@ -1335,6 +1329,7 @@ export class AgentRunEngine {
           content: stripMemorySuggestions(turnContent),
           toolCalls,
           ...(turnReasoning ? { reasoningContent: turnReasoning } : {}),
+          ...(turnReplayBlocks.length ? { replayBlocks: turnReplayBlocks } : {}),
         }];
         for (const call of toolCalls) {
           this.assertRunCurrent(lifecycleTasks, controller.signal);

@@ -11,6 +11,7 @@ import {
   agentProviderKindSchema,
   appSettingsPatchSchema,
   modelInputModalitiesSchema,
+  reasoningEffortSchema,
 } from "@nami/agent-contracts";
 import { ATTACHMENT_KINDS, type AttachmentKind } from "./attachment-kind.js";
 import { supportedLocale } from "./localization.js";
@@ -315,6 +316,7 @@ export const agentMessageSchema = z.object({
     id: z.string().trim().min(1).max(128),
     subject: z.string().trim().max(500).optional(),
   }).strict()).max(8).optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
 }).strict();
 
 export const agentConversationQuerySchema = z.object({

@@ -288,6 +288,8 @@ export type AgentMessageRequest = {
   attachments?: AgentMessageAttachment[];
   /** Mails the user explicitly introduced as context (cap 8). */
   references?: AgentMessageReference[];
+  /** Optional per-turn reasoning effort override ("auto" omits the override). */
+  reasoningEffort?: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "on";
 };
 
 export type AgentMemoryKind =
