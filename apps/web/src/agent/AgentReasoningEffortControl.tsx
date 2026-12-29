@@ -237,11 +237,23 @@ export function AgentReasoningEffortControl({
   }, []);
 
   useEffect(() => {
+    drawMiniWave();
+    if (!open) return;
+    drawMatrixTrack();
     const reduced = prefersReducedMotion();
     let rafId = 0;
+    let disposed = false;
+    let inCallback = false;
     let lastFrameTs = 0;
     let lastDrawTs = 0;
+    const schedule = () => {
+      if (disposed) return;
+      inCallback = true;
+      rafId = window.requestAnimationFrame(step);
+      inCallback = false;
+    };
     const step = (ts: number) => {
+      if (disposed || inCallback) return;
       const s = stateRef.current;
       const dt = lastFrameTs ? Math.min(0.05, Math.max(0.004, (ts - lastFrameTs) / 1000)) : 0.016;
       lastFrameTs = ts;
@@ -278,13 +290,14 @@ export function AgentReasoningEffortControl({
           if (s.open) drawMatrixTrack();
         }
       }
-      rafId = window.requestAnimationFrame(step);
+      if (!reduced || moving) schedule();
     };
-    drawMiniWave();
-    if (open) drawMatrixTrack();
-    rafId = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [drawMatrixTrack, drawMiniWave, open]);
+    if (!reduced || stateRef.current.sliding) schedule();
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [drawMatrixTrack, drawMiniWave, open, value]);
 
   // Repaint on theme changes when idle.
   useEffect(() => {
