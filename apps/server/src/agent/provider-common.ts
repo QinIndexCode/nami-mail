@@ -353,6 +353,49 @@ export function* streamFailureEvents(
   yield { type: "completed", finishReason: options.signal?.aborted ? "cancelled" : "content-filter" };
 }
 
+export const maximumThoughtSignatureLength = 200_000;
+
+export function boundedThoughtSignature(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || value.length > maximumThoughtSignatureLength) return undefined;
+  return value;
+}
+
+export function extractOpenAiThoughtSignature(entry: Record<string, unknown>): string | undefined {
+  const extra = asRecord(entry.extra_content);
+  const google = asRecord(extra?.google);
+  return boundedThoughtSignature(google?.thought_signature);
+}
+
+export function openAiThoughtSignatureExtra(signature: string | undefined): Record<string, unknown> {
+  return signature ? { extra_content: { google: { thought_signature: signature } } } : {};
+}
+
+export function geminiThinkingConfig(effort: string | undefined): Record<string, unknown> | undefined {
+  if (!effort || effort === "auto" || effort === "on") return undefined;
+  if (effort === "off" || effort === "minimal") return { thinkingBudget: 0 };
+  if (effort === "low" || effort === "medium" || effort === "high") return { thinkingLevel: effort };
+  return { thinkingLevel: "high" };
+}
+
+export function anthropicThinkingConfig(effort: string | undefined, baseMaxTokens: number): { maxTokens: number; thinking?: Record<string, unknown> } {
+  if (!effort || effort === "auto") return { maxTokens: baseMaxTokens };
+  if (effort === "off" || effort === "minimal") return { maxTokens: baseMaxTokens, thinking: { type: "disabled" } };
+  const budget = effort === "low" ? 2_048 : effort === "medium" ? 8_192 : effort === "xhigh" ? 32_768 : 16_384;
+  return { maxTokens: Math.max(baseMaxTokens, budget + 1_024), thinking: { type: "enabled", budget_tokens: budget } };
+}
+
+export function openAiResponsesReasoning(effort: string | undefined): Record<string, unknown> | undefined {
+  if (!effort || effort === "auto" || effort === "on") return undefined;
+  if (effort === "off" || effort === "minimal") return { effort: "minimal" };
+  return { effort };
+}
+
+export function openAiCompatibleReasoningEffort(effort: string | undefined): string | undefined {
+  if (!effort || effort === "auto" || effort === "on") return undefined;
+  if (effort === "off") return "none";
+  return effort;
+}
+
 /** Shared request wrapper: builds a URL, enforces timeout/abort, and leases the response. */
 export async function providerRequest(
   endpoint: URL,

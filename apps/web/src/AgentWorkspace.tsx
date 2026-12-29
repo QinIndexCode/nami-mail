@@ -37,6 +37,8 @@ import {
 import { api, ApiError } from "./api";
 import { mergeConversationList } from "./agent/conversationListMerge";
 import { initialRestoreCandidates, restoreFirstAvailableConversation } from "./agent/conversationRestore";
+import { AgentReasoningEffortControl } from "./agent/AgentReasoningEffortControl";
+import { loadReasoningEffort, reasoningEffortProfile, resolveEffectiveReasoningEffort, saveReasoningEffort } from "./agent/reasoningEffort";
 
 import { type AgentSlashCommand, type AgentSlashSubcommand } from "@nami/agent-contracts";
 import { buildSlashMenu, slashCompletionText, slashKeepsMenuOpen, slashMenuActiveIndex } from "./slashMenu";
@@ -360,6 +362,18 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
   // Sending still requires a ready provider; the composer may show an
   // unconfigured default model but must not claim it can send with it.
   const hasConfiguredProvider = Boolean(selectedProvider && selectedProvider.configured);
+  const effortProfile = useMemo(() => reasoningEffortProfile(selectedProvider?.kind), [selectedProvider?.kind]);
+  const [effortSelection, setEffortSelection] = useState<{ providerId: string; value: NonNullable<Parameters<typeof api.streamAgentMessage>[1]["reasoningEffort"]> } | null>(null);
+  const reasoningEffort = useMemo(() => {
+    if (!effortProfile) return "auto" as const;
+    const saved = effortSelection && effortSelection.providerId === selectedProvider?.id ? effortSelection.value : loadReasoningEffort(selectedProvider?.id, effortProfile);
+    return resolveEffectiveReasoningEffort(effortProfile, saved);
+  }, [effortProfile, effortSelection, selectedProvider?.id]);
+  const handleReasoningEffortChange = useCallback((next: NonNullable<Parameters<typeof api.streamAgentMessage>[1]["reasoningEffort"]>) => {
+    if (!selectedProvider?.id) return;
+    setEffortSelection({ providerId: selectedProvider.id, value: next });
+    saveReasoningEffort(selectedProvider.id, next);
+  }, [selectedProvider?.id]);
   const subscriptionSelectionRequired = mode === "chat" && hasOnlyInteractiveChatProviders && !hasConfiguredProvider;
   const showConfigureProviderAction = !hasConfiguredProvider && !subscriptionSelectionRequired;
   const modelPickerLabel = t(subscriptionSelectionRequired ? "agent.chatgptPlan.selectModel" : "agent.provider.label");
@@ -1435,9 +1449,10 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
       ...(truncatedQuote ? { quote: truncatedQuote } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(mailReferences.length > 0 ? { references: mailReferences.map((reference) => ({ id: reference.id, subject: reference.subject })) } : {}),
+      ...(effortProfile && reasoningEffort !== "auto" ? { reasoningEffort } : {}),
     };
     await runStream({ conversation, assistantMessage, streamPayload });
-  }, [active, attachedFiles, bootstrap?.enabled, composer, demoMode, loadingConversationId, mailReferences, mode, onConversationsMutated, onOpenModelSettings, pinToBottom, prepareInterruptToSend, quoteContext, runStream, scope, selectedProvider, t]);
+  }, [active, attachedFiles, bootstrap?.enabled, composer, demoMode, effortProfile, loadingConversationId, mailReferences, mode, onConversationsMutated, onOpenModelSettings, pinToBottom, prepareInterruptToSend, quoteContext, reasoningEffort, runStream, scope, selectedProvider, t]);
 
   useInitialPrompt({
     initialPrompt,
@@ -2285,6 +2300,9 @@ export default function AgentWorkspace({ accounts, currentMessage, initialPrompt
                       </AgentPickerPopover>
                     )}
                   </div>
+                )}
+                {configuredProviders.length > 0 && effortProfile && (
+                  <AgentReasoningEffortControl profile={effortProfile} value={reasoningEffort} disabled={streaming} onChange={handleReasoningEffortChange} />
                 )}
                 {(streaming || ghostConversationId === active?.id) && !composer.trim() && <button className="agent-send-button stop" type="button" onClick={ghostConversationId === active?.id ? stopGhostRun : stopStreaming} aria-label={t("agent.composer.stop")} data-tooltip={t("agent.composer.stop")}><Square size={12} fill="currentColor" /></button>}
                 {(!(streaming || ghostConversationId === active?.id) || Boolean(composer.trim())) && <button className="agent-send-button" type="button" disabled={sendDisabled || ghostConversationId === active?.id} onClick={() => void sendMessage()} aria-label={t("agent.composer.send")} data-tooltip={t("agent.composer.send")}><ArrowUp size={16} strokeWidth={2.5} /></button>}

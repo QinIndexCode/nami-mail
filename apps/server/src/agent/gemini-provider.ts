@@ -1,7 +1,9 @@
 import {
   awaitAbortable,
+  boundedThoughtSignature,
   createProviderToolNames,
   endpointUrl,
+  geminiThinkingConfig,
   hasUnsafeToolArguments,
   linesFrom,
   maximumSseLineBytes,
@@ -46,6 +48,7 @@ type ProviderFinishReason = "stop" | "length" | "tool-calls" | "content-filter" 
 type PendingFunctionCall = {
   name: string;
   args: string;
+  thoughtSignature?: string;
 };
 
 /**
@@ -93,7 +96,11 @@ export function geminiContents(request: ProviderChatRequest, names: ProviderTool
         parts.push({ text });
       }
       for (const call of message.toolCalls ?? []) {
-        parts.push({ functionCall: { name: names.toWire(call.toolName), args: call.input } });
+        const thoughtSignature = boundedThoughtSignature(call.thoughtSignature);
+        parts.push({
+          functionCall: { name: names.toWire(call.toolName), args: call.input },
+          ...(thoughtSignature ? { thoughtSignature } : {}),
+        });
       }
       if (!parts.length) parts.push({ text: " " });
       converted.push({ role: "model", parts });
@@ -274,6 +281,8 @@ export class GeminiProvider implements LlmProvider {
       if (request.temperature !== undefined) generationConfig.temperature = request.temperature;
       if (request.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = request.maxOutputTokens;
       if (request.responseFormat === "json") generationConfig.responseMimeType = "application/json";
+      const thinkingConfig = geminiThinkingConfig(request.reasoningEffort);
+      if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
       const body: Record<string, unknown> = {
         contents,
         ...(system !== undefined ? { systemInstruction: { parts: [{ text: system }] } } : {}),
@@ -346,7 +355,7 @@ export class GeminiProvider implements LlmProvider {
               const part = asRecord(partValue);
               if (!part) continue;
               if (typeof part.text === "string" && part.text) {
-                yield { type: "text_delta", delta: part.text };
+                yield { type: part.thought === true ? "reasoning_delta" : "text_delta", delta: part.text };
               } else if (part.functionCall) {
                 const call = asRecord(part.functionCall);
                 if (call && typeof call.name === "string" && call.name) {
@@ -362,7 +371,12 @@ export class GeminiProvider implements LlmProvider {
                   if (argsText.length > maximumToolArgumentsBytes) {
                     throw new Error("Tool call arguments exceeded the provider safety limit.");
                   }
-                  functionCalls.set(nextCallIndex, { name: names.fromWire(call.name), args: argsText });
+                  const thoughtSignature = boundedThoughtSignature(part.thoughtSignature);
+                  functionCalls.set(nextCallIndex, {
+                    name: names.fromWire(call.name),
+                    args: argsText,
+                    ...(thoughtSignature ? { thoughtSignature } : {}),
+                  });
                   nextCallIndex += 1;
                 }
               }
@@ -395,6 +409,7 @@ export class GeminiProvider implements LlmProvider {
           toolName: call.name,
           input,
           requestedAt: new Date().toISOString(),
+          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
         });
       }
       const usage: ProviderTokenUsage = {

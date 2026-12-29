@@ -666,3 +666,72 @@ function bareToolStreamRequest(): ProviderChatRequest {
     responseFormat: "text",
   };
 }
+
+it("OpenAI compatible provider captures and replays Google thought_signature via extra_content", async () => {
+  const requests: { body: string }[] = [];
+  let turn = 0;
+  const provider = new OpenAiCompatibleProvider({
+    id: "gemini-openai",
+    kind: "openai-compatible",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
+    fetchImpl: async (_input, init) => {
+      requests.push({ body: String(init?.body ?? "") });
+      turn += 1;
+      if (turn === 1) {
+        return sseResponse([
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"time.now","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-oai-1"}}},{"index":1,"id":"call-2","function":{"name":"folders.list","arguments":"{}"}}]}}]}',
+          'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+          "data: [DONE]",
+        ]);
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
+        "data: [DONE]",
+      ]);
+    },
+  });
+
+  const toolCalls = [];
+  for await (const event of provider.streamChat(bareToolStreamRequest())) {
+    if (event.type === "tool_call") toolCalls.push(event.call);
+  }
+  assert.equal(toolCalls.length, 2);
+  assert.equal(toolCalls[0]!.thoughtSignature, "sig-oai-1");
+  assert.equal(toolCalls[1]!.thoughtSignature, undefined);
+
+  for await (const _event of provider.streamChat({
+    ...bareToolStreamRequest(),
+    messages: [
+      { role: "user", content: "List folders" },
+      { role: "assistant", content: "", toolCalls },
+      { role: "tool", toolCallId: "call-1", content: '{"now":"2026-12-28T14:46:00Z"}' },
+      { role: "tool", toolCallId: "call-2", content: '{"folders":[]}' },
+    ],
+  })) {
+    // drain
+  }
+
+  const replayBody = JSON.parse(requests[1]!.body) as { messages: { role: string; tool_calls?: Record<string, unknown>[] }[] };
+  const assistantTools = replayBody.messages[1]!.tool_calls!;
+  assert.deepEqual(assistantTools[0]!.extra_content, { google: { thought_signature: "sig-oai-1" } });
+  assert.equal("extra_content" in assistantTools[1]!, false);
+});
+
+it("OpenAI compatible provider maps reasoningEffort to reasoning_effort and omits auto", async () => {
+  const requests: { body: string }[] = [];
+  const provider = new OpenAiCompatibleProvider({
+    id: "compat-test",
+    kind: "openai-compatible",
+    endpoint: "https://api.example.com/v1",
+    fetchImpl: async (_input, init) => {
+      requests.push({ body: String(init?.body ?? "") });
+      return sseResponse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}', "data: [DONE]"]);
+    },
+  });
+  for await (const _e of provider.streamChat({ ...bareToolStreamRequest(), reasoningEffort: "auto" })) { /* drain */ }
+  for await (const _e of provider.streamChat({ ...bareToolStreamRequest(), reasoningEffort: "high" })) { /* drain */ }
+  const b0 = JSON.parse(requests[0]!.body) as { reasoning_effort?: unknown };
+  const b1 = JSON.parse(requests[1]!.body) as { reasoning_effort?: unknown };
+  assert.equal(b0.reasoning_effort, undefined);
+  assert.equal(b1.reasoning_effort, "high");
+});

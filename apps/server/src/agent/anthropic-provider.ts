@@ -1,4 +1,5 @@
 import {
+  anthropicThinkingConfig,
   awaitAbortable,
   createProviderToolNames,
   endpointUrl,
@@ -27,6 +28,7 @@ import {
   type ProviderChatMessage,
   type ProviderChatRequest,
   type ProviderHealth,
+  type ProviderReplayBlock,
   type ProviderStreamEvent,
   type ProviderTokenUsage,
   type ToolCall,
@@ -52,6 +54,10 @@ type PendingToolUse = {
   name: string;
   arguments: string;
 };
+
+type PendingThinkingBlock =
+  | { index: number; kind: "thinking"; thinking: string; signature: string }
+  | { index: number; kind: "redacted_thinking"; data: string };
 
 /**
  * Converts the unified chat history into Anthropic Messages API format:
@@ -131,6 +137,13 @@ export function anthropicMessages(request: ProviderChatRequest, names: ProviderT
       }
     } else if (message.role === "assistant") {
       const content: unknown[] = [];
+      for (const block of message.replayBlocks ?? []) {
+        if (block.kind === "anthropic-thinking") {
+          content.push({ type: "thinking", thinking: block.thinking, signature: block.signature });
+        } else if (block.kind === "anthropic-redacted-thinking") {
+          content.push({ type: "redacted_thinking", data: block.data });
+        }
+      }
       if (message.content) {
         const text = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
         content.push({ type: "text", text });
@@ -233,6 +246,7 @@ export class AnthropicMessagesProvider implements LlmProvider {
       return;
     }
     const toolUses = new Map<number, PendingToolUse>();
+    const thinkingBlocks = new Map<number, PendingThinkingBlock>();
     // Wire names are remapped per request: providers reject the canonical
     // dotted ids, and the mapping also has to cover replayed tool calls.
     const names = createProviderToolNames(request.tools.map((tool) => tool.name));
@@ -242,12 +256,14 @@ export class AnthropicMessagesProvider implements LlmProvider {
     let lease: ProviderResponseLease | undefined;
     try {
       const { system, messages } = anthropicMessages(request, names);
+      const { maxTokens, thinking } = anthropicThinkingConfig(request.reasoningEffort, request.maxOutputTokens ?? 4096);
       const body: Record<string, unknown> = {
         model: request.model,
-        max_tokens: request.maxOutputTokens ?? 4096,
+        max_tokens: maxTokens,
         stream: true,
         messages,
         ...(system !== undefined ? { system } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.allowToolCalls && request.tools.length ? { tools: anthropicTools(request.tools, names), tool_choice: { type: "auto" } } : {}),
       };
@@ -327,6 +343,13 @@ export class AnthropicMessagesProvider implements LlmProvider {
                   name: typeof block.name === "string" ? block.name : "",
                   arguments: prefilledJson,
                 });
+              } else if (block?.type === "thinking" && index >= 0) {
+                const initialThinking = typeof block.thinking === "string" ? block.thinking : "";
+                const initialSignature = typeof block.signature === "string" ? block.signature : "";
+                thinkingBlocks.set(index, { index, kind: "thinking", thinking: initialThinking, signature: initialSignature });
+                if (initialThinking) yield { type: "reasoning_delta", delta: initialThinking };
+              } else if (block?.type === "redacted_thinking" && index >= 0 && typeof block.data === "string" && block.data) {
+                thinkingBlocks.set(index, { index, kind: "redacted_thinking", data: block.data });
               } else if (block?.type === "text" && typeof block.text === "string" && block.text) {
                 // The first text block carries its full text in this event;
                 // later chunks arrive as text_delta deltas.
@@ -337,6 +360,13 @@ export class AnthropicMessagesProvider implements LlmProvider {
               const index = typeof event.index === "number" && event.index >= 0 ? event.index : -1;
               if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
                 yield { type: "text_delta", delta: delta.text };
+              } else if (delta?.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+                const pending = thinkingBlocks.get(index);
+                if (pending?.kind === "thinking") pending.thinking += delta.thinking;
+                yield { type: "reasoning_delta", delta: delta.thinking };
+              } else if (delta?.type === "signature_delta" && typeof delta.signature === "string" && delta.signature) {
+                const pending = thinkingBlocks.get(index);
+                if (pending?.kind === "thinking") pending.signature += delta.signature;
               } else if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string" && delta.partial_json) {
                 const pending = toolUses.get(index);
                 if (pending) {
@@ -373,6 +403,14 @@ export class AnthropicMessagesProvider implements LlmProvider {
         reader.releaseLock();
       }
 
+      for (const pending of [...thinkingBlocks.values()].sort((left, right) => left.index - right.index)) {
+        const block: ProviderReplayBlock | undefined = pending.kind === "redacted_thinking"
+          ? { kind: "anthropic-redacted-thinking", data: pending.data }
+          : pending.signature
+            ? { kind: "anthropic-thinking", thinking: pending.thinking, signature: pending.signature }
+            : undefined;
+        if (block) yield { type: "replay_block", block };
+      }
       const completedCalls: ToolCall[] = [];
       for (const pending of [...toolUses.values()].sort((left, right) => left.index - right.index)) {
         let input: unknown = {};

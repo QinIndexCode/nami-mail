@@ -6,6 +6,7 @@ import {
   linesFrom,
   maximumSseLineBytes,
   maximumToolArgumentsBytes,
+  openAiResponsesReasoning,
   parseTokenUsage,
   providerErrorFromResponse,
   providerRequest,
@@ -21,6 +22,7 @@ import {
 } from "./provider-common.js";
 import {
   createAgentError,
+  safeStringifyJson,
   type AgentToolDescriptor,
   type LlmProvider,
   type ProviderCapabilities,
@@ -81,9 +83,12 @@ function responsesInput(request: ProviderChatRequest, names: ProviderToolNames):
       items.push({
         type: "function_call_output",
         call_id: message.toolCallId ?? `call-${items.length}`,
-        output: message.content || " ",
+        output: typeof message.content === "string" ? message.content || " " : JSON.stringify(message.content),
       });
     } else if (message.role === "assistant") {
+      for (const block of message.replayBlocks ?? []) {
+        if (block.kind === "openai-reasoning") items.push(block.item);
+      }
       const text = message.content
         ? typeof message.content === "string" ? message.content : JSON.stringify(message.content)
         : "";
@@ -108,7 +113,15 @@ function responsesInput(request: ProviderChatRequest, names: ProviderToolNames):
           } else if (part.type === "image_url") {
             content.push({ type: "input_image", image_url: part.imageUrl.url });
           } else if (part.type === "document") {
-            content.push({ type: "input_image", image_url: part.document.url });
+            if (part.document.mimeType.startsWith("image/")) {
+              content.push({ type: "input_image", image_url: part.document.url });
+            } else {
+              content.push({
+                type: "input_file",
+                file_data: part.document.url,
+                ...(part.document.name ? { filename: part.document.name } : {}),
+              });
+            }
           }
         }
       }
@@ -210,11 +223,13 @@ export class OpenAiResponsesProvider implements LlmProvider {
     let lease: ProviderResponseLease | undefined;
     try {
       const instructions = responsesInstructions(request);
+      const reasoning = openAiResponsesReasoning(request.reasoningEffort);
       const body: Record<string, unknown> = {
         model: request.model,
         input: responsesInput(request, names),
         stream: true,
         ...(instructions ? { instructions } : {}),
+        ...(reasoning ? { reasoning } : {}),
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxOutputTokens !== undefined ? { max_output_tokens: request.maxOutputTokens } : {}),
         ...(request.allowToolCalls && request.tools.length ? { tools: responsesTools(request.tools, names), tool_choice: "auto" } : {}),
@@ -336,6 +351,12 @@ export class OpenAiResponsesProvider implements LlmProvider {
       if (terminalOutput?.length) {
         for (const itemValue of terminalOutput) {
           const item = asRecord(itemValue);
+          if (item?.type === "reasoning") {
+            if (safeStringifyJson(item) !== undefined) {
+              yield { type: "replay_block", block: { kind: "openai-reasoning", item } };
+            }
+            continue;
+          }
           if (item?.type !== "function_call") continue;
           const callId = typeof item.call_id === "string" ? item.call_id : "";
           const name = typeof item.name === "string" ? item.name : "";

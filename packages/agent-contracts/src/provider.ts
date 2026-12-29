@@ -76,6 +76,24 @@ export const providerChatMessageContentSchema = z.union([
   z.array(providerContentPartSchema).max(64),
 ]);
 
+export const providerReplayBlockSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("anthropic-thinking"),
+    thinking: z.string().max(2_000_000),
+    signature: z.string().min(1).max(200_000),
+  }).strict(),
+  z.object({
+    kind: z.literal("anthropic-redacted-thinking"),
+    data: z.string().min(1).max(2_000_000),
+  }).strict(),
+  z.object({
+    kind: z.literal("openai-reasoning"),
+    item: z.record(z.string(), z.unknown()),
+  }).strict(),
+]);
+
+export type ProviderReplayBlock = z.infer<typeof providerReplayBlockSchema>;
+
 export const providerChatRoleSchema = z.enum(["system", "user", "assistant", "tool"]);
 export const providerChatMessageSchema = z.object({
   role: providerChatRoleSchema,
@@ -89,6 +107,9 @@ export const providerChatMessageSchema = z.object({
   // thinking mode. Retaining it across turns is required for accurate multi-turn
   // tool calling per the model documentation.
   reasoningContent: z.string().max(2_000_000).optional(),
+  // Opaque provider thinking/reasoning blocks required on replayed tool turns
+  // (Anthropic thinking/redacted_thinking, OpenAI Responses reasoning items).
+  replayBlocks: z.array(providerReplayBlockSchema).max(64).optional(),
 }).strict();
 
 export const providerTokenUsageSchema = z.object({
@@ -97,6 +118,10 @@ export const providerTokenUsageSchema = z.object({
   totalTokens: z.number().int().nonnegative().optional(),
   cachedInputTokens: z.number().int().nonnegative().optional(),
 }).strict();
+
+export const reasoningEfforts = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "on"] as const;
+export const reasoningEffortSchema = z.enum(reasoningEfforts);
+export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 
 export const providerChatRequestSchema = z.object({
   requestId: requestIdSchema,
@@ -108,6 +133,7 @@ export const providerChatRequestSchema = z.object({
   responseFormat: z.enum(["text", "json"]),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
 }).strict();
 
 export const providerChatResponseSchema = z.object({
@@ -122,6 +148,7 @@ export const providerStreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("response_started"), responseId: z.string().trim().min(1).max(128) }).strict(),
   z.object({ type: z.literal("text_delta"), delta: z.string().min(1).max(200_000) }).strict(),
   z.object({ type: z.literal("reasoning_delta"), delta: z.string().min(1).max(200_000) }).strict(),
+  z.object({ type: z.literal("replay_block"), block: providerReplayBlockSchema }).strict(),
   z.object({ type: z.literal("tool_call"), call: toolCallSchema }).strict(),
   z.object({ type: z.literal("usage"), usage: providerTokenUsageSchema }).strict(),
   z.object({ type: z.literal("completed"), finishReason: z.enum(["stop", "length", "tool-calls", "content-filter", "cancelled"]) }).strict(),
