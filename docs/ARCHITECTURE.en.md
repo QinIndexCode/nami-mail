@@ -1,5 +1,5 @@
 # Architecture and Trust Boundaries
-<!-- shipped-as: v0.7.0 -->
+<!-- shipped-as: v0.8.0 -->
 
 [简体中文](ARCHITECTURE.zh-CN.md) | [English](ARCHITECTURE.en.md)
 
@@ -49,7 +49,7 @@ The desktop window enables `contextIsolation`, disables `nodeIntegration`, and u
 | `build` | Version-controlled brand resources, Windows installer resources, and default empty update-trust configuration. |
 | `scripts` | Native SQLite loading verification, builds, installer smoke tests, and Release assets/release-policy validation. |
 
-Entries marked † were developed on the 2026-10 trunk and shipped in v0.6.0 (2026-10-25); the rest of this page describes released v0.7.0 behavior.
+Entries marked † were developed on the 2026-10 trunk and shipped in v0.6.0 (2026-10-25); the rest of this page describes released v0.8.0 behavior.
 
 ## Data and Process Boundaries
 

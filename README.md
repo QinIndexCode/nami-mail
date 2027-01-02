@@ -1,4 +1,4 @@
-<!-- shipped-as: v0.7.0 -->
+<!-- shipped-as: v0.8.0 -->
 <p align="center">
   <a href="https://qinindexcode.github.io/nami-mail/">
     <img src="docs/nami-mail-wordmark.svg" alt="Nami Mail" width="480" />
@@ -53,20 +53,20 @@ This page is the short tour. For installation, in-app updates, OAuth client setu
 - **Privacy by construction** — the master key is protected by Windows DPAPI and sensitive data is encrypted at rest with AES-256-GCM. No central cloud, no telemetry tier: credentials and mail never leave the device.
 - **CLI and MCP ecosystem** — a Windows SID-DACL–secured broker exposes a standard MCP stdio server and command-line tooling, so external scripts and IDEs can integrate without weakening the local boundary.
 
-<!-- whats-new: v0.7.0 -->
-## What's New in 0.7.0
+<!-- whats-new: v0.8.0 -->
+## What's New in 0.8.0
 
-0.7.0 hands you explicit control over your data and your line of sight: remote mail images are blocked by default, encrypted snapshots restore only after isolated validation, and Markdown compose ships with live preview. **This update raises the database gate to v5 — after the first launch you cannot roll back to 0.6.0 or older.**
+0.8.0 sharpens the Agent, search, and day-to-day polish: multi-protocol thinking and signature replay work across Gemini, OpenAI-compatible, Anthropic, and OpenAI Responses, a Tidal Matrix thinking-effort control joins the composer, and ChatGPT plan sign-in (preview) completes the manual-chat flow. **This update raises the Agent store from v7 to v10 (minimum reader v8) — after the first launch you cannot roll back to 0.7.0 or older.** The main mail database stays at schema v5.
 
-- **Data and privacy** — password-encrypted application snapshots export and restore on another machine, validated in isolation and activated only on a confirmed restart; unfinished remote work is paused meanwhile.
-- **Remote images blocked by default** — load them per message, trust a sender, or revoke at any time, and the server re-checks every authorization.
-- **Markdown compose with live preview** — GFM formatting, a formatting toolbar with shortcuts, and a live side-by-side split when maximized; messages compile to standard `multipart/alternative`.
-- **BCC carried separately end to end** — mailto, compose, drafts, Agent confirmation, and SMTP keep BCC intact; retries select only the rejected addresses.
-- **Failed tasks and auto-reply you can reconcile** — review and reapply failed items one by one, and a durable auto-reply queue that reports real delivery outcomes instead of "queued means sent".
+- **Multi-protocol thinking replay and effort slider** — captures and replays reasoning/signature artifacts across tool turns for Gemini, OpenAI-compatible, Anthropic, and OpenAI Responses (plus document `input_file`), paired with a dynamic per-provider thinking-effort control and decoupled Auto toggle in the composer.
+- **Agent stability, context budget, and MCP hardening** — fixes multi-delete/new-chat/navigation races, yields the event loop during RAG repair and backfill, sizes context budgets from config and model capability with structural pruning, and always requires desktop confirmation for external MCP tools even when `readOnlyHint: true`.
+- **ChatGPT plan sign-in (preview) and Jev hardening** — browser authorization, model discovery, and manual text chat without mail tools or MCP; verifies ID token signatures and protects local sensitivity flags during Jev screening.
+- **Mail search, sorting, and verification notices** — searches recipients, Cc, and attachment filenames with highlights, pins filters with one-click clear, adds oldest-first keyset paging, temporary verification-code notices, in-app Back/Forward history, and a shortcut sheet.
+- **Diagnostics, performance, and installer recovery** — adds a Diagnostics and logs entry (14-day retention), speeds up startup and shutdown, extends UIDVALIDITY checks to backup restore/move landings/filter rules, and falls back safely when a remembered install path or drive disappears.
 
-> **Already running 0.6.0?** You can update in-app. **Still on 0.5.0 or older?** Those builds cannot update in-app; install 0.6.0 manually first. The first launch upgrades the database to v5, which 0.6.0 can no longer open — back up `%APPDATA%\Nami Mail` first if you want a safety net.
+> **Already running 0.7.0 or 0.6.0?** You can update in-app. **Still on 0.5.0 or older?** Those builds cannot update in-app; install 0.8.0 manually. Upgrading raises the Agent store to v10 (minimum reader v8), which 0.7.0 can no longer open (the main mail database stays v5) — back up `%APPDATA%\Nami Mail` first if you want a safety net.
 
-See the [0.7.0 release notes](docs/releases/v0.7.0.en.md) and the [changelog](CHANGELOG.en.md) for the full detail.
+See the [0.8.0 release notes](docs/releases/v0.8.0.en.md) and the [changelog](CHANGELOG.en.md) for the full detail.
 
 ## Quick Start
 

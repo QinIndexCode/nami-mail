@@ -45,3 +45,7 @@ Matching uses the endpoint **hostname** only (equality or dot-suffix), never the
 ## How to change
 
 Add a declaration row; do not reintroduce `model.includes(...)` or model-name branches. When an endpoint truly does not return `reasoning_content`, set `reasoningField` to `none` and turn replay off.
+
+## Multi-protocol thinking and signature replay
+
+Reasoning blocks and verification signatures produced during tool turns are captured and replayed per protocol: Gemini separates `thought` text and replays `part.thoughtSignature` (mapping `thinkingConfig`); OpenAI-compatible endpoints preserve and replay `extra_content.google.thought_signature` (mapping `reasoning_effort`); Anthropic replays `thinking` / `redacted_thinking` before `tool_use` and raises `max_tokens` to fit the thinking budget; OpenAI Responses replays `reasoning` items (and maps non-image documents to `input_file`) plus `reasoning.effort`. Choosing **Auto** omits the explicit effort field.

@@ -8,7 +8,7 @@ Nami Mail handles account credentials, OAuth refresh tokens, and local mail cach
 
 | Version | Status |
 | --- | --- |
-| Current `0.7.x` line | Security reports are accepted and fixes are assessed by impact. |
+| Current `0.8.x` line | Security reports are accepted and fixes are assessed by impact. |
 | Older versions or self-modified builds | No fix commitment; upgrade or reproduce on the current line first. |
 
 The project does not promise a fixed remediation timeline. After confirming a report, maintainers will share progress without exposing other users' data.
