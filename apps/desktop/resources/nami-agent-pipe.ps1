@@ -15,6 +15,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $MaximumMessageLength = 1048576
+# Keep StreamReader/StreamWriter I/O chunks small so tiny probes do not allocate
+# 2 MB per connection; ReadLineAsync grows its line buffer dynamically while
+# $MaximumMessageLength still enforces the protocol ceiling.
+$StreamBufferSize = 16384
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
 # Console.In.ReadLineAsync blocks in Windows PowerShell 5.1 (it is a
 # SyncTextReader), so the parent channel reads its own StreamReader over the
@@ -23,7 +27,7 @@ $ParentReader = [System.IO.StreamReader]::new(
   [Console]::OpenStandardInput(),
   $Utf8,
   $false,
-  $MaximumMessageLength,
+  $StreamBufferSize,
   $true
 )
 # Two instances keep the name registered while the serving instance is being
@@ -217,6 +221,12 @@ try {
 }
 $pipeMilliseconds = $Clock.ElapsedMilliseconds - $daclMilliseconds
 
+function Test-PreBuildFailureIsSecurityRelevant {
+  param($ErrorRecord)
+  return $ErrorRecord.Exception -is [System.Security.SecurityException] `
+    -or $ErrorRecord.Exception.InnerException -is [System.Security.SecurityException]
+}
+
 Write-ParentMessage @{
   type = 'ready'
   pipeName = $PipeName
@@ -231,12 +241,6 @@ Write-ParentMessage @{
     pipeMs = $pipeMilliseconds
     readyMs = $Clock.ElapsedMilliseconds - $daclMilliseconds - $pipeMilliseconds
   }
-}
-
-function Test-PreBuildFailureIsSecurityRelevant {
-  param($ErrorRecord)
-  return $ErrorRecord.Exception -is [System.Security.SecurityException] `
-    -or $ErrorRecord.Exception.InnerException -is [System.Security.SecurityException]
 }
 
 while ($true) {
@@ -265,8 +269,8 @@ while ($true) {
   $writer = $null
   try {
     $pipe.WaitForConnection()
-    $reader = [System.IO.StreamReader]::new($pipe, $Utf8, $false, $MaximumMessageLength, $true)
-    $writer = [System.IO.StreamWriter]::new($pipe, $Utf8, $MaximumMessageLength, $true)
+    $reader = [System.IO.StreamReader]::new($pipe, $Utf8, $false, $StreamBufferSize, $true)
+    $writer = [System.IO.StreamWriter]::new($pipe, $Utf8, $StreamBufferSize, $true)
     $writer.AutoFlush = $true
     $request = Read-PipeRequest -Reader $reader
     if ($request.TimedOut) {

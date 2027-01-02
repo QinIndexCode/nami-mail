@@ -43,5 +43,5 @@ export const monolithRatchets = [
   ["apps/web/src/ComposeModal.tsx", 667],
   ["apps/desktop/src/desktop-smoke.mts", 1325],
   ["apps/desktop/src/agent/cli.mts", 901],
-  ["apps/desktop/src/agent/desktop-broker.mts", 873],
+  ["apps/desktop/src/agent/desktop-broker.mts", 869],
 ];
