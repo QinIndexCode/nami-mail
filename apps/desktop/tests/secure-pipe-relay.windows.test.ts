@@ -117,6 +117,9 @@ test("Windows SID-DACL relay accepts its first request immediately after ready",
     assert.deepEqual(JSON.parse(firstResponse), { accepted: "first-request-after-ready" });
     const secondResponse = await requestPipeEventually(endpoint.path, "second-request-after-ready");
     assert.deepEqual(JSON.parse(secondResponse), { accepted: "second-request-after-ready" });
+    const largePayload = "x".repeat(65_536);
+    const largeResponse = await requestPipeEventually(endpoint.path, largePayload);
+    assert.deepEqual(JSON.parse(largeResponse), { accepted: largePayload });
   } finally {
     await relay.close();
   }

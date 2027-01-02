@@ -38,8 +38,9 @@ import {
 import { WindowsSidDaclPipeRelay, expectedPipePath, type RelayEventLoopDelayProbe } from "./secure-pipe-relay.mjs";
 
 const discoveryVersion = 1;
-const brokerLivenessTimeoutMs = 2_000;
-const brokerLivenessAttemptTimeoutMs = 500;
+const brokerLivenessTimeoutMs = 5_000;
+const brokerLivenessUnreachableTimeoutMs = 2_000;
+const brokerLivenessAttemptTimeoutMs = 1_000;
 const brokerLivenessRetryDelayMs = 50;
 // Return a signed result before the relay drops the exchange, even if the user
 // leaves a native write confirmation unanswered.
@@ -252,7 +253,10 @@ export async function probeDesktopBrokerLiveness(
   const discovery = await readDesktopBrokerDiscovery(userDataPath);
   if (!discovery) return false;
 
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  const unreachableDeadline = startedAt + Math.min(timeoutMs, brokerLivenessUnreachableTimeoutMs);
+  let everConnected = false;
   let attempt = 0;
   while (Date.now() < deadline) {
     attempt += 1;
@@ -269,18 +273,9 @@ export async function probeDesktopBrokerLiveness(
       payload: { entryPoint: "cli", command: "status", arguments: {} },
       signature: randomBytes(64).toString("base64url"),
     };
-    // host.start() resolves only after the relay reports `ready`, so the pipe
-    // already exists when this probe begins: the first exchange gets the
-    // remaining budget (minus one retry slot), not the 500ms per-attempt
-    // ceiling. With 40 busy processes a live first exchange measured up to
-    // 575ms, and the ceiling cut it off into the relay's ENOENT rebuild window.
-    //
-    // One retry slot is held back: CI showed the first exchange staying silent
-    // for the whole 2s budget, and with no time left the probe had zero retries
-    // where the old loop recovered on the next attempt. 1450ms is still 2.5x
-    // the slowest live exchange measured, so a slow Broker is never cut off.
-    // Connection errors still reject immediately, so a Broker that is truly
-    // down is reported at the same speed as before.
+    // Give the first exchange after ready most of the budget (holding one
+    // retry slot): cutting a connected warm relay off early queues the retry
+    // behind it on the single-threaded pipe loop. Unreachable pipes fail fast.
     const remaining = deadline - Date.now();
     const attemptTimeoutMs = attempt === 1
       ? Math.max(100, remaining - brokerLivenessAttemptTimeoutMs - brokerLivenessRetryDelayMs)
@@ -319,6 +314,7 @@ export async function probeDesktopBrokerLiveness(
       });
       return reachable;
     } catch (error) {
+      if (timing?.connectMs !== undefined) everConnected = true;
       onAttempt?.({
         attempt,
         timeoutMs: attemptTimeoutMs,
@@ -327,7 +323,7 @@ export async function probeDesktopBrokerLiveness(
         outcome: "error",
         error: describeLivenessError(error),
       });
-      const remainingAfterAttempt = deadline - Date.now();
+      const remainingAfterAttempt = (everConnected ? deadline : unreachableDeadline) - Date.now();
       if (remainingAfterAttempt <= 0) break;
       await delay(Math.min(brokerLivenessRetryDelayMs, remainingAfterAttempt));
     }

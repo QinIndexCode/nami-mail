@@ -21,6 +21,7 @@ import {
   type DesktopSafeStorage,
 } from "../src/agent/broker-state.mts";
 import { DesktopAgentBrokerHost, probeDesktopBrokerLiveness, type BrokerLivenessAttempt } from "../src/agent/desktop-broker.mts";
+import { DesktopEventLoopDelayProbe } from "../src/desktop-diagnostics.mts";
 
 const safeStorage: DesktopSafeStorage = {
   isEncryptionAvailable: () => true,
@@ -491,10 +492,12 @@ test("desktop Broker liveness requires a signed response from the discovered hos
 }, async () => {
   await withTemporaryDirectory(async (directory) => {
     const relayDiagnostics: string[] = [];
+    const eventLoopDelay = new DesktopEventLoopDelayProbe().start();
     const host = new DesktopAgentBrokerHost({
       userDataPath: directory,
       safeStorage,
       scriptPath: agentPipeScriptPath,
+      eventLoopDelay,
       invokeExternalAgentTool: async () => {
         throw new Error("The liveness probe must not invoke external mail tools.");
       },
@@ -503,9 +506,9 @@ test("desktop Broker liveness requires a signed response from the discovered hos
     const discovery = await host.start();
     const livenessAttempts: BrokerLivenessAttempt[] = [];
     try {
-      // `undefined` keeps the probe's default budget; the attempt log is only
-      // there so a failure names the exchange that timed out or was refused,
-      // and the relay diagnostic names its pid plus startup stages.
+      // `undefined` keeps the probe's default budget; attempt records, relay
+      // diagnostics, and event-loop delay separate a slow relay from a starved loop.
+      eventLoopDelay.reset();
       assert.equal(
         await probeDesktopBrokerLiveness(
           directory,
@@ -513,7 +516,7 @@ test("desktop Broker liveness requires a signed response from the discovered hos
           (attempt) => livenessAttempts.push(attempt),
         ),
         true,
-        `The liveness probe must receive a signed response from the discovered host: ${JSON.stringify({ attempts: livenessAttempts, relayDiagnostics })}`,
+        `The liveness probe must receive a signed response from the discovered host: ${JSON.stringify({ attempts: livenessAttempts, relayDiagnostics, probeEventLoopDelay: eventLoopDelay.snapshot() })}`,
       );
     } finally {
       await host.close();
@@ -525,5 +528,8 @@ test("desktop Broker liveness requires a signed response from the discovered hos
       "utf8",
     );
     assert.equal(await probeDesktopBrokerLiveness(directory, 300), false);
+    const deadStartedAt = Date.now();
+    assert.equal(await probeDesktopBrokerLiveness(directory), false);
+    assert.ok(Date.now() - deadStartedAt < 3_500, "Unreachable pipes must fail within the short unreachable budget.");
   });
 });
