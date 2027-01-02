@@ -8,7 +8,8 @@
 - **潮汐点阵思考强度滑块**：在 Agent 输入栏模型选择器右侧新增思考强度滑块，采用独立「自动」开关与按提供商动态变化的挡位（OpenAI Responses 5 挡、Gemini/Anthropic 4 挡、OpenAI 兼容/自定义 3 挡，Ollama 与 ChatGPT 订阅隐藏）；支持平滑点击过渡、拖动磁吸与点击外部/Esc 淡出，关闭浮层时停止空闲 `rAF` 循环。
 - **Agent 对话竞态与 RAG 调度加固**：修复多选删除多个对话后立即新建对话并快速切回主界面时已删对话复现、新对话丢失的竞态问题；RAG worker 在 `repairRemoteIdLookup` 与单 HMAC 初始回填时让出事件循环，避免阻塞主线程。
 - **外部 MCP 确认边界与同步/发件加固**：第三方 MCP 工具标注仅作参考——即使声明 `readOnlyHint: true` 仍强制桌面端确认，且不再暴露给外部 CLI/MCP 调用方；加固 `outbox` 详情、标志同步与已发送核验流程，并补齐双语文档与 Agent 存储 schema 校验守卫。
-- **官网重设计与依赖更新**：重设计官网首屏、Tidal Monolith 图标与无边框循环演示，更新中英文档截图；修复生产依赖 `audit` 高危公告（在 `htmlparser2` 下将 `domutils` override 到 `^4.1.2` 并将 `semver` 升至 `7.8.6`），并更新 `imapflow` 至 2.15.2、`mailparser` 至 3.15.15、`@types/mailparser` 至 3.10.0、`nodemailer` 至 10.6.10、`lucide-react` 至 1.96.0、`sharp` 至 0.35.6、`@tanstack/react-virtual` 至 3.15.4、`minimatch` 至 11.0.31。
+- **官网重设计与依赖更新**：重设计官网首屏、Tidal Monolith 图标与无边框循环演示，更新中英文档截图；修复生产依赖 `audit` 高危公告（在 `htmlparser2` 下将 `domutils` override 到 `^4.1.2` 并将 `semver` 升至 `7.8.6`），并更新 `imapflow` 至 2.15.2、`mailparser` 至 3.15.15、`@types/mailparser` 至 3.10.0、`nodemailer` 至 10.6.10、`lucide-react` 至 1.96.0、`sharp` 至 0.35.6、`@tanstack/react-virtual` 至 3.15.4、`minimatch` 至 11.0.31、`pdfjs-dist` 至 6.5.438（`wasm/` 资产增至 15 个，合计 202 个文件）、`electron` 至 45.8.3 及 `js-yaml`（4.4.1 / 5.6.2）、`typescript` 7.1.2、`vite` 8.4.6、`eslint` 10.17.0 等开发依赖（`jsdom` 暂钉在 `31.0.1` 以规避 `vitest 5.1.2` 读取 `jsdom 31.3.0` Blob 的兼容性问题）。
+- **Broker 存活探针与中继加固**：默认探针预算放宽至 `5_000ms`（重试上限 `1_000ms`），避免切断已连上的冷启动中继导致重试排队自杀，同时对未连上的死管道保留 `2_000ms` 快速失败上限；`nami-agent-pipe.ps1` 将安全辅助函数前移至 `ready` 之前并将每连接流缓冲由 `1 MB` 降至 `16 KB`。
 
 - 修复 Jev 数值概率与用量解析，判定结果不完整时停止起草。模型无法清除本地敏感词标记，关闭应用会取消进行中的模型评估。
 - ChatGPT 订阅登录和续期会验证返回的身份令牌签名。仅配置订阅模型时，工作区会提示如何在普通对话中选择模型。

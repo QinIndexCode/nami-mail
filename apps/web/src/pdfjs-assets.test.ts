@@ -11,7 +11,7 @@ const publicPdfjs = path.join(repoRoot, "apps", "web", "public", "pdfjs");
 const manifestPath = path.join(publicPdfjs, "manifest.json");
 
 /**
- * The directory inventory pdfjs-dist 6.4.299 ships for the preview. Asserted
+ * The directory inventory pdfjs-dist 6.5.438 ships for the preview. Asserted
  * per directory (not just via the manifest) so a manifest rewritten by hand to
  * match a wrong copy cannot pass: the counts come from the filesystem.
  */
@@ -19,7 +19,7 @@ const expectedDirectoryCounts: Record<string, number> = {
   cmaps: 169,
   standard_fonts: 16,
   iccs: 2,
-  wasm: 13,
+  wasm: 15,
 };
 
 type ManifestEntry = { sha256: string; bytes: number };

@@ -6,7 +6,7 @@
  * fonts, the ICC colour profiles and the wasm decoders at render time. They
  * are not part of the JS bundle, so a packaged build only works when they sit
  * next to the web dist that the local server serves. `apps/web/public/` is
- * Vite's copy-through directory, so the assets are staged there (200 files,
+ * Vite's copy-through directory, so the assets are staged there (202 files,
  * ~40 MB — gitignored) and shipped inside `apps/web/dist/pdfjs/`.
  *
  * The staged copy carries `manifest.json`: the installed `pdfjs-dist` version,
@@ -36,7 +36,7 @@ const manifestPath = join(targetDirectory, "manifest.json");
 const assetDirectories = ["cmaps", "standard_fonts", "iccs", "wasm"];
 
 /**
- * File counts shipped by pdfjs-dist 6.4.299 (LICENSE files included — they
+ * File counts shipped by pdfjs-dist 6.5.438 (LICENSE files included — they
  * must ship with the assets). The guard fails on an upgrade that changes the
  * set instead of silently copying different bytes: the preview tests assert
  * these numbers too, so both places must be updated together.
@@ -45,7 +45,7 @@ const expectedFileCounts = Object.freeze({
   cmaps: 169,
   standard_fonts: 16,
   iccs: 2,
-  wasm: 13,
+  wasm: 15,
 });
 
 function findPdfjsPackage() {
