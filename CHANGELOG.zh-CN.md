@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+- 0.8.0 已切版；此后的变更在此累积，随下一版本发布。
+
+## [0.8.0] - 2027-01-02
+
+- **多协议思考链与签名回放**：完整捕获并按协议回放工具调用轮中的思考/签名块——Gemini 支持 `thoughtSignature` 与 `thought` 分离及 `thinkingConfig`，OpenAI 兼容端点支持 `extra_content.google.thought_signature` 与 `reasoning_effort`，Anthropic 支持在 `tool_use` 前回放 `thinking` / `redacted_thinking` 并按预算抬升 `max_tokens`，OpenAI Responses 支持回放 `reasoning` 项并将非图片文档映射为 `input_file`。
+- **潮汐点阵思考强度滑块**：在 Agent 输入栏模型选择器右侧新增思考强度滑块，采用独立「自动」开关与按提供商动态变化的挡位（OpenAI Responses 5 挡、Gemini/Anthropic 4 挡、OpenAI 兼容/自定义 3 挡，Ollama 与 ChatGPT 订阅隐藏）；支持平滑点击过渡、拖动磁吸与点击外部/Esc 淡出，关闭浮层时停止空闲 `rAF` 循环。
+- **Agent 对话竞态与 RAG 调度加固**：修复多选删除多个对话后立即新建对话并快速切回主界面时已删对话复现、新对话丢失的竞态问题；RAG worker 在 `repairRemoteIdLookup` 与单 HMAC 初始回填时让出事件循环，避免阻塞主线程。
+- **外部 MCP 确认边界与同步/发件加固**：第三方 MCP 工具标注仅作参考——即使声明 `readOnlyHint: true` 仍强制桌面端确认，且不再暴露给外部 CLI/MCP 调用方；加固 `outbox` 详情、标志同步与已发送核验流程，并补齐双语文档与 Agent 存储 schema 校验守卫。
+- **官网重设计与依赖更新**：重设计官网首屏、Tidal Monolith 图标与无边框循环演示，更新中英文档截图；修复生产依赖 `audit` 高危公告（在 `htmlparser2` 下将 `domutils` override 到 `^4.1.2` 并将 `semver` 升至 `7.8.6`），并更新 `imapflow` 至 2.15.2、`mailparser` 至 3.15.15、`@types/mailparser` 至 3.10.0、`nodemailer` 至 10.6.10、`lucide-react` 至 1.96.0、`sharp` 至 0.35.6、`@tanstack/react-virtual` 至 3.15.4、`minimatch` 至 11.0.31。
+
 - 修复 Jev 数值概率与用量解析，判定结果不完整时停止起草。模型无法清除本地敏感词标记，关闭应用会取消进行中的模型评估。
 - ChatGPT 订阅登录和续期会验证返回的身份令牌签名。仅配置订阅模型时，工作区会提示如何在普通对话中选择模型。
 - 统一翻译、润色、检索扩展和自动回复的文本请求，应用模型配置的最大输出限制。
@@ -32,7 +42,7 @@
 
 - Agent 上下文预算改为优先取配置、其次模型能力，缺省回退为 32,768 输入 token 与 4,096 输出 token，设置页不再把旧的 8,192/2,048 默认值回写；工具结果在截断前先按结构剪枝，并以覆盖中英混合文本的真实测量确定保留长度，中文工具结果不再超出预算，批量读取设有聚合上限；工具数超过 128 个时按核心读取、其他读取、草稿、写入、高风险的优先级降级而不是直接失败，无效工具参数只报告出错的字段路径，不回显输入值。
 - 重组 Agent 提示层，工具与厂商行为改为声明驱动：跨轮工具证据仅以名称、状态与数量等不可信元数据保留，并只在紧邻的上一轮呈现；工具策略说明集中为一处，易变内容后置，检索结果使用独立系统消息；压缩后的历史以带来源标签的系统上下文注入；MCP 工具被重命名、移除或 schema 降级时会通过现有状态通道提示。
-- **Agent 本地存储格式升级到 v9（最低可读版本 v8）**：本次仅移除凭据表的单一类型 CHECK 约束，v8 运行时仍可读写，而 v0.7.0 的 v7 构建会拒绝打开升级后的 Agent 存储；无法识别的新版本记录、新加密版本或无法解密的凭据行会被隔离并可在界面删除，不再拖垮整个提供商列表。加密备份的元数据记录 Agent 存储版本，恢复预览与激活时重新校验，需要更新版本运行时的备份会被拒绝；主邮件数据库仍为 schema v5。
+- **Agent 本地存储格式从 v7 升级到 v10（最低可读版本 v8）**：v9 移除凭据表的单一类型 CHECK 约束，v10 移除冗余的 `idx_agent_rag_index_page` 索引（`agent_rag_index` 主键的严格左前缀）；v8/v9 运行时仍可读写并兼容备份，而 v0.7.0 的 v7 构建会拒绝打开升级后的 Agent 存储。无法识别的新版本记录、新加密版本或无法解密的凭据行会被隔离并可在界面删除，不再拖垮整个提供商列表。加密备份的元数据记录 Agent 存储版本，恢复预览与激活时重新校验，需要更新版本运行时的备份会被拒绝；主邮件数据库仍为 schema v5。
 
 - 修复设置启动器关闭后焦点不还原、翻译授权弹窗关闭时焦点未释放，以及 Agent 账户范围切换器状态不稳定的问题。
 - 更新 Electron 至 45.6.1、@fastify/static 至 11、DOMPurify 至 3.5.1、oauth4webapi 至 3.8.9、lucide-react 至 1.88，并同步 dotenv、minimatch、cross-spawn、Playwright、ESLint、typescript-eslint 等开发依赖版本。

@@ -2,7 +2,7 @@
 
 [English](troubleshooting.en.md) | [退出码](exit-codes.zh-CN.md)
 
-> **当前构建状态：可用。** 0.7.0 安装包随附 `namimail` 命令、PATH shim、外部 Broker、服务模式和配对 UI。下列错误码是活动 CLI 客户端的恢复信号。服务模式需要可用的 SID-DACL 命名管道 Broker；若 Broker 无法启动，宿主不会就绪（`service start` 可能返回 `HOST_UNAVAILABLE`），请求会以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭，且不会降级为 HTTP 或数据库直连。
+> **当前构建状态：可用。** 0.8.0 安装包随附 `namimail` 命令、PATH shim、外部 Broker、服务模式和配对 UI。下列错误码是活动 CLI 客户端的恢复信号。服务模式需要可用的 SID-DACL 命名管道 Broker；若 Broker 无法启动，宿主不会就绪（`service start` 可能返回 `HOST_UNAVAILABLE`），请求会以 `BROKER_SECURITY_UNAVAILABLE` 失败关闭，且不会降级为 HTTP 或数据库直连。
 
 ## 当前处理方式
 

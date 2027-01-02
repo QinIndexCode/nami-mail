@@ -2,7 +2,7 @@
 
 [Chinese](troubleshooting.zh-CN.md) | [Exit codes](exit-codes.en.md)
 
-> **Current-build status: available.** The 0.7.0 installer ships the `namimail` command, PATH shim, external Broker, service mode, and pairing UI. The error codes below are recovery signals for a live CLI client. Service mode requires an available SID-DACL named-pipe Broker; if the Broker cannot start, the host does not become ready (`service start` may return `HOST_UNAVAILABLE`) and requests fail closed with `BROKER_SECURITY_UNAVAILABLE`, without falling back to HTTP or direct database access.
+> **Current-build status: available.** The 0.8.0 installer ships the `namimail` command, PATH shim, external Broker, service mode, and pairing UI. The error codes below are recovery signals for a live CLI client. Service mode requires an available SID-DACL named-pipe Broker; if the Broker cannot start, the host does not become ready (`service start` may return `HOST_UNAVAILABLE`) and requests fail closed with `BROKER_SECURITY_UNAVAILABLE`, without falling back to HTTP or direct database access.
 
 ## What to do today
 

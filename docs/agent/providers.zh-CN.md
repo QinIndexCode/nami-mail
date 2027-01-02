@@ -45,3 +45,7 @@ OpenAI-compatible 请求路径只读取一张能力声明表（`apps/server/src/
 ## 修改方式
 
 新增厂商时只添加声明行，不要恢复 `model.includes(...)` 或按模型名分支。若某个端点确实不返回 `reasoning_content`，把该声明的 `reasoningField` 设为 `none` 并关闭回放。
+
+## 多协议思考链与签名回放
+
+工具调用轮中的思考内容与校验签名按各协议要求捕获并回放：Gemini 单独分离 `thought` 文本并回放 `part.thoughtSignature`（同时映射 `thinkingConfig`）；OpenAI 兼容端点保留并回放 `extra_content.google.thought_signature`（同时映射 `reasoning_effort`）；Anthropic 在 `tool_use` 前回放 `thinking` / `redacted_thinking` 并按预算抬升 `max_tokens`；OpenAI Responses 回放 `reasoning` 项（并将非图片文档映射为 `input_file`）及 `reasoning.effort`。选中「自动」挡位时不发送显式思考强度字段。
